@@ -133,6 +133,29 @@
       "label": "Time strip",
       "summary": "Recorded {{duration}} · {{count}} screenshots",
       "hint": "The colored bar shows the app in use, in the color of its category. The thin lines below are screenshots. Drag across the bar to see only that time. Click the bar to see the whole day again."
+    },
+    "range": {
+      "title": "Dates",
+      "all": "All dates",
+      "today": "Today",
+      "week": "Last 7 days",
+      "month": "Last 30 days",
+      "clear": "Clear the dates"
+    },
+    "hitMap": {
+      "title": "Where it appears",
+      "summary": "On {{days}} days · {{count}} hits",
+      "summaryIn": "On {{days}} of {{total}} days · {{count}} hits",
+      "hit": "Hit",
+      "onlyDay": "Only this day",
+      "dotLabel": "Hit at {{time}}",
+      "count": "{{count}}",
+      "hint": "One row a day, only for days with hits. Click an orange dot to jump to that result below. Click a date to see only that day.",
+      "hintCut": "Only the last {{count}} days with hits are drawn. Click an orange dot to jump to that result below. Click a date to see only that day."
+    },
+    "hit": {
+      "around": "Screenshots around it",
+      "onlyDay": "Only this day"
     }
   },
   "settings": {

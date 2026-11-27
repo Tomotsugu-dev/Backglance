@@ -15,16 +15,8 @@ import { EmptyHint } from "../../components/EmptyHint/EmptyHint";
 import { logError } from "../../lib/logger";
 import { useCategories } from "../../state/categories";
 import { displayAppName } from "../../utils/displayName";
-import {
-  NO_FILTER,
-  hm,
-  hourClock,
-  isFiltered,
-  stripApps,
-  stripCategories,
-  type AppOption,
-} from "./browse";
-import { FilterBar } from "./FilterBar";
+import { NO_FILTER, filterOptions, hm, hourClock, isFiltered } from "./browse";
+import { DayNav, FilterBar } from "./FilterBar";
 import { TimeStrip } from "./TimeStrip";
 import styles from "./BrowseView.module.css";
 
@@ -49,8 +41,6 @@ export function BrowseView({ day, today, onDay, filter, onFilter, onOpen }: Brow
   const { categories } = useCategories();
   const [strip, setStrip] = useState<DayStrip | null>(null);
   const [stripFailed, setStripFailed] = useState(false);
-  /** Apps seen on earlier days, so a picked app keeps its name on a day without it. */
-  const [seenApps, setSeenApps] = useState<Record<string, AppOption>>({});
   const [hours, setHours] = useState<ShotHour[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -64,14 +54,8 @@ export function BrowseView({ day, today, onDay, filter, onFilter, onOpen }: Brow
       .getDayStrips(day, day)
       .then(([s]) => {
         if (!alive) return;
-        const found = s ?? { date: day, segments: [] };
-        setStrip(found);
+        setStrip(s ?? { date: day, segments: [] });
         setStripFailed(false);
-        setSeenApps((prev) => {
-          const next = { ...prev };
-          for (const a of stripApps(found)) next[a.groupId] = { ...a, minutes: 0 };
-          return next;
-        });
       })
       .catch((e) => {
         if (!alive) return;
@@ -121,30 +105,17 @@ export function BrowseView({ day, today, onDay, filter, onFilter, onOpen }: Brow
     }
   };
 
-  // The menus offer what the day has, and keep what is picked even when the day lacks it
-  const dayApps = strip ? stripApps(strip) : [];
-  const apps = [
-    ...dayApps,
-    ...filter.apps
-      .filter((id) => !dayApps.some((a) => a.groupId === id))
-      .map((id) => seenApps[id] ?? { groupId: id, displayName: id, iconProcess: id, minutes: 0 }),
-  ];
-  const dayCats = strip
-    ? stripCategories(
-        strip,
-        categories.map((c) => c.id),
-      )
-    : [];
-  const categoryIds = [...dayCats, ...filter.categories.filter((id) => !dayCats.includes(id))];
-
+  const { apps, categoryIds } = filterOptions(
+    strip ? [strip] : [],
+    filter,
+    categories.map((c) => c.id),
+  );
   const total = hours?.reduce((n, h) => n + h.total, 0) ?? 0;
 
   return (
     <>
       <FilterBar
-        day={day}
-        today={today}
-        onDay={onDay}
+        date={<DayNav day={day} today={today} onDay={onDay} />}
         filter={filter}
         onFilter={onFilter}
         apps={apps}

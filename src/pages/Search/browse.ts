@@ -1,6 +1,7 @@
 // Browsing screenshots by time on the search page: days, clock ranges and the filter options.
 
-import type { DayStrip, HistoryFilter } from "../../api/hindsight";
+import type { DayStrip, HistoryFilter, HitMark } from "../../api/hindsight";
+import { minuteOf } from "./strip";
 
 /** The whole day, every app and every category. */
 export const NO_FILTER: HistoryFilter = { clock: null, apps: [], categories: [] };
@@ -53,10 +54,10 @@ export interface AppOption {
   minutes: number;
 }
 
-/** The apps on the time strip of a day, the longest used first. */
-export function stripApps(strip: DayStrip): AppOption[] {
+/** The apps on the time strips of some days, the longest used first. */
+export function stripApps(strips: DayStrip[]): AppOption[] {
   const byGroup = new Map<string, AppOption>();
-  for (const s of strip.segments) {
+  for (const s of strips.flatMap((strip) => strip.segments)) {
     const minutes = (Date.parse(s.end) - Date.parse(s.start)) / 60000;
     const app = byGroup.get(s.groupId);
     if (app) app.minutes += minutes;
@@ -71,10 +72,78 @@ export function stripApps(strip: DayStrip): AppOption[] {
   return [...byGroup.values()].sort((a, b) => b.minutes - a.minutes);
 }
 
-/** The category ids on the time strip of a day, in the order of `order`. */
-export function stripCategories(strip: DayStrip, order: string[]): string[] {
-  const used = new Set(strip.segments.map((s) => s.categoryId));
+/** The category ids on the time strips of some days, in the order of `order`. */
+export function stripCategories(strips: DayStrip[], order: string[]): string[] {
+  const used = new Set(strips.flatMap((strip) => strip.segments.map((s) => s.categoryId)));
   return order.filter((id) => used.has(id));
+}
+
+/**
+ * What the app and category menus offer: what the days have, then what is picked but missing
+ * from them, so it can still be unpicked. A missing app is named by its group id.
+ */
+export function filterOptions(
+  strips: DayStrip[],
+  filter: HistoryFilter,
+  order: string[],
+): { apps: AppOption[]; categoryIds: string[] } {
+  const apps = stripApps(strips);
+  for (const id of filter.apps) {
+    if (!apps.some((a) => a.groupId === id))
+      apps.push({ groupId: id, displayName: id, iconProcess: id, minutes: 0 });
+  }
+  const categoryIds = stripCategories(strips, order);
+  for (const id of filter.categories) {
+    if (!categoryIds.includes(id)) categoryIds.push(id);
+  }
+  return { apps, categoryIds };
+}
+
+/** The day ("YYYY-MM-DD") of an RFC 3339 time, in this computer's time zone. */
+export function dayOf(ts: string): string {
+  return isoDay(new Date(ts));
+}
+
+/** Most days on the hit map. The days with the newest hits are kept. */
+export const MAX_HIT_DAYS = 31;
+
+/** The days that have hits, the newest first, at most `MAX_HIT_DAYS`. */
+export function hitDays(marks: HitMark[]): string[] {
+  const days: string[] = [];
+  for (const m of marks) {
+    const day = dayOf(m.startedTs);
+    if (!days.includes(day)) days.push(day);
+  }
+  return days.slice(0, MAX_HIT_DAYS);
+}
+
+/** Minutes kept on each side of a search hit when the user looks around it. */
+const AROUND_MIN = 30;
+
+/** The clock from half an hour before a hit to half an hour after it, on five-minute marks. */
+export function aroundClock(startedTs: string, endedTs: string): [number, number] {
+  const day = dayOf(startedTs);
+  const from = minuteOf(startedTs, day) - AROUND_MIN;
+  const to = minuteOf(endedTs, day) + AROUND_MIN;
+  return [Math.max(0, Math.floor(from / 5) * 5), Math.min(1440, Math.ceil(to / 5) * 5)];
+}
+
+/** The date ranges that the keyword search offers, by how many days they hold. */
+export const RANGE_PRESETS = [
+  { id: "today", days: 1 },
+  { id: "week", days: 7 },
+  { id: "month", days: 30 },
+] as const;
+
+/** A range of days, both ends included. */
+export interface DayRange {
+  from: string;
+  to: string;
+}
+
+/** The last `days` days, today included. */
+export function lastDays(days: number, today: string): DayRange {
+  return { from: shiftDay(today, 1 - days), to: today };
 }
 
 /** Whether `filter` narrows anything. */

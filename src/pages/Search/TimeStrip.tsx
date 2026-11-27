@@ -82,7 +82,7 @@ export function TimeStrip({ strip, filter, onClock }: TimeStripProps) {
     weekday: "short",
   }).format(parseDay(strip.date));
   const legend = stripCategories(
-    strip,
+    [strip],
     categories.map((c) => c.id),
   );
 

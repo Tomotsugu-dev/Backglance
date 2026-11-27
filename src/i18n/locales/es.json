@@ -133,6 +133,29 @@
       "label": "Línea de tiempo",
       "summary": "Registrado: {{duration}} · {{count}} capturas",
       "hint": "La barra de colores muestra la aplicación en uso, con el color de su categoría. Las líneas finas de abajo son las capturas. Arrastra sobre la barra para ver solo ese tramo. Haz clic en la barra para volver a todo el día."
+    },
+    "range": {
+      "title": "Fechas",
+      "all": "Todas las fechas",
+      "today": "Hoy",
+      "week": "Últimos 7 días",
+      "month": "Últimos 30 días",
+      "clear": "Quitar las fechas"
+    },
+    "hitMap": {
+      "title": "Dónde aparece",
+      "summary": "En {{days}} días · {{count}} coincidencias",
+      "summaryIn": "En {{days}} de {{total}} días · {{count}} coincidencias",
+      "hit": "Coincidencia",
+      "onlyDay": "Solo este día",
+      "dotLabel": "Coincidencia a las {{time}}",
+      "count": "{{count}}",
+      "hint": "Una fila por día, solo los días con coincidencias. Haz clic en un punto naranja para ir a ese resultado. Haz clic en una fecha para ver solo ese día.",
+      "hintCut": "Solo se dibujan los últimos {{count}} días con coincidencias. Haz clic en un punto naranja para ir a ese resultado. Haz clic en una fecha para ver solo ese día."
+    },
+    "hit": {
+      "around": "Capturas de alrededor",
+      "onlyDay": "Solo este día"
     }
   },
   "settings": {

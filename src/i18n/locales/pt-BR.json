@@ -133,6 +133,29 @@
       "label": "Linha do tempo",
       "summary": "Registrado: {{duration}} · {{count}} capturas",
       "hint": "A barra colorida mostra o aplicativo em uso, na cor da categoria. As linhas finas abaixo são as capturas. Arraste sobre a barra para ver só esse trecho. Clique na barra para voltar ao dia inteiro."
+    },
+    "range": {
+      "title": "Datas",
+      "all": "Todas as datas",
+      "today": "Hoje",
+      "week": "Últimos 7 dias",
+      "month": "Últimos 30 dias",
+      "clear": "Limpar as datas"
+    },
+    "hitMap": {
+      "title": "Onde aparece",
+      "summary": "Em {{days}} dias · {{count}} correspondências",
+      "summaryIn": "Em {{days}} de {{total}} dias · {{count}} correspondências",
+      "hit": "Correspondência",
+      "onlyDay": "Só este dia",
+      "dotLabel": "Correspondência às {{time}}",
+      "count": "{{count}}",
+      "hint": "Uma linha por dia, só os dias com correspondências. Clique num ponto laranja para ir a esse resultado. Clique numa data para ver só esse dia.",
+      "hintCut": "Só os últimos {{count}} dias com correspondências aparecem. Clique num ponto laranja para ir a esse resultado. Clique numa data para ver só esse dia."
+    },
+    "hit": {
+      "around": "Capturas ao redor",
+      "onlyDay": "Só este dia"
     }
   },
   "settings": {

@@ -1,6 +1,15 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronDown, Clock, LayoutGrid, Tags, X, type LucideIcon } from "lucide-react";
+import {
+  CalendarDays,
+  Check,
+  ChevronDown,
+  Clock,
+  LayoutGrid,
+  Tags,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import type { HistoryFilter } from "../../api/hindsight";
 import { AppIcon } from "../../components/AppIcon/AppIcon";
 import { PeriodNav } from "../../components/PeriodNav/PeriodNav";
@@ -12,19 +21,20 @@ import { useDurationFormatter } from "../../utils/duration";
 import {
   CLOCK_PRESETS,
   NO_FILTER,
+  RANGE_PRESETS,
   hm,
   isFiltered,
+  lastDays,
   parseDay,
   shiftDay,
   type AppOption,
+  type DayRange,
 } from "./browse";
 import styles from "./FilterBar.module.css";
 
 interface FilterBarProps {
-  /** "YYYY-MM-DD". */
-  day: string;
-  today: string;
-  onDay: (day: string) => void;
+  /** The day or days to look at. It comes first in the row. */
+  date: ReactNode;
   filter: HistoryFilter;
   onFilter: (filter: HistoryFilter) => void;
   /** The apps the user can pick, the ones picked included. */
@@ -33,26 +43,111 @@ interface FilterBarProps {
   categoryIds: string[];
 }
 
-/** The row under the search box: the day, the clock, the apps and the categories. */
-export function FilterBar({
-  day,
-  today,
-  onDay,
-  filter,
-  onFilter,
-  apps,
-  categoryIds,
-}: FilterBarProps) {
-  const { t, i18n } = useTranslation();
-  const { getCategory } = useCategories();
-  const fmtMin = useDurationFormatter();
-  const sep = t("search.browse.listSep");
-
-  const dayLabel = new Intl.DateTimeFormat(i18n.language, {
+/** "11月25日周三" in the language of the page. */
+function useDayLabel(): (day: string) => string {
+  const { i18n } = useTranslation();
+  const fmt = new Intl.DateTimeFormat(i18n.language, {
     month: "short",
     day: "numeric",
     weekday: "short",
-  }).format(parseDay(day));
+  });
+  return (day) => fmt.format(parseDay(day));
+}
+
+/** ‹ day ›, for browsing one day. */
+export function DayNav({
+  day,
+  today,
+  onDay,
+}: {
+  day: string;
+  today: string;
+  onDay: (day: string) => void;
+}) {
+  const { t } = useTranslation();
+  const dayLabel = useDayLabel();
+  return (
+    <PeriodNav
+      groupLabel={t("search.browse.day")}
+      prevLabel={t("today.dayNav.prev")}
+      nextLabel={t("today.dayNav.next")}
+      currentTitle={t("today.dayNav.backToToday")}
+      label={dayLabel(day)}
+      isCurrent={day >= today}
+      canNext={day < today}
+      onPrev={() => onDay(shiftDay(day, -1))}
+      onNext={() => onDay(shiftDay(day, 1))}
+      onCurrent={() => onDay(today)}
+    />
+  );
+}
+
+/** The days a keyword search looks in. null is every day. */
+export function RangeMenu({
+  range,
+  today,
+  onRange,
+}: {
+  range: DayRange | null;
+  today: string;
+  onRange: (range: DayRange | null) => void;
+}) {
+  const { t } = useTranslation();
+  const dayLabel = useDayLabel();
+  const same = (r: DayRange) => range?.from === r.from && range.to === r.to;
+  const preset = RANGE_PRESETS.find((p) => same(lastDays(p.days, today)));
+  const label = !range
+    ? t("search.range.all")
+    : preset
+      ? t(`search.range.${preset.id}`)
+      : range.from === range.to
+        ? dayLabel(range.from)
+        : `${dayLabel(range.from)} – ${dayLabel(range.to)}`;
+
+  return (
+    <FilterMenu
+      icon={CalendarDays}
+      title={t("search.range.title")}
+      label={label}
+      active={range !== null}
+      clearLabel={t("search.range.clear")}
+      onClear={() => onRange(null)}
+    >
+      {(close) => (
+        <>
+          <MenuItem
+            role="menuitemradio"
+            checked={range === null}
+            label={t("search.range.all")}
+            onClick={() => {
+              close();
+              onRange(null);
+            }}
+          />
+          {RANGE_PRESETS.map((p) => (
+            <MenuItem
+              key={p.id}
+              role="menuitemradio"
+              checked={preset?.id === p.id}
+              label={t(`search.range.${p.id}`)}
+              onClick={() => {
+                close();
+                onRange(lastDays(p.days, today));
+              }}
+            />
+          ))}
+        </>
+      )}
+    </FilterMenu>
+  );
+}
+
+/** The row under the search box: the date, the clock, the apps and the categories. */
+export function FilterBar({ date, filter, onFilter, apps, categoryIds }: FilterBarProps) {
+  const { t } = useTranslation();
+  const { getCategory } = useCategories();
+  const fmtMin = useDurationFormatter();
+  const sep = t("search.browse.listSep");
 
   const clockLabel = filter.clock
     ? `${hm(filter.clock[0])} – ${hm(filter.clock[1])}`
@@ -66,18 +161,7 @@ export function FilterBar({
 
   return (
     <div className={styles.bar}>
-      <PeriodNav
-        groupLabel={t("search.browse.day")}
-        prevLabel={t("today.dayNav.prev")}
-        nextLabel={t("today.dayNav.next")}
-        currentTitle={t("today.dayNav.backToToday")}
-        label={dayLabel}
-        isCurrent={day >= today}
-        canNext={day < today}
-        onPrev={() => onDay(shiftDay(day, -1))}
-        onNext={() => onDay(shiftDay(day, 1))}
-        onCurrent={() => onDay(today)}
-      />
+      {date}
 
       <FilterMenu
         icon={Clock}

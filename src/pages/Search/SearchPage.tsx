@@ -3,14 +3,34 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { ImageOff, Loader2, Search, ZoomIn, ZoomOut } from "lucide-react";
-import { api, type HistoryFilter, type MemorySearchHit, type Shot } from "../../api/hindsight";
+import {
+  api,
+  type DayStrip,
+  type HistoryFilter,
+  type HitMark,
+  type MemorySearchHit,
+  type Shot,
+} from "../../api/hindsight";
 import { Button } from "../../components/Button/Button";
 import { EmptyHint } from "../../components/EmptyHint/EmptyHint";
 import { TextInput } from "../../components/TextInput/TextInput";
 import { logError } from "../../lib/logger";
+import { useCategories } from "../../state/categories";
 import { displayAppName } from "../../utils/displayName";
-import { NO_FILTER, isoDay } from "./browse";
+import {
+  NO_FILTER,
+  aroundClock,
+  dayOf,
+  filterOptions,
+  hitDays,
+  isFiltered,
+  isoDay,
+  parseDay,
+  type DayRange,
+} from "./browse";
 import { BrowseView } from "./BrowseView";
+import { FilterBar, RangeMenu } from "./FilterBar";
+import { HitMap } from "./HitMap";
 import styles from "./SearchPage.module.css";
 
 /** 每页条数；"加载更多"按此步长追加。 */
@@ -78,6 +98,16 @@ export default function SearchPage() {
   const today = isoDay(new Date());
   const [day, setDay] = useState(today);
   const [filter, setFilter] = useState<HistoryFilter>(NO_FILTER);
+  // Keyword search: the days it looks in (null is every day), where all its hits are, and the
+  // strips of the days that have them
+  const [range, setRange] = useState<DayRange | null>(null);
+  const [marks, setMarks] = useState<HitMark[]>([]);
+  const [strips, setStrips] = useState<DayStrip[] | null>(null);
+  /** The hit picked on the hit map, outlined in the list. */
+  const [focused, setFocused] = useState<number | null>(null);
+  /** The hit to scroll to once its card is in the list. */
+  const [scrollTo, setScrollTo] = useState<number | null>(null);
+  const { categories } = useCategories();
   /** 竞态防护:只采纳最后一次发出的查询的结果 */
   const seqRef = useRef(0);
 
@@ -87,9 +117,11 @@ export default function SearchPage() {
   useEffect(() => {
     const trimmed = query.trim();
     const seq = ++seqRef.current;
+    setFocused(null);
     if (trimmed.length === 0) {
       setHits([]);
       setTotal(0);
+      setMarks([]);
       setSearching(false);
       setError(null);
       return;
@@ -97,11 +129,12 @@ export default function SearchPage() {
     setSearching(true);
     const timer = setTimeout(() => {
       api
-        .memorySearch(trimmed, PAGE_SIZE, 0)
+        .memorySearch(trimmed, PAGE_SIZE, 0, range?.from, range?.to, filter)
         .then((resp) => {
           if (seqRef.current !== seq) return; // 已有更新的查询在途
           setHits(resp.hits);
           setTotal(resp.total);
+          setMarks(resp.marks);
           setError(null);
         })
         .catch((e) => {
@@ -109,6 +142,7 @@ export default function SearchPage() {
           logError("search.query", e);
           setHits([]);
           setTotal(0);
+          setMarks([]);
           setError(typeof e === "string" ? e : String(e));
         })
         .finally(() => {
@@ -116,13 +150,45 @@ export default function SearchPage() {
         });
     }, DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [query]);
+  }, [query, range, filter]);
 
-  const loadMore = async () => {
+  // The strips under the hit dots. Only the days that have hits are drawn
+  const stripDays = hitDays(marks).join(",");
+  useEffect(() => {
+    if (!stripDays) return;
+    let alive = true;
+    Promise.all(stripDays.split(",").map((d) => api.getDayStrips(d, d)))
+      .then((found) => {
+        if (alive) setStrips(found.flat());
+      })
+      .catch((e) => logError("search.hitStrips", e));
+    return () => {
+      alive = false;
+    };
+  }, [stripDays]);
+
+  // Scrolls to a hit picked on the hit map once its card is drawn
+  useEffect(() => {
+    if (scrollTo === null) return;
+    const card = document.querySelector(`[data-session="${scrollTo}"]`);
+    if (!card) return;
+    card.scrollIntoView({ behavior: "smooth", block: "center" });
+    setScrollTo(null);
+  }, [scrollTo, hits]);
+
+  /** Adds `count` more hits to the list. */
+  const loadMore = async (count = PAGE_SIZE) => {
     const seq = seqRef.current; // 不递增:追加页属于当前查询
     setLoadingMore(true);
     try {
-      const resp = await api.memorySearch(query.trim(), PAGE_SIZE, hits.length);
+      const resp = await api.memorySearch(
+        query.trim(),
+        count,
+        hits.length,
+        range?.from,
+        range?.to,
+        filter,
+      );
       if (seqRef.current !== seq) return;
       // 常驻 OCR 在持续插入新会话,offset 窗口会漂移——按 sessionId 去重,
       // 防止"加载更多"重复条目(也避免 React key 冲突)
@@ -137,6 +203,30 @@ export default function SearchPage() {
       if (seqRef.current === seq) setLoadingMore(false);
     }
   };
+
+  /** Shows a hit picked on the hit map, loading the list down to it first. */
+  const jumpTo = (sessionId: number) => {
+    setFocused(sessionId);
+    setScrollTo(sessionId);
+    const index = marks.findIndex((m) => m.sessionId === sessionId);
+    if (index >= hits.length) void loadMore(index + 1 - hits.length + PAGE_SIZE);
+  };
+
+  /** Leaves the keyword search for the screenshots around a hit. */
+  const lookAround = (hit: MemorySearchHit) => {
+    setDay(dayOf(hit.startedTs));
+    setFilter({ ...filter, clock: aroundClock(hit.startedTs, hit.endedTs) });
+    setQuery("");
+  };
+
+  const { apps, categoryIds } = filterOptions(
+    strips ?? [],
+    filter,
+    categories.map((c) => c.id),
+  );
+  const rangeDays = range
+    ? Math.round((parseDay(range.to).getTime() - parseDay(range.from).getTime()) / 86400000) + 1
+    : null;
 
   // Esc 关闭大图
   useEffect(() => {
@@ -178,12 +268,7 @@ export default function SearchPage() {
         )}
       </div>
 
-      {!showInitial && !searching && !error && hits.length > 0 && (
-        <p className={styles.totalLine}>{t("search.total", { count: total })}</p>
-      )}
-      {error && <p className={styles.errorLine}>{t("search.unavailable", { message: error })}</p>}
-
-      {showInitial && (
+      {showInitial ? (
         <BrowseView
           day={day}
           today={today}
@@ -192,31 +277,83 @@ export default function SearchPage() {
           onFilter={setFilter}
           onOpen={(shot) => setViewer({ kind: "shot", shot })}
         />
-      )}
-
-      {showEmpty && <EmptyHint message={t("search.empty")} />}
-      {showEmpty && <p className={styles.emptyHint}>{t("search.emptyHint")}</p>}
-
-      <div className={styles.hitList}>
-        {hits.map((h) => (
-          <HitCard
-            key={h.sessionId}
-            hit={h}
-            words={words}
-            onOpen={() => setViewer({ kind: "hit", hit: h })}
+      ) : (
+        <>
+          <FilterBar
+            date={<RangeMenu range={range} today={today} onRange={setRange} />}
+            filter={filter}
+            onFilter={setFilter}
+            apps={apps}
+            categoryIds={categoryIds}
           />
-        ))}
-      </div>
 
-      {hits.length < total && (
-        <Button
-          variant="outline"
-          className={styles.loadMoreBtn}
-          loading={loadingMore}
-          onClick={() => void loadMore()}
-        >
-          {t("search.loadMore", { count: total - hits.length })}
-        </Button>
+          {marks.length > 0 && !error ? (
+            <HitMap
+              marks={marks}
+              strips={strips}
+              filter={filter}
+              rangeDays={rangeDays}
+              focused={focused}
+              onDay={(d) => setRange({ from: d, to: d })}
+              onMark={jumpTo}
+            />
+          ) : null}
+
+          {!searching && !error && hits.length > 0 && (
+            <p className={styles.totalLine}>{t("search.total", { count: total })}</p>
+          )}
+          {error && (
+            <p className={styles.errorLine}>{t("search.unavailable", { message: error })}</p>
+          )}
+
+          {showEmpty && <EmptyHint message={t("search.empty")} />}
+          {showEmpty && <p className={styles.emptyHint}>{t("search.emptyHint")}</p>}
+          {showEmpty && (isFiltered(filter) || range) ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className={styles.loadMoreBtn}
+              onClick={() => {
+                setFilter(NO_FILTER);
+                setRange(null);
+              }}
+            >
+              {t("search.browse.clearAll")}
+            </Button>
+          ) : null}
+
+          <div className={styles.hitList}>
+            {hits.map((h) => (
+              <HitCard
+                key={h.sessionId}
+                hit={h}
+                words={words}
+                focused={focused === h.sessionId}
+                onOpen={() => setViewer({ kind: "hit", hit: h })}
+                onAround={() => lookAround(h)}
+                onDay={
+                  range && range.from === range.to
+                    ? undefined
+                    : () => {
+                        const d = dayOf(h.startedTs);
+                        setRange({ from: d, to: d });
+                      }
+                }
+              />
+            ))}
+          </div>
+
+          {hits.length < total && (
+            <Button
+              variant="outline"
+              className={styles.loadMoreBtn}
+              loading={loadingMore}
+              onClick={() => void loadMore()}
+            >
+              {t("search.loadMore", { count: total - hits.length })}
+            </Button>
+          )}
+        </>
       )}
 
       {viewer?.kind === "hit" && (
@@ -454,53 +591,79 @@ function Viewer({
   );
 }
 
-/** 一条命中:缩略图 + 时间/应用/命中片段。缩略图加载失败(截图已清理)显示占位。 */
+/**
+ * 一条命中:缩略图 + 时间/应用/命中片段。缩略图加载失败(截图已清理)显示占位。
+ * Under it, two ways to look further: the screenshots around it, and only its day.
+ */
 function HitCard({
   hit,
   words,
+  focused,
   onOpen,
+  onAround,
+  onDay,
 }: {
   hit: MemorySearchHit;
   words: string[];
+  /** Picked on the hit map. */
+  focused: boolean;
   onOpen: () => void;
+  onAround: () => void;
+  /** Left out when the search already looks at this day only. */
+  onDay?: () => void;
 }) {
   const { t } = useTranslation();
   const [imgFailed, setImgFailed] = useState(false);
   const hasImage = hit.framePath !== null && !imgFailed;
 
   return (
-    <button type="button" className={styles.hit} onClick={onOpen}>
-      <div className={styles.hitThumbWrap}>
-        {hasImage ? (
-          // onError 是加载失败兜底(截图已被保留策略清理),不是交互事件
-          // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
-          <img
-            className={styles.hitThumb}
-            src={convertFileSrc(hit.framePath!)}
-            alt=""
-            loading="lazy"
-            onError={() => setImgFailed(true)}
-          />
-        ) : (
-          <div className={styles.hitThumbMissing} title={t("search.imageGone")}>
-            <ImageOff size={18} strokeWidth={1.6} />
-          </div>
-        )}
-      </div>
-      <div className={styles.hitBody}>
-        <div className={styles.hitHead}>
-          <span className={styles.hitApp}>
-            {hit.app}
-            {hit.title ? ` · ${hit.title}` : ""}
-          </span>
-          <span className={styles.hitTime}>
-            {fmtTs(hit.startedTs)} – {fmtHm(hit.endedTs)}
-          </span>
+    <article
+      className={`${styles.hit} ${focused ? styles.hitFocused : ""}`}
+      data-session={hit.sessionId}
+    >
+      <button type="button" className={styles.hitMain} onClick={onOpen}>
+        <div className={styles.hitThumbWrap}>
+          {hasImage ? (
+            // onError 是加载失败兜底(截图已被保留策略清理),不是交互事件
+            // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
+            <img
+              className={styles.hitThumb}
+              src={convertFileSrc(hit.framePath!)}
+              alt=""
+              loading="lazy"
+              onError={() => setImgFailed(true)}
+            />
+          ) : (
+            <div className={styles.hitThumbMissing} title={t("search.imageGone")}>
+              <ImageOff size={18} strokeWidth={1.6} />
+            </div>
+          )}
         </div>
-        <p className={styles.hitSnippet}>
-          <Highlight text={hit.snippet} words={words} />
-        </p>
+        <div className={styles.hitBody}>
+          <div className={styles.hitHead}>
+            <span className={styles.hitApp}>
+              {hit.app}
+              {hit.title ? ` · ${hit.title}` : ""}
+            </span>
+            <span className={styles.hitTime}>
+              {fmtTs(hit.startedTs)} – {fmtHm(hit.endedTs)}
+            </span>
+          </div>
+          <p className={styles.hitSnippet}>
+            <Highlight text={hit.snippet} words={words} />
+          </p>
+        </div>
+      </button>
+      <div className={styles.hitActions}>
+        <button type="button" className={styles.hitAction} onClick={onAround}>
+          {t("search.hit.around")}
+        </button>
+        {onDay ? (
+          <button type="button" className={styles.hitAction} onClick={onDay}>
+            {t("search.hit.onlyDay")}
+          </button>
+        ) : null}
       </div>
-    </button>
+    </article>
   );
 }
