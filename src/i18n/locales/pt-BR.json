@@ -128,6 +128,11 @@
       "emptyDayHint": "Só aparecem as capturas feitas neste computador. As antigas são removidas depois do tempo de retenção.",
       "noMatch": "Nenhuma captura corresponde aos filtros",
       "error": "Não foi possível carregar as capturas: {{message}}"
+    },
+    "strip": {
+      "label": "Linha do tempo",
+      "summary": "Registrado: {{duration}} · {{count}} capturas",
+      "hint": "A barra colorida mostra o aplicativo em uso, na cor da categoria. As linhas finas abaixo são as capturas. Arraste sobre a barra para ver só esse trecho. Clique na barra para voltar ao dia inteiro."
     }
   },
   "settings": {

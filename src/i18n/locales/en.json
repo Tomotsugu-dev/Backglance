@@ -128,6 +128,11 @@
       "emptyDayHint": "Only screenshots taken on this computer show here. Old ones are cleaned up after the retention time.",
       "noMatch": "No screenshots match the filters",
       "error": "Could not load the screenshots: {{message}}"
+    },
+    "strip": {
+      "label": "Time strip",
+      "summary": "Recorded {{duration}} · {{count}} screenshots",
+      "hint": "The colored bar shows the app in use, in the color of its category. The thin lines below are screenshots. Drag across the bar to see only that time. Click the bar to see the whole day again."
     }
   },
   "settings": {

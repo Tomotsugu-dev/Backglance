@@ -25,6 +25,7 @@ import {
   type AppOption,
 } from "./browse";
 import { FilterBar } from "./FilterBar";
+import { TimeStrip } from "./TimeStrip";
 import styles from "./BrowseView.module.css";
 
 /** Screenshots shown at first in each hour. */
@@ -47,6 +48,7 @@ export function BrowseView({ day, today, onDay, filter, onFilter, onOpen }: Brow
   const { t } = useTranslation();
   const { categories } = useCategories();
   const [strip, setStrip] = useState<DayStrip | null>(null);
+  const [stripFailed, setStripFailed] = useState(false);
   /** Apps seen on earlier days, so a picked app keeps its name on a day without it. */
   const [seenApps, setSeenApps] = useState<Record<string, AppOption>>({});
   const [hours, setHours] = useState<ShotHour[] | null>(null);
@@ -64,13 +66,19 @@ export function BrowseView({ day, today, onDay, filter, onFilter, onOpen }: Brow
         if (!alive) return;
         const found = s ?? { date: day, segments: [] };
         setStrip(found);
+        setStripFailed(false);
         setSeenApps((prev) => {
           const next = { ...prev };
           for (const a of stripApps(found)) next[a.groupId] = { ...a, minutes: 0 };
           return next;
         });
       })
-      .catch((e) => logError("search.strip", e));
+      .catch((e) => {
+        if (!alive) return;
+        // The screenshots below report the error; the strip just steps aside
+        logError("search.strip", e);
+        setStripFailed(true);
+      });
     return () => {
       alive = false;
     };
@@ -142,6 +150,14 @@ export function BrowseView({ day, today, onDay, filter, onFilter, onOpen }: Brow
         apps={apps}
         categoryIds={categoryIds}
       />
+
+      {stripFailed ? null : (
+        <TimeStrip
+          strip={strip}
+          filter={filter}
+          onClock={(clock) => onFilter({ ...filter, clock })}
+        />
+      )}
 
       {error ? (
         <p className={styles.errorLine}>{t("search.browse.error", { message: error })}</p>
