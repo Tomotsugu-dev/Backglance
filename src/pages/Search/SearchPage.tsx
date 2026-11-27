@@ -2,12 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { ImageOff, Loader2, ScanSearch, Search, ZoomIn, ZoomOut } from "lucide-react";
-import { api, type MemorySearchHit } from "../../api/hindsight";
+import { ImageOff, Loader2, Search, ZoomIn, ZoomOut } from "lucide-react";
+import { api, type HistoryFilter, type MemorySearchHit, type Shot } from "../../api/hindsight";
 import { Button } from "../../components/Button/Button";
 import { EmptyHint } from "../../components/EmptyHint/EmptyHint";
 import { TextInput } from "../../components/TextInput/TextInput";
 import { logError } from "../../lib/logger";
+import { displayAppName } from "../../utils/displayName";
+import { NO_FILTER, isoDay } from "./browse";
+import { BrowseView } from "./BrowseView";
 import styles from "./SearchPage.module.css";
 
 /** 每页条数；"加载更多"按此步长追加。 */
@@ -67,8 +70,14 @@ export default function SearchPage() {
   const [searching, setSearching] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** 大图预览的当前命中;null = 关闭 */
-  const [viewer, setViewer] = useState<MemorySearchHit | null>(null);
+  /** The picture open in the viewer; null when it is closed. */
+  const [viewer, setViewer] = useState<
+    { kind: "hit"; hit: MemorySearchHit } | { kind: "shot"; shot: Shot } | null
+  >(null);
+  // Browsing by time. Kept here, so typing a word and clearing it comes back to the same day
+  const today = isoDay(new Date());
+  const [day, setDay] = useState(today);
+  const [filter, setFilter] = useState<HistoryFilter>(NO_FILTER);
   /** 竞态防护:只采纳最后一次发出的查询的结果 */
   const seqRef = useRef(0);
 
@@ -175,11 +184,14 @@ export default function SearchPage() {
       {error && <p className={styles.errorLine}>{t("search.unavailable", { message: error })}</p>}
 
       {showInitial && (
-        <div className={styles.initial}>
-          <ScanSearch size={36} strokeWidth={1.4} className={styles.initialIcon} />
-          <p className={styles.initialText}>{t("search.initial")}</p>
-          <p className={styles.initialHint}>{t("search.hint")}</p>
-        </div>
+        <BrowseView
+          day={day}
+          today={today}
+          onDay={setDay}
+          filter={filter}
+          onFilter={setFilter}
+          onOpen={(shot) => setViewer({ kind: "shot", shot })}
+        />
       )}
 
       {showEmpty && <EmptyHint message={t("search.empty")} />}
@@ -187,7 +199,12 @@ export default function SearchPage() {
 
       <div className={styles.hitList}>
         {hits.map((h) => (
-          <HitCard key={h.sessionId} hit={h} words={words} onOpen={() => setViewer(h)} />
+          <HitCard
+            key={h.sessionId}
+            hit={h}
+            words={words}
+            onOpen={() => setViewer({ kind: "hit", hit: h })}
+          />
         ))}
       </div>
 
@@ -202,7 +219,25 @@ export default function SearchPage() {
         </Button>
       )}
 
-      {viewer && <Viewer hit={viewer} words={words} onClose={() => setViewer(null)} />}
+      {viewer?.kind === "hit" && (
+        <Viewer
+          path={viewer.hit.framePath}
+          meta={[
+            viewer.hit.app,
+            viewer.hit.title,
+            fmtTs(viewer.hit.frameTs ?? viewer.hit.startedTs),
+          ]}
+          hit={{ sessionId: viewer.hit.sessionId, words }}
+          onClose={() => setViewer(null)}
+        />
+      )}
+      {viewer?.kind === "shot" && (
+        <Viewer
+          path={viewer.shot.path}
+          meta={[displayAppName(viewer.shot.displayName), viewer.shot.title, fmtTs(viewer.shot.ts)]}
+          onClose={() => setViewer(null)}
+        />
+      )}
     </div>
   );
 }
@@ -213,17 +248,22 @@ const ZOOM_MAX = 8;
 const ZOOM_STEP = 1.25;
 
 /**
- * 截图大图预览:滚轮/按钮缩放、拖拽平移、双击复位;
- * 打开时现场 OCR 该帧定位命中行,画半透明高亮框(历史帧同样可用;
- * OCR 失败或图已清理则只展示图/占位,优雅降级)。
+ * 截图大图预览:滚轮/按钮缩放、拖拽平移、双击复位。
+ * For a search hit it also OCRs the picture on opening and boxes the matched lines, and shows
+ * the recognized text when the picture is gone. A screenshot from browsing shows only a notice
+ * then.
  */
 function Viewer({
+  path,
+  meta,
   hit,
-  words,
   onClose,
 }: {
-  hit: MemorySearchHit;
-  words: string[];
+  /** null when there is no picture. */
+  path: string | null;
+  /** App, window title and time. Empty parts are left out. */
+  meta: string[];
+  hit?: { sessionId: number; words: string[] };
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -236,14 +276,15 @@ function Viewer({
   const [imgGone, setImgGone] = useState(false);
   const [sessionText, setSessionText] = useState<string | null>(null);
   const dragRef = useRef<{ x: number; y: number } | null>(null);
-  const showText = !hit.framePath || imgGone;
+  const showText = !path || imgGone;
+  const sessionId = hit?.sessionId;
 
   // 图不可用 → 拉会话 OCR 全文(图没了字还在)
   useEffect(() => {
-    if (!showText || sessionText !== null) return;
+    if (sessionId === undefined || !showText || sessionText !== null) return;
     let alive = true;
     api
-      .memorySessionText(hit.sessionId)
+      .memorySessionText(sessionId)
       .then((text) => {
         if (alive) setSessionText(text);
       })
@@ -251,15 +292,15 @@ function Viewer({
     return () => {
       alive = false;
     };
-  }, [showText, sessionText, hit.sessionId]);
+  }, [showText, sessionText, sessionId]);
 
   // 打开即定位命中行;组件卸载(关闭)后丢弃结果
   useEffect(() => {
-    if (!hit.framePath) return;
+    if (!hit || !path) return;
     let alive = true;
     setLocating(true);
     api
-      .memoryLocate(hit.framePath, words)
+      .memoryLocate(path, hit.words)
       .then((b) => {
         if (alive) setBoxes(b);
       })
@@ -270,9 +311,9 @@ function Viewer({
     return () => {
       alive = false;
     };
-    // words 随输入框变化,但 viewer 打开期间应按打开时的词定位——只跟 framePath
+    // words 随输入框变化,但 viewer 打开期间应按打开时的词定位——只跟 path
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hit.framePath]);
+  }, [path]);
 
   const clampZoom = (z: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
   const applyZoom = (factor: number) => {
@@ -337,7 +378,7 @@ function Viewer({
               {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
               <img
                 className={styles.viewerImg}
-                src={convertFileSrc(hit.framePath!)}
+                src={convertFileSrc(path)}
                 alt={t("search.viewerAlt")}
                 draggable={false}
                 onError={() => setImgGone(true)}
@@ -360,23 +401,22 @@ function Viewer({
           <div className={styles.viewerText}>
             <p className={styles.viewerTextNotice}>
               <ImageOff size={13} strokeWidth={1.8} />
-              {t("search.textFallbackNotice")}
+              {hit ? t("search.textFallbackNotice") : t("search.imageGone")}
             </p>
-            <div className={styles.viewerTextBody}>
-              {sessionText === null ? (
-                <Loader2 size={16} strokeWidth={2} className={styles.searchSpin} />
-              ) : (
-                <Highlight text={sessionText} words={words} />
-              )}
-            </div>
+            {hit ? (
+              <div className={styles.viewerTextBody}>
+                {sessionText === null ? (
+                  <Loader2 size={16} strokeWidth={2} className={styles.searchSpin} />
+                ) : (
+                  <Highlight text={sessionText} words={hit.words} />
+                )}
+              </div>
+            ) : null}
           </div>
         )}
         <div className={styles.viewerBar}>
           <p className={styles.viewerMeta}>
-            {hit.app}
-            {hit.title ? ` · ${hit.title}` : ""}
-            {" · "}
-            {fmtTs(hit.frameTs ?? hit.startedTs)}
+            {meta.filter(Boolean).join(" · ")}
             {locating ? ` · ${t("search.locating")}` : ""}
           </p>
           {!showText ? (

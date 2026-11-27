@@ -1,0 +1,166 @@
+/* Screenshots of one day by hour. Cards look like the search hits: a light card that can be
+   pressed, with the picture on top. */
+
+.errorLine {
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--status-error);
+  margin: calc(8px * var(--density)) 0 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.spin {
+  color: var(--text-muted);
+  animation: browseSpin 0.9s linear infinite;
+}
+
+@keyframes browseSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.firstLoad {
+  align-self: center;
+  margin-top: calc(48px * var(--density));
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(8px * var(--density));
+  margin-top: calc(24px * var(--density));
+}
+
+.emptyHint {
+  max-width: 420px;
+  margin: 0;
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  line-height: 1.5;
+  color: var(--text-faint);
+  text-align: center;
+}
+
+.hours {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--space-4) * var(--density));
+  transition: opacity 160ms var(--ease-out);
+}
+
+/* The old day stays while the new one loads, faded, so the page does not jump */
+.stale {
+  opacity: 0.55;
+}
+
+.totalLine {
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--text-muted);
+  margin: calc(6px * var(--density)) 0 0;
+}
+
+.hour {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--density));
+}
+
+.hourHead {
+  display: flex;
+  align-items: baseline;
+  gap: calc(8px * var(--density));
+  margin: 0;
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.hourCount {
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  font-weight: var(--font-weight-500);
+  color: var(--text-muted);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(calc(156px * var(--density)), 1fr));
+  gap: calc(10px * var(--density));
+}
+
+.shot {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--density));
+  min-width: 0;
+  padding: calc(6px * var(--density));
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  text-align: left;
+  cursor: zoom-in;
+  transition:
+    background-color 120ms ease-out,
+    border-color 120ms ease-out;
+}
+
+.shot:hover {
+  background: var(--fill-subtle);
+  border-color: color-mix(in oklab, var(--color-accent) 35%, transparent);
+}
+
+.thumbWrap {
+  aspect-ratio: 16 / 10;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--fill-default);
+}
+
+.thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.thumbMissing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--text-faint);
+}
+
+.shotMeta {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--density));
+  min-width: 0;
+  padding: 0 calc(2px * var(--density));
+}
+
+.shotTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  color: var(--text-regular);
+}
+
+.shotTime {
+  flex-shrink: 0;
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.expand {
+  align-self: flex-start;
+}

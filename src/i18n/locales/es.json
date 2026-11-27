@@ -89,10 +89,8 @@
   },
   "search": {
     "subtitle": "Busca textos que aparecieron en tu pantalla y ve directo a la captura y al momento.",
-    "placeholder": "Escribe palabras clave, p. ej. una frase de una página que viste…",
-    "hint": "Los resultados provienen del índice local de OCR de las capturas de pantalla; el contenido solo se puede buscar después de ser capturado y reconocido, y las capturas siguen la configuración de retención.",
+    "placeholder": "Escribe un texto que viste en pantalla, o déjalo vacío para ver por hora",
     "total": "{{count}} coincidencias",
-    "initial": "Escribe palabras clave para buscar lo que apareció en tu pantalla",
     "empty": "Ningún registro coincide",
     "emptyHint": "Prueba con otras palabras clave; solo se puede encontrar contenido que fue capturado y reconocido.",
     "loadMore": "Cargar más (quedan {{count}})",
@@ -103,7 +101,34 @@
     "zoomIn": "Acercar",
     "zoomOut": "Alejar",
     "zoomReset": "Restablecer zoom",
-    "textFallbackNotice": "La captura se eliminó por la política de retención; abajo está el texto reconocido en su momento"
+    "textFallbackNotice": "La captura se eliminó por la política de retención; abajo está el texto reconocido en su momento",
+    "browse": {
+      "day": "Día",
+      "clock": "Franja horaria",
+      "allDay": "Todo el día",
+      "clearClock": "Quitar la franja horaria",
+      "presets": {
+        "night": "Madrugada",
+        "morning": "Mañana",
+        "afternoon": "Tarde",
+        "evening": "Noche"
+      },
+      "apps": "Aplicaciones",
+      "clearApps": "Quitar las aplicaciones",
+      "categories": "Categorías",
+      "clearCategories": "Quitar las categorías",
+      "picked": "{{what}}: {{names}}",
+      "listSep": ", ",
+      "noRecords": "No hay registros este día",
+      "clearAll": "Quitar filtros",
+      "total": "{{count}} capturas",
+      "hourCount": "{{count}} capturas",
+      "expand": "Ver toda esta hora ({{count}} más)",
+      "emptyDay": "No hay capturas este día",
+      "emptyDayHint": "Solo aparecen las capturas tomadas en este equipo. Las antiguas se eliminan al pasar el tiempo de retención.",
+      "noMatch": "Ninguna captura coincide con los filtros",
+      "error": "No se pudieron cargar las capturas: {{message}}"
+    }
   },
   "settings": {
     "pageTitle": "Ajustes",

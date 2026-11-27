@@ -89,10 +89,8 @@
   },
   "search": {
     "subtitle": "搜尋螢幕上出現過的文字，定位到當時的截圖與時間。",
-    "placeholder": "輸入關鍵字，如看過的網頁裡的一句話…",
-    "hint": "結果來自截圖的本地文字識別索引；內容需先被截圖並完成識別才能搜到，截圖本身受保留時長限制。",
+    "placeholder": "輸入螢幕上出現過的文字；不填就按時間瀏覽",
     "total": "共 {{count}} 條符合",
-    "initial": "輸入關鍵字，搜尋你螢幕上出現過的內容",
     "empty": "沒有符合的記錄",
     "emptyHint": "換個關鍵字試試；只有已被截圖並完成文字識別的內容才能搜到。",
     "loadMore": "載入更多（還有 {{count}} 條）",
@@ -103,7 +101,34 @@
     "zoomIn": "放大",
     "zoomOut": "縮小",
     "zoomReset": "重設縮放",
-    "textFallbackNotice": "截圖已按保留策略清理,以下為當時辨識的螢幕文字"
+    "textFallbackNotice": "截圖已按保留策略清理,以下為當時辨識的螢幕文字",
+    "browse": {
+      "day": "日期",
+      "clock": "時段",
+      "allDay": "全天",
+      "clearClock": "清除時段",
+      "presets": {
+        "night": "凌晨",
+        "morning": "上午",
+        "afternoon": "下午",
+        "evening": "晚上"
+      },
+      "apps": "應用程式",
+      "clearApps": "清除應用程式",
+      "categories": "分類",
+      "clearCategories": "清除分類",
+      "picked": "{{what}}：{{names}}",
+      "listSep": "、",
+      "noRecords": "這一天沒有記錄",
+      "clearAll": "清除篩選",
+      "total": "共 {{count}} 張截圖",
+      "hourCount": "{{count}} 張",
+      "expand": "展開這一小時（還有 {{count}} 張）",
+      "emptyDay": "這一天沒有截圖",
+      "emptyDayHint": "這裡只有這台電腦拍的截圖；超過保留時長的截圖會被清理。",
+      "noMatch": "沒有符合篩選的截圖",
+      "error": "讀取截圖失敗：{{message}}"
+    }
   },
   "settings": {
     "pageTitle": "設定",

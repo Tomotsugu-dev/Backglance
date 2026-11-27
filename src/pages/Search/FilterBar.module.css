@@ -1,0 +1,204 @@
+/* The filter row under the search box. Chips look like the date fields of DateRangePicker, and
+   their menus like InlinePicker's. */
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(8px * var(--density));
+  margin-top: calc(var(--space-3) * var(--density));
+}
+
+.chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in oklab, var(--color-accent) 18%, var(--border-default));
+  background: var(--control-bg);
+  transition:
+    background-color 180ms var(--ease-out),
+    border-color 180ms var(--ease-out);
+}
+
+.chip:hover {
+  background: var(--control-bg-hover);
+}
+
+/* It filters: tinted, so the user sees at a glance what narrows the list */
+.chipActive {
+  background: color-mix(in oklab, var(--color-accent) 10%, var(--surface-card));
+  border-color: color-mix(in oklab, var(--color-accent) 45%, var(--border-default));
+}
+
+.chipBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--density));
+  min-width: 0;
+  height: calc(28px * var(--density));
+  padding: 0 calc(10px * var(--density));
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chipActive .chipBtn {
+  padding-right: calc(2px * var(--density));
+}
+
+.chipIcon {
+  flex-shrink: 0;
+  width: calc(14px * var(--font-scale));
+  height: calc(14px * var(--font-scale));
+  color: var(--text-muted);
+}
+
+.chipLabel {
+  min-width: 0;
+  max-width: calc(220px * var(--font-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chev {
+  flex-shrink: 0;
+  width: calc(12px * var(--font-scale));
+  height: calc(12px * var(--font-scale));
+  color: var(--text-faint);
+}
+
+.chipClear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(24px * var(--density));
+  height: calc(28px * var(--density));
+  color: var(--text-muted);
+}
+
+.chipClear:hover {
+  color: var(--text-strong);
+}
+
+.chipClear svg {
+  width: calc(13px * var(--font-scale));
+  height: calc(13px * var(--font-scale));
+}
+
+.clearAll {
+  margin-left: auto;
+  padding: calc(4px * var(--density)) calc(6px * var(--density));
+  border-radius: var(--radius-sm);
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--color-accent);
+}
+
+.clearAll:hover {
+  background: var(--surface-2);
+}
+
+.menu {
+  position: absolute;
+  top: calc(100% + 4px * var(--density));
+  left: 0;
+  z-index: var(--z-dropdown);
+  width: max-content;
+  min-width: calc(220px * var(--font-scale));
+  max-width: calc(340px * var(--font-scale));
+  max-height: min(60vh, calc(420px * var(--density)));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: calc(4px * var(--density));
+  background: var(--surface-card);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  box-shadow:
+    0 1px 0 var(--hairline-hi) inset,
+    0 4px 12px rgba(var(--shadow-rgb), calc(0.08 * var(--shadow-strength))),
+    0 12px 28px rgba(var(--shadow-rgb), calc(0.1 * var(--shadow-strength)));
+  animation: menuIn 160ms var(--ease-out);
+}
+
+@keyframes menuIn {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.heading {
+  margin: 0;
+  padding: calc(5px * var(--density)) calc(8px * var(--density)) calc(3px * var(--density));
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+  color: var(--text-faint);
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--density));
+  width: 100%;
+  height: calc(30px * var(--density));
+  padding: 0 calc(8px * var(--density));
+  border-radius: var(--radius-sm);
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  font-weight: var(--font-weight-500);
+  color: var(--text-regular);
+  text-align: left;
+}
+
+.item:hover {
+  background: var(--surface-2);
+  color: var(--text-strong);
+}
+
+.itemChecked {
+  color: var(--text-strong);
+}
+
+.itemIcon {
+  flex-shrink: 0;
+  width: calc(14px * var(--font-scale));
+  height: calc(14px * var(--font-scale));
+}
+
+.itemLabel {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.itemDetail {
+  flex-shrink: 0;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.itemCheck {
+  flex-shrink: 0;
+  width: calc(13px * var(--font-scale));
+  height: calc(13px * var(--font-scale));
+  color: var(--color-accent);
+}
+
+.hidden {
+  visibility: hidden;
+}
+
+.note {
+  margin: 0;
+  padding: calc(6px * var(--density)) calc(8px * var(--density));
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--text-faint);
+}

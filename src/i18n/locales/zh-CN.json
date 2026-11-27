@@ -89,10 +89,8 @@
   },
   "search": {
     "subtitle": "搜索屏幕上出现过的文字，定位到当时的截图与时间。",
-    "placeholder": "输入关键词，如看过的网页里的一句话…",
-    "hint": "结果来自截图的本地文字识别索引；内容需先被截图并完成识别才能搜到，截图本身受保留时长限制。",
+    "placeholder": "输入屏幕上出现过的文字；不填就按时间浏览",
     "total": "共 {{count}} 条匹配",
-    "initial": "输入关键词，搜索你屏幕上出现过的内容",
     "empty": "没有匹配的记录",
     "emptyHint": "换个关键词试试；只有已被截图并完成文字识别的内容才能搜到。",
     "loadMore": "加载更多（还有 {{count}} 条）",
@@ -103,7 +101,34 @@
     "zoomIn": "放大",
     "zoomOut": "缩小",
     "zoomReset": "重置缩放",
-    "textFallbackNotice": "截图已按保留策略清理,以下为当时识别的屏幕文字"
+    "textFallbackNotice": "截图已按保留策略清理,以下为当时识别的屏幕文字",
+    "browse": {
+      "day": "日期",
+      "clock": "时段",
+      "allDay": "全天",
+      "clearClock": "清除时段",
+      "presets": {
+        "night": "凌晨",
+        "morning": "上午",
+        "afternoon": "下午",
+        "evening": "晚上"
+      },
+      "apps": "应用",
+      "clearApps": "清除应用",
+      "categories": "分类",
+      "clearCategories": "清除分类",
+      "picked": "{{what}}：{{names}}",
+      "listSep": "、",
+      "noRecords": "这一天没有记录",
+      "clearAll": "清除筛选",
+      "total": "共 {{count}} 张截图",
+      "hourCount": "{{count}} 张",
+      "expand": "展开这一小时（还有 {{count}} 张）",
+      "emptyDay": "这一天没有截图",
+      "emptyDayHint": "这里只有这台电脑拍的截图；超过保留时长的截图会被清理。",
+      "noMatch": "没有符合筛选的截图",
+      "error": "读取截图失败：{{message}}"
+    }
   },
   "settings": {
     "pageTitle": "设置",

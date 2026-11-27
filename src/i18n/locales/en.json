@@ -89,10 +89,8 @@
   },
   "search": {
     "subtitle": "Search text that has appeared on your screen and jump to the screenshot and moment.",
-    "placeholder": "Type keywords, e.g. a sentence from a page you saw…",
-    "hint": "Results come from the local OCR index of your screenshots; content becomes searchable only after it has been captured and recognized, and screenshots follow the retention setting.",
+    "placeholder": "Type text you saw on screen, or leave it empty to browse by time",
     "total": "{{count}} matches",
-    "initial": "Type keywords to search what has appeared on your screen",
     "empty": "No matching records",
     "emptyHint": "Try different keywords; only content that was captured and recognized can be found.",
     "loadMore": "Load more ({{count}} left)",
@@ -103,7 +101,34 @@
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",
     "zoomReset": "Reset zoom",
-    "textFallbackNotice": "The screenshot was cleaned up per the retention policy; below is the screen text recognized at the time"
+    "textFallbackNotice": "The screenshot was cleaned up per the retention policy; below is the screen text recognized at the time",
+    "browse": {
+      "day": "Day",
+      "clock": "Time of day",
+      "allDay": "All day",
+      "clearClock": "Clear the time",
+      "presets": {
+        "night": "Night",
+        "morning": "Morning",
+        "afternoon": "Afternoon",
+        "evening": "Evening"
+      },
+      "apps": "Apps",
+      "clearApps": "Clear the apps",
+      "categories": "Categories",
+      "clearCategories": "Clear the categories",
+      "picked": "{{what}}: {{names}}",
+      "listSep": ", ",
+      "noRecords": "Nothing was recorded on this day",
+      "clearAll": "Clear filters",
+      "total": "{{count}} screenshots",
+      "hourCount": "{{count}} screenshots",
+      "expand": "Show all of this hour ({{count}} more)",
+      "emptyDay": "No screenshots on this day",
+      "emptyDayHint": "Only screenshots taken on this computer show here. Old ones are cleaned up after the retention time.",
+      "noMatch": "No screenshots match the filters",
+      "error": "Could not load the screenshots: {{message}}"
+    }
   },
   "settings": {
     "pageTitle": "Settings",

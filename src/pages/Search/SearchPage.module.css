@@ -87,35 +87,7 @@
   word-break: break-all;
 }
 
-/* ── 初始引导 / 空态 ── */
-
-.initial {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: calc(8px * var(--density));
-  margin-top: calc(72px * var(--density));
-  color: var(--text-faint);
-}
-
-.initialIcon {
-  color: var(--text-faint);
-}
-
-.initialText {
-  font-size: calc(var(--font-size-body) * var(--font-scale));
-  color: var(--text-muted);
-  margin: 0;
-}
-
-.initialHint {
-  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
-  color: var(--text-faint);
-  margin: 0;
-  max-width: 420px;
-  text-align: center;
-  line-height: 1.5;
-}
+/* ── 空态 ── */
 
 .emptyHint {
   font-size: calc(var(--font-size-body-sm) * var(--font-scale));
