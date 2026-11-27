@@ -23,6 +23,7 @@ import type {
   ChatAskResult,
   ChatConversationMeta,
   ChatStoredMessage,
+  DayStrip,
   DaySummary,
   DaySummaryDto,
   DetailBucket,
@@ -31,6 +32,7 @@ import type {
   DigestReport,
   EngineStatus,
   GnomeExtensionStatus,
+  HistoryFilter,
   HourSlot,
   IgnoreRule,
   IgnoreRulesResult,
@@ -43,6 +45,7 @@ import type {
   SegmentSummaryRow,
   Settings,
   SettingsPatch,
+  ShotHour,
   SiteRow,
   SiteIconPaths,
   SiteIconDownloadRound,
@@ -59,6 +62,7 @@ import type {
 import { barMinutes } from "@app/lib/segments";
 import { isDefaultSegments, retranslateDefaultSegments } from "@app/utils/defaultSegments";
 import youtubeIcon from "@app/assets/site-icons/youtube.svg";
+import { localIso, shotsOf, stripOf, type KnownFrame } from "./history-mock";
 
 // 重新导出原 api 模块里的 helper 函数（DTO → 内部类型转换）
 // 主仓库代码会直接 import { dtoToDaySummary } from "@app/api/hindsight"
@@ -1234,12 +1238,33 @@ export const api = {
     query: string,
     limit?: number,
     offset?: number,
+    from?: string,
+    to?: string,
+    filter?: HistoryFilter,
   ): Promise<MemorySearchResp> => {
     await sleep(300); // 模拟索引查询耗时
-    const hits = demoSearchHits(query);
+    const hits = demoSearchHits(query, from, to, filter);
     const start = offset ?? 0;
     const size = limit ?? hits.length;
-    return { total: hits.length, hits: hits.slice(start, start + size) };
+    return {
+      total: hits.length,
+      hits: hits.slice(start, start + size),
+      marks: hits.map((h) => ({ sessionId: h.sessionId, startedTs: h.startedTs })),
+    };
+  },
+  getDayStrips: async (from: string, to: string): Promise<DayStrip[]> => {
+    const offsets = rangeOffsets(from, to);
+    // Like the app: more days than this is a mistake in the page
+    if (offsets.length > MAX_STRIP_DAYS) throw `at most ${MAX_STRIP_DAYS} days`;
+    return offsets.map((offset) => stripOf(offset, isoDateOffset(offset)));
+  },
+  getScreenshots: async (
+    date: string,
+    filter: HistoryFilter,
+    perHour: number,
+  ): Promise<ShotHour[]> => {
+    const [offset] = rangeOffsets(date, date);
+    return shotsOf(offset, date, filter, perHour, knownFrames());
   },
   memoryLocate: async (
     path: string,
@@ -1525,8 +1550,8 @@ const DEMO_SCREENS: {
     app: "Google Chrome",
     title: "Tomotsugu-dev/Hindsight — GitHub",
     dayOffset: 0,
-    start: "14:08",
-    end: "14:16",
+    start: "08:00",
+    end: "08:05",
     frame: "/demo/screenshots/github-files.jpg",
     text: [
       "Tomotsugu-dev / Hindsight",
@@ -1544,8 +1569,8 @@ const DEMO_SCREENS: {
     app: "Google Chrome",
     title: "Hindsight — README",
     dayOffset: 0,
-    start: "14:20",
-    end: "14:41",
+    start: "08:05",
+    end: "08:10",
     frame: "/demo/screenshots/github-readme.jpg",
     text: [
       "Local & privacy-first — Data stays on your machine by default",
@@ -1567,8 +1592,8 @@ const DEMO_SCREENS: {
     app: "Google Chrome",
     title: "Optical character recognition — Wikipedia",
     dayOffset: -1,
-    start: "16:05",
-    end: "16:22",
+    start: "16:13",
+    end: "16:23",
     frame: "/demo/screenshots/wikipedia-ocr.jpg",
     // 原始图片为 1440 × 900；坐标对应实际含 OCR 的三行文字，按图片尺寸归一化。
     lines: [
@@ -1597,8 +1622,8 @@ const DEMO_SCREENS: {
     app: "Google Chrome",
     title: "Getting Started — The Rust Programming Language",
     dayOffset: -1,
-    start: "11:02",
-    end: "11:40",
+    start: "11:30",
+    end: "11:36",
     frame: "/demo/screenshots/rust-book.jpg",
     text: [
       "The Rust Programming Language",
@@ -1623,31 +1648,69 @@ function snippetAround(text: string, word: string): string {
   return `${start > 0 ? "…" : ""}${slice}${end < flat.length ? "…" : ""}`;
 }
 
-/** Hits whose screen text contains every word of the query. */
-function demoSearchHits(query: string): MemorySearchResp["hits"] {
+/** All the demo screens are Chrome pages. */
+const SCREEN_PROCESS = "chrome.exe";
+const SCREEN_CATEGORY = "browse";
+/** The most days of time strips one call returns, as in the app. */
+const MAX_STRIP_DAYS = 31;
+
+/** "HH:mm" → minutes after midnight. */
+function minuteOf(hm: string): number {
+  const [h, m] = hm.split(":").map((s) => parseInt(s, 10));
+  return h * 60 + m;
+}
+
+/** The demo screens, for the screenshots of the History search page. */
+function knownFrames(): KnownFrame[] {
+  return DEMO_SCREENS.map((s) => ({
+    date: isoDateOffset(s.dayOffset),
+    from: minuteOf(s.start),
+    to: minuteOf(s.end),
+    process: SCREEN_PROCESS,
+    path: s.frame,
+    title: s.title,
+  }));
+}
+
+/** Hits whose screen text contains every word of the query, newest first. `from`, `to` and
+ * `filter` narrow them as in the app. */
+function demoSearchHits(
+  query: string,
+  from?: string,
+  to?: string,
+  filter?: HistoryFilter,
+): MemorySearchResp["hits"] {
   const words = query
     .trim()
     .toLowerCase()
     .split(/\s+/)
     .filter((w) => w.length > 0);
   if (words.length === 0) return [];
-  const today = todayStr();
-  return DEMO_SCREENS.filter((s) => words.every((w) => s.text.toLowerCase().includes(w))).map(
-    (s) => {
-      const day = s.dayOffset === 0 ? today : isoDateOffset(s.dayOffset);
-      const startedTs = `${day}T${s.start}:00+08:00`;
+  return DEMO_SCREENS.filter((s) => {
+    if (!words.every((w) => s.text.toLowerCase().includes(w))) return false;
+    const day = isoDateOffset(s.dayOffset);
+    if ((from && day < from) || (to && day > to)) return false;
+    if (!filter) return true;
+    const [start, end] = [minuteOf(s.start), minuteOf(s.end)];
+    if (filter.clock && (end <= filter.clock[0] || start >= filter.clock[1])) return false;
+    if (filter.apps.length > 0 && !filter.apps.includes(SCREEN_PROCESS)) return false;
+    return filter.categories.length === 0 || filter.categories.includes(SCREEN_CATEGORY);
+  })
+    .map((s) => {
+      const day = isoDateOffset(s.dayOffset);
+      const startedTs = localIso(day, minuteOf(s.start));
       return {
         sessionId: s.sessionId,
         app: s.app,
         title: s.title,
         startedTs,
-        endedTs: `${day}T${s.end}:00+08:00`,
+        endedTs: localIso(day, minuteOf(s.end)),
         snippet: snippetAround(s.text, words[0]),
         framePath: s.frame,
         frameTs: startedTs,
       };
-    },
-  );
+    })
+    .sort((a, b) => b.startedTs.localeCompare(a.startedTs));
 }
 
 /** 应用详情的演示数据:确定性钟形分布(刷新不跳),标题列表用领域合理的假标题。 */

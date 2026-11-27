@@ -272,3 +272,113 @@ it("pauses a model download and keeps what it got", async () => {
   vi.useRealTimers();
   expect((await mock.listPartialDownloads()).some((p) => p.filename === "paused.gguf")).toBe(false);
 });
+
+/** 今天往前数 `offset` 天的 "YYYY-MM-DD"。 */
+function dayKey(offset: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offset);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+const NO_FILTER = { clock: null, apps: [], categories: [] };
+
+// 时间带上的段不能重叠，截图时刻要落在自己那段里，否则搜索页会画出叠在一起的块
+it("lays each demo day out as runs that do not overlap, each holding its screenshots", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  const { api: mock } = await import("./api-mock");
+
+  const strips = await mock.getDayStrips(dayKey(-6), dayKey(0));
+  expect(strips.map((s) => s.date)).toEqual([-6, -5, -4, -3, -2, -1, 0].map(dayKey));
+  for (const { segments } of strips) {
+    segments.forEach((s, i) => {
+      expect(s.start < s.end).toBe(true);
+      if (i > 0) expect(segments[i - 1].end <= s.start).toBe(true);
+      for (const t of s.shotTimes) expect(t >= s.start && t < s.end).toBe(true);
+    });
+  }
+});
+
+// 时间带只看本机：每个应用的时长要和统计页里本机的一样
+it("gives each app the same time on the strip as on the stats page of this device", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  const { api: mock } = await import("./api-mock");
+
+  const [strip] = await mock.getDayStrips(dayKey(0), dayKey(0));
+  const onStrip = new Map<string, number>();
+  for (const s of strip.segments) {
+    const minutes = (new Date(s.end).getTime() - new Date(s.start).getTime()) / 60000;
+    onStrip.set(s.groupId, (onStrip.get(s.groupId) ?? 0) + minutes);
+  }
+  const stats = await mock.getDayApps(0, undefined, "demo-self");
+  expect(Object.fromEntries(onStrip)).toEqual(
+    Object.fromEntries(stats.map((a) => [a.groupId, a.minutes])),
+  );
+});
+
+// 搜到的每一条都要落在当天 chrome 那段上，否则橙点会标在别的应用上
+it("puts every demo search hit on a Chrome run of its day", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  const { api: mock } = await import("./api-mock");
+
+  for (const query of ["hindsight", "ocr", "rust"]) {
+    const { hits } = await mock.memorySearch(query);
+    expect(hits.length).toBeGreaterThan(0);
+    for (const h of hits) {
+      const date = h.startedTs.slice(0, 10);
+      const [strip] = await mock.getDayStrips(date, date);
+      const run = strip.segments.find((s) => s.start <= h.startedTs && h.endedTs <= s.end);
+      expect(run?.groupId).toBe("chrome.exe");
+    }
+  }
+});
+
+// 截图按时间段、应用筛，每小时只给前几张，总数还是全部
+it("filters the demo screenshots by clock and app, and counts all of each hour", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  const { api: mock } = await import("./api-mock");
+  const hourOf = (ts: string) => parseInt(ts.slice(11, 13), 10);
+
+  const all = (await mock.getScreenshots(dayKey(0), NO_FILTER, 1000)).flatMap((h) => h.shots);
+  const filter = {
+    clock: [8 * 60, 12 * 60] as [number, number],
+    apps: ["chrome.exe"],
+    categories: [],
+  };
+  const some = await mock.getScreenshots(dayKey(0), filter, 2);
+
+  const expected = all.filter(
+    (s) => s.groupId === "chrome.exe" && hourOf(s.ts) >= 8 && hourOf(s.ts) < 12,
+  );
+  expect(some.reduce((n, h) => n + h.total, 0)).toBe(expected.length);
+  expect(some.every((h) => h.shots.length <= 2)).toBe(true);
+  // 落在真截图那段里的，用那张真截图
+  expect(some[0].shots[0].path).toBe("/demo/screenshots/github-files.jpg");
+});
+
+// 关键字搜索加日期和时间段；marks 是全部命中，不跟着分页
+it("narrows a demo search by date and clock, and marks every hit", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  const { api: mock } = await import("./api-mock");
+
+  const page = await mock.memorySearch("hindsight", 1, 0);
+  expect(page.hits).toHaveLength(1);
+  expect(page.marks).toHaveLength(page.total);
+  expect(page.total).toBeGreaterThan(1);
+
+  // 「ocr」那张是昨天的
+  const today = await mock.memorySearch("ocr", undefined, undefined, dayKey(0), dayKey(0));
+  expect(today.total).toBe(0);
+  const afternoon = { clock: [12 * 60, 24 * 60] as [number, number], apps: [], categories: [] };
+  const late = await mock.memorySearch("hindsight", 30, 0, undefined, undefined, afternoon);
+  expect(late.total).toBe(0);
+});
+
+// 和真的命令一样，一次最多 31 天
+it("refuses more than 31 days of time strips", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  const { api: mock } = await import("./api-mock");
+
+  await expect(mock.getDayStrips(dayKey(-30), dayKey(0))).resolves.toHaveLength(31);
+  await expect(mock.getDayStrips(dayKey(-31), dayKey(0))).rejects.toMatch(/31/);
+});

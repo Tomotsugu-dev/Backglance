@@ -789,10 +789,72 @@ export interface MemorySearchHit {
   frameTs: string | null;
 }
 
+/** Where one search hit is in time. The page draws a mark for each one. */
+export interface HitMark {
+  sessionId: number;
+  /** RFC 3339. */
+  startedTs: string;
+}
+
 /** memory_search 的返回：总命中数 + 当前分页窗口。 */
 export interface MemorySearchResp {
   total: number;
   hits: MemorySearchHit[];
+  /** Every hit, not only this page's, newest first. */
+  marks: HitMark[];
+}
+
+/** Which screenshots the History search page shows. An empty list does not filter. */
+export interface HistoryFilter {
+  /** Minutes after midnight, from (included) to (not included). `null` is the whole day. */
+  clock: [number, number] | null;
+  /** App group ids. */
+  apps: string[];
+  /** Category ids. */
+  categories: string[];
+}
+
+/** One run of the same app on the time strip of a day. */
+export interface StripSegment {
+  /** RFC 3339. */
+  start: string;
+  end: string;
+  groupId: string;
+  displayName: string;
+  iconProcess: string;
+  categoryId: string;
+  /** When each screenshot in this run was taken, RFC 3339, oldest first. */
+  shotTimes: string[];
+}
+
+/** The time strip of one day, this device only. */
+export interface DayStrip {
+  /** "YYYY-MM-DD". */
+  date: string;
+  /** Oldest first. Gaps are times with no activity. */
+  segments: StripSegment[];
+}
+
+/** One screenshot on the History search page. */
+export interface Shot {
+  /** Absolute path of the image. The file can be gone. */
+  path: string;
+  /** When it was taken, RFC 3339. */
+  ts: string;
+  groupId: string;
+  displayName: string;
+  iconProcess: string;
+  title: string;
+  categoryId: string;
+}
+
+/** The screenshots of one clock hour. */
+export interface ShotHour {
+  hour: number;
+  /** All the screenshots of this hour that pass the filter. */
+  total: number;
+  /** The first `perHour` of them, oldest first. */
+  shots: Shot[];
 }
 
 /** 未入索引统计：主库截图全集 vs 记忆库登记/完成情况（近似值）。 */
@@ -1141,8 +1203,21 @@ export const api = {
   memoryPendingStats: () => invoke<MemoryPendingStats>("memory_pending_stats"),
   /** 全文搜索屏幕记忆（搜索页）：空白拆词隐式 AND，命中会话按时间倒序分页。
    *  limit 默认 30；offset 配合"加载更多"翻页。 */
-  memorySearch: (query: string, limit?: number, offset?: number) =>
-    invoke<MemorySearchResp>("memory_search", { query, limit, offset }),
+  memorySearch: (
+    query: string,
+    limit?: number,
+    offset?: number,
+    from?: string,
+    to?: string,
+    filter?: HistoryFilter,
+  ) => invoke<MemorySearchResp>("memory_search", { query, limit, offset, from, to, filter }),
+  /** The time strip of each day from `from` to `to` ("YYYY-MM-DD", both included). At most 31
+   * days. */
+  getDayStrips: (from: string, to: string) => invoke<DayStrip[]>("get_day_strips", { from, to }),
+  /** The screenshots of one day ("YYYY-MM-DD") that pass `filter`, by clock hour, with the first
+   * `perHour` of each hour. To show a whole hour, call again with `clock` set to that hour. */
+  getScreenshots: (date: string, filter: HistoryFilter, perHour: number) =>
+    invoke<ShotHour[]>("get_screenshots", { date, filter, perHour }),
   /** 在单帧截图上定位关键词：现场 OCR 该帧，返回含词行的归一化框 [x,y,w,h]。
    *  历史帧同样可用（框不落库，即时计算）；截图已清理时返回空数组。 */
   memoryLocate: (path: string, words: string[]) =>
