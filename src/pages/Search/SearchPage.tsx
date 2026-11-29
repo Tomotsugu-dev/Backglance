@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { ImageOff, Loader2, Search, ZoomIn, ZoomOut } from "lucide-react";
+import { ImageOff, Loader2, Search, SearchX, ZoomIn, ZoomOut } from "lucide-react";
 import {
   api,
   type DayStrip,
@@ -13,9 +13,14 @@ import {
 } from "../../api/hindsight";
 import { Button } from "../../components/Button/Button";
 import { EmptyHint } from "../../components/EmptyHint/EmptyHint";
+import {
+  MemoryOffState,
+  MemoryUpgradingCard,
+} from "../../components/MemoryStatusNotice/MemoryPageState";
 import { TextInput } from "../../components/TextInput/TextInput";
 import { logError } from "../../lib/logger";
 import { useCategories } from "../../state/categories";
+import { useMemoryStatus } from "../../state/memoryStatus";
 import { displayAppName } from "../../utils/displayName";
 import {
   NO_FILTER,
@@ -84,6 +89,7 @@ function Highlight({ text, words }: { text: string; words: string[] }) {
  */
 export default function SearchPage() {
   const { t } = useTranslation();
+  const memory = useMemoryStatus();
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<MemorySearchHit[]>([]);
   const [total, setTotal] = useState(0);
@@ -238,8 +244,12 @@ export default function SearchPage() {
     return () => document.removeEventListener("keydown", onKey);
   }, [viewer]);
 
-  const showInitial = query.trim().length === 0;
-  const showEmpty = !showInitial && !searching && !error && hits.length === 0;
+  // Search reads the screen memory database: while it is upgrading or off, the page says so above
+  // the screenshots, and the box takes no input. Browsing by time reads only the main database
+  const upgrading = memory?.state === "upgrading";
+  const off = memory?.state === "off";
+  const browsing = query.trim().length === 0 || upgrading || off;
+  const showEmpty = !browsing && !searching && !error && hits.length === 0;
 
   return (
     <div className={styles.page}>
@@ -252,7 +262,14 @@ export default function SearchPage() {
           className={searching ? `${styles.searchField} ${styles.searching}` : styles.searchField}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder={t("search.placeholder")}
+          disabled={upgrading || off}
+          placeholder={t(
+            upgrading
+              ? "search.upgradingPlaceholder"
+              : off
+                ? "search.offPlaceholder"
+                : "search.placeholder",
+          )}
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
@@ -268,7 +285,15 @@ export default function SearchPage() {
         )}
       </div>
 
-      {showInitial ? (
+      {upgrading ? (
+        <div className={styles.memoryState}>
+          <MemoryUpgradingCard body={t("components.memoryStatus.upgradingSearch")} />
+        </div>
+      ) : off ? (
+        <MemoryOffState icon={SearchX} title={t("search.offTitle")} />
+      ) : null}
+
+      {browsing ? (
         <BrowseView
           day={day}
           today={today}

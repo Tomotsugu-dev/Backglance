@@ -89,6 +89,11 @@
 
 /* ── 空态 ── */
 
+/* The upgrade card, under the search box */
+.memoryState {
+  margin-top: calc(var(--space-4) * var(--density));
+}
+
 .emptyHint {
   font-size: calc(var(--font-size-body-sm) * var(--font-scale));
   color: var(--text-faint);

@@ -869,6 +869,24 @@ export interface MemoryPendingStats {
   digestRunning: boolean;
 }
 
+/** Why the screen memory database cannot be used. */
+export type MemoryFailureKind = "diskFull" | "busy" | "ioError" | "corrupt" | "newer" | "other";
+
+export interface MemoryFailure {
+  step: "open" | "migrate";
+  kind: MemoryFailureKind;
+  /** The error as it is, for the user to copy into an issue */
+  detail: string;
+  /** The lowest version of Hindsight that can open the database. Only when kind is "newer" */
+  appVersion: string | null;
+}
+
+/** The state of the screen memory database at this start. Off lasts until the next start. */
+export type MemoryStatus =
+  | { state: "ready" }
+  | { state: "upgrading" }
+  | { state: "off"; failure: MemoryFailure };
+
 export const api = {
   /** 把文本写到指定路径（AI 总结导出 Markdown 用） */
   writeTextFile: (path: string, content: string) =>
@@ -970,6 +988,13 @@ export const api = {
     invoke<string | null>("get_app_icon_data_url", { processName }),
   getSettings: () => invoke<Settings>("get_settings"),
   updateSettings: (patch: SettingsPatch) => invoke<Settings>("update_settings", { patch }),
+  /** The main window's UI state (ADR-0020): every key and its value. */
+  getUiState: () => invoke<Record<string, string>>("get_ui_state"),
+  /** Saves the value of `key`; `null` deletes the key. */
+  setUiState: (key: string, value: string | null) => invoke<void>("set_ui_state", { key, value }),
+  /** Imports the values from localStorage, and returns every key and its value after the import. */
+  importUiState: (entries: Record<string, string>) =>
+    invoke<Record<string, string>>("import_ui_state", { entries }),
   /** 新增忽略规则（幂等：等价规则已存在时不重复添加）。titleKeyword=null = 忽略整个应用。 */
   addIgnoreRule: (processName: string, titleKeyword: string | null) =>
     invoke<IgnoreRulesResult>("add_ignore_rule", { processName, titleKeyword }),
@@ -1201,6 +1226,8 @@ export const api = {
     invoke<void>("chat_delete_conversation", { conversationId }),
   /** 未入索引截图统计（Chat 页 banner 用）。 */
   memoryPendingStats: () => invoke<MemoryPendingStats>("memory_pending_stats"),
+  /** Whether the screen memory database can be used: ready, upgrading, or off with the reason. */
+  memoryStatus: () => invoke<MemoryStatus>("memory_status"),
   /** 全文搜索屏幕记忆（搜索页）：空白拆词隐式 AND，命中会话按时间倒序分页。
    *  limit 默认 30；offset 配合"加载更多"翻页。 */
   memorySearch: (
