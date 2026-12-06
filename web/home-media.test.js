@@ -94,7 +94,7 @@ describe("initHomeMedia progressive cascade", () => {
       const cards = [0, 1, 2, 3, 4].map((i) =>
         makeVideo({ src: `/assets/home/c${i}.mp4`, poster: `/assets/home/c${i}.webp` }),
       );
-      const film = makeVideo({ src: "/assets/video/Hindsight_zh.mp4", poster: "/assets/video/Hindsight_zh.jpg" });
+      const film = makeVideo({ src: "/assets/video/Backglance_zh.mp4", poster: "/assets/video/Backglance_zh.jpg" });
       const demoListeners = new Map();
       const demoFrame = {
         addEventListener: (t, fn) => demoListeners.set(t, fn),
@@ -171,13 +171,13 @@ describe("initHomeMedia progressive cascade", () => {
       await Promise.resolve();
 
       // 没往下滑时：底部大视频只挂封面，绝不提前拉 11 MB 视频流
-      expect(film.getAttribute("poster")).toBe("/assets/video/Hindsight_zh.jpg");
+      expect(film.getAttribute("poster")).toBe("/assets/video/Backglance_zh.jpg");
       expect(film.getAttribute("src")).toBeNull();
 
       // 用户开始往下滑 -> 立即预拉大视频 metadata
       fakeWin.scrollY = 200;
       winListeners.get("scroll")();
-      expect(film.getAttribute("src")).toBe("/assets/video/Hindsight_zh.mp4");
+      expect(film.getAttribute("src")).toBe("/assets/video/Backglance_zh.mp4");
       expect(film.preload).toBe("metadata");
 
       // 滚进大视频视口 -> 升级 auto 并自动播放；滚出即暂停
