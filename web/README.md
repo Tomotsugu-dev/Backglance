@@ -39,7 +39,7 @@ npx wrangler dev --config web/wrangler.jsonc   # 按线上规则（_headers、40
 
 ## 资源
 
-- **视频**：`docs/intro/<lang>/shot_video/Hindsight_<lang>.mp4`，单个文件不能超过 25 MiB。深色版是同目录的 `Hindsight_<lang>_dark.mp4`。
+- **视频**：`docs/intro/<lang>/shot_video/Backglance_<lang>.mp4`，单个文件不能超过 25 MiB。深色版是同目录的 `Backglance_<lang>_dark.mp4`。
 - **首页视频**（宣传片、功能卡片）：标记里不写 `src` / `poster`，写在 `data-src` / `data-poster`，由 `home-media.js` 在首屏 demo 加载完后按顺序填。有深色版的再写 `data-dark-src` / `data-dark-poster`：填的时候按当前深浅色取一版，只下载看得到的那一版；换色时 `color-mode.js` 把已经填上的换成另一版。没有脚本时显示 `<noscript>` 里的浅色版。
 - **视频封面**：同目录的同名 `.jpg`，是视频第一帧。重录视频后重新生成：
   ```bash
