@@ -5,7 +5,7 @@
 <h1 align="center">Guía completa de funciones de Backglance</h1>
 
 <p align="center">
-  <a href="https://hindsight.kyosweb.com">Sitio web</a> ·
+  <a href="https://backglance.kyosweb.com">Sitio web</a> ·
   <a href="https://github.com/Tomotsugu-dev/Backglance/releases/latest">Descargar</a> ·
   <a href="https://github.com/Tomotsugu-dev/Backglance">GitHub</a>
 </p>

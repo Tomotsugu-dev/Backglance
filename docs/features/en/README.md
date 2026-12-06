@@ -5,7 +5,7 @@
 <h1 align="center">Backglance Feature Reference</h1>
 
 <p align="center">
-  <a href="https://hindsight.kyosweb.com">Website</a> ·
+  <a href="https://backglance.kyosweb.com">Website</a> ·
   <a href="https://github.com/Tomotsugu-dev/Backglance/releases/latest">Download</a> ·
   <a href="https://github.com/Tomotsugu-dev/Backglance">GitHub</a>
 </p>
