@@ -342,7 +342,7 @@
   align-items: center;
   justify-content: center;
   min-width: calc(26px * var(--font-scale));
-  height: calc(22px * var(--density));
+  height: calc(22px * var(--size-density, var(--density)));
   padding: 0 calc(6px * var(--density));
   border: none;
   border-radius: 4px;
@@ -394,9 +394,15 @@
   cursor: text;
 }
 
+/* On a dark background like the zoom buttons: the backdrop alone is mid gray over a light page,
+   too light for white text */
 .viewerMeta {
   font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  line-height: calc(22px * var(--size-density, var(--density)));
   color: rgba(255, 255, 255, 0.85);
+  background: rgba(0, 0, 0, 0.35);
+  border-radius: var(--radius-sm);
+  padding: 2px calc(8px * var(--density));
   margin: 0;
   min-width: 0;
   white-space: nowrap;

@@ -7,15 +7,21 @@ const { store, tokens, dataset, sheets } = installFakeThemeDom();
 
 import {
   APP_THEMES,
+  DENSITIES,
+  SIDEBAR_STYLES,
   applyTheme,
   customChoice,
   customIdOf,
   getCurrentMode,
   getCurrentTheme,
   getStoredCustomTheme,
+  getStoredDensity,
+  getStoredSidebarStyle,
   getStoredTheme,
   restoreTheme,
   setCustomTheme,
+  setStoredDensity,
+  setStoredSidebarStyle,
   setStoredTheme,
   showFallbackTheme,
   subscribeTheme,
@@ -198,5 +204,103 @@ describe("自定义主题", () => {
     expect(tokens.size).toBe(0);
     expect(sheets()).toEqual([]);
     expect(onChange).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("界面密度", () => {
+  beforeEach(() => {
+    applyTheme("minimal");
+    store.clear();
+    for (const key of Object.keys(dataset)) delete dataset[key];
+  });
+
+  it("只有舒适、紧凑两档，舒适在前", () => {
+    expect(DENSITIES).toEqual(["comfortable", "compact"]);
+  });
+
+  it.each([
+    ["没存过", null],
+    ["存的值不认识", "tiny"],
+  ])("%s时是舒适", (_, saved) => {
+    if (saved !== null) store.set("hindsight.density", saved);
+    expect(getStoredDensity()).toBe("comfortable");
+  });
+
+  it("选紧凑：保存、写到 <html data-density>、通知订阅者", () => {
+    const onChange = vi.fn();
+    const off = subscribeTheme(onChange);
+    setStoredDensity("compact");
+    off();
+
+    expect(store.get("hindsight.density")).toBe("compact");
+    expect(dataset.density).toBe("compact");
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  // 舒适时不留属性，tokens.css 里紧凑那条规则就不生效，页面和没加这个设置之前一样
+  it("选回舒适：去掉 data-density", () => {
+    setStoredDensity("compact");
+    setStoredDensity("comfortable");
+    expect(getStoredDensity()).toBe("comfortable");
+    expect("density" in dataset).toBe(false);
+  });
+
+  it("restoreTheme 也套用保存的密度", () => {
+    store.set("hindsight.density", "compact");
+    restoreTheme();
+    expect(dataset.density).toBe("compact");
+  });
+
+  // 用户的选择优先：换主题不能把密度换掉，主题自己的 --density 也照样写上，由 CSS 决定谁赢
+  it("换成设了 --density 的自定义主题后，紧凑还在", () => {
+    setStoredDensity("compact");
+    setCustomTheme({ ...ocean, tokens: { "--density": "1.2" } });
+    expect(dataset.density).toBe("compact");
+    expect(tokens.get("--density")).toBe("1.2");
+  });
+});
+
+describe("侧边栏样式", () => {
+  beforeEach(() => {
+    applyTheme("minimal");
+    store.clear();
+    for (const key of Object.keys(dataset)) delete dataset[key];
+  });
+
+  it("默认、只显示图标、只显示文字三种，默认在前", () => {
+    expect(SIDEBAR_STYLES).toEqual(["default", "icons", "text"]);
+  });
+
+  it.each([
+    ["没存过", null],
+    ["存的值不认识", "wide"],
+  ])("%s时是默认", (_, saved) => {
+    if (saved !== null) store.set("hindsight.sidebarStyle", saved);
+    expect(getStoredSidebarStyle()).toBe("default");
+  });
+
+  it("选只显示图标：保存、写到 <html data-sidebar>、通知订阅者", () => {
+    const onChange = vi.fn();
+    const off = subscribeTheme(onChange);
+    setStoredSidebarStyle("icons");
+    off();
+
+    expect(store.get("hindsight.sidebarStyle")).toBe("icons");
+    expect(dataset.sidebar).toBe("icons");
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  // 默认时不留属性，侧边栏的样式和没加这个设置之前一样
+  it("选回默认：去掉 data-sidebar", () => {
+    setStoredSidebarStyle("text");
+    setStoredSidebarStyle("default");
+    expect(getStoredSidebarStyle()).toBe("default");
+    expect("sidebar" in dataset).toBe(false);
+  });
+
+  it("restoreTheme 也套用保存的侧边栏样式", () => {
+    store.set("hindsight.sidebarStyle", "text");
+    restoreTheme();
+    expect(dataset.sidebar).toBe("text");
   });
 });

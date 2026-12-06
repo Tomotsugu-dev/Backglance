@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Cloud, CloudOff, Puzzle } from "lucide-react";
 import { NAV_ITEMS, ROUTES } from "../../config/nav";
 import type { NavGroup } from "../../types/nav";
+import { DevMark } from "./DevMark";
 import { NavItem } from "./NavItem";
 import { StatusFooter } from "./StatusFooter";
 import { MemoryOffChip } from "./MemoryOffChip";
@@ -13,7 +14,9 @@ import { usePluginPages } from "../../state/pluginPages";
 import { usePluginIcons } from "../../state/pluginIcons";
 import { usePluginsSeen } from "../../state/pluginsSeen";
 import { loadSyncStatus, setSyncPaused, useSyncPaused } from "../../state/syncPaused";
-import logoUrl from "../../assets/logo.png";
+import { getStoredSidebarStyle, subscribeTheme } from "../../lib/theme";
+import logoUrl from "../../assets/logo-small.svg";
+import { sidebarWidth } from "./sidebarWidth";
 import styles from "./Sidebar.module.css";
 
 // 分组标题 i18n key 映射
@@ -99,24 +102,53 @@ export function Sidebar() {
   const navRef = useRef<HTMLElement | null>(null);
   const [pill, setPill] = useState<PillStyle>({ top: 0, height: 0, visible: false });
   const [animated, setAnimated] = useState(false);
+  // Counts changes of the theme, the density and the sidebar style. Each can move the active item,
+  // so the pill is measured again
+  const [lookVersion, setLookVersion] = useState(0);
+  const [sidebarStyle, setSidebarStyle] = useState(getStoredSidebarStyle);
+  useEffect(
+    () =>
+      subscribeTheme(() => {
+        setLookVersion((n) => n + 1);
+        setSidebarStyle(getStoredSidebarStyle());
+      }),
+    [],
+  );
+  // With icons only, the names show on hover
+  const iconsOnly = sidebarStyle === "icons";
 
   useLayoutEffect(() => {
     const nav = navRef.current;
     if (!nav) return;
 
-    const active = nav.querySelector<HTMLElement>('[aria-current="page"]');
-    if (!active) {
-      setPill((p) => ({ ...p, visible: false }));
-      return;
-    }
+    const measure = () => {
+      const active = nav.querySelector<HTMLElement>('[aria-current="page"]');
+      if (!active) {
+        setPill((p) => ({ ...p, visible: false }));
+        return;
+      }
+      setPill({
+        top: active.offsetTop,
+        height: active.offsetHeight,
+        visible: true,
+      });
+    };
+    measure();
 
-    setPill({
-      top: active.offsetTop,
-      height: active.offsetHeight,
-      visible: true,
-    });
+    // With reduced motion on, global.css turns every style change into a 1ms transition, so the
+    // spacing read above can still be the old one. Read it again when those transitions end
+    let current = true;
+    const running = nav.getAnimations({ subtree: true });
+    if (running.length > 0) {
+      void Promise.allSettled(running.map((animation) => animation.finished)).then(() => {
+        if (current) measure();
+      });
+    }
+    return () => {
+      current = false;
+    };
     // The plugin group can show up above the active item after the first render
-  }, [location.pathname, pluginKey]);
+  }, [location.pathname, pluginKey, lookVersion]);
 
   useEffect(() => {
     if (pill.visible && !animated) {
@@ -125,35 +157,39 @@ export function Sidebar() {
     }
   }, [pill.visible, animated]);
 
-  // 侧栏宽度按"当前语言最长导航标签的真实文字宽"取最短适配——每种语言各自贴合，不截断、
-  // 也不为最长语言留空白；以后加新语言也自动。scrollWidth 拿的是完整文字宽（即便 CSS
-  // 省略号截断也准）；+86 = icon + gap + 各层 padding 的固定 chrome(82) 再留 4px 余量；
-  // 下限 150 保证品牌 "Hindsight" 不被挤掉。
+  // Sets the sidebar width from the longest label, measured in the current language. scrollWidth
+  // is the whole text width, also when the label is cut off
   useLayoutEffect(() => {
     const nav = navRef.current;
     if (!nav) return;
     const measure = () => {
       let maxLabel = 0;
-      for (const el of nav.querySelectorAll<HTMLElement>("[data-sb-label]")) {
-        // A badge such as "New" does not shrink, so the label gets only what is left
-        const badge = el.parentElement?.querySelector<HTMLElement>("[data-sb-badge]");
-        const gap = badge ? parseFloat(getComputedStyle(el.parentElement!).columnGap) || 0 : 0;
-        maxLabel = Math.max(maxLabel, el.scrollWidth + (badge ? badge.offsetWidth + gap : 0));
+      if (sidebarStyle !== "icons") {
+        for (const el of nav.querySelectorAll<HTMLElement>("[data-sb-label]")) {
+          // A badge such as "New" does not shrink, so the label gets only what is left
+          const badge = el.parentElement?.querySelector<HTMLElement>("[data-sb-badge]");
+          const gap = badge ? parseFloat(getComputedStyle(el.parentElement!).columnGap) || 0 : 0;
+          maxLabel = Math.max(maxLabel, el.scrollWidth + (badge ? badge.offsetWidth + gap : 0));
+        }
+        if (maxLabel === 0) return;
       }
-      if (maxLabel === 0) return;
-      const width = Math.min(220, Math.max(150, Math.ceil(maxLabel) + 86));
+      const width = sidebarWidth(sidebarStyle, maxLabel);
       document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
     };
     measure();
-    // 首屏 Inter / CJK 字体异步加载，加载完字宽会变 → 再量一次
+    // Fonts load after the first render and change the text widths, so measure again
     void document.fonts?.ready.then(measure).catch(() => {});
-  }, [i18n.language, pluginsSeen]);
+  }, [i18n.language, pluginsSeen, sidebarStyle]);
+
+  const logo = (
+    <img className={styles.logoMark} src={logoUrl} alt="" aria-hidden draggable={false} />
+  );
 
   return (
     <aside className={styles.sidebar} data-part="sidebar">
       <div className={styles.brand} data-tauri-drag-region>
-        <img className={styles.logoMark} src={logoUrl} alt="" aria-hidden draggable={false} />
-        <span className={styles.logoText}>Hindsight</span>
+        {import.meta.env.DEV ? <DevMark>{logo}</DevMark> : logo}
+        <span className={styles.logoText}>Backglance</span>
       </div>
 
       {/* Logo 下方独立一行：账户/云同步入口（沿用 footer .row 同款样式）。
@@ -219,6 +255,7 @@ export function Sidebar() {
                       Icon={item.icon}
                       color={item.color}
                       end={item.end}
+                      title={iconsOnly ? t(item.labelKey) : undefined}
                       badge={
                         item.path === ROUTES.settings && !pluginsSeen
                           ? t("plugins.newBadge")
@@ -241,6 +278,7 @@ export function Sidebar() {
                         Icon={Puzzle}
                         iconSrc={pluginIcons[page.id]}
                         color="#eab308"
+                        title={iconsOnly ? page.name : undefined}
                       />
                     ))}
                   </div>
@@ -252,7 +290,7 @@ export function Sidebar() {
       </nav>
 
       <MemoryOffChip />
-      <StatusFooter captureStatus={captureUI} onToggleCapture={toggle} />
+      <StatusFooter captureStatus={captureUI} onToggleCapture={toggle} iconsOnly={iconsOnly} />
     </aside>
   );
 }

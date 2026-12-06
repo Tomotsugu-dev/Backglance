@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../readme-banner-dark.png">
-    <img src="../readme-banner.png" alt="Hindsight — ローカルファーストのアクティビティログ & AI 振り返り" width="100%">
+    <img src="../readme-banner.png" alt="Backglance — ローカルファーストのアクティビティログ & AI 振り返り" width="100%">
   </picture>
 </p>
 <p align="center">
@@ -51,7 +51,7 @@
   <video src="https://github.com/user-attachments/assets/d6036e77-ddfc-4896-b409-48f7fbab67ea" controls muted autoplay loop playsinline width="800"></video>
 </p>
 <p align="center">
-  <sub><b>アプリプレビュー</b> · Hindsight の主要な操作を 1 分で</sub>
+  <sub><b>アプリプレビュー</b> · Backglance の主要な操作を 1 分で</sub>
 </p>
 
 <p align="center">
@@ -111,17 +111,17 @@
 
 ### Windows
 
-`hindsight_x.y.z_x64-setup.exe` をダウンロードしてダブルクリックでインストールできます。
+`Backglance_x.y.z_x64-setup.exe` をダウンロードしてダブルクリックでインストールできます。
 
 > ⚠️ インストーラーはまだコード署名されていないため、「WindowsによってPCが保護されました」と表示されることがあります。「詳細情報」→「実行」をクリックしてください。
 
 ### macOS
 
-`hindsight_x.y.z_universal.dmg` をダウンロードし、ダブルクリックでマウントしてから Hindsight を「アプリケーション」フォルダにドラッグします。
+`Backglance_x.y.z_universal.dmg` をダウンロードし、ダブルクリックでマウントしてから Backglance を「アプリケーション」フォルダにドラッグします。
 
 ### Linux
 
-`hindsight_x.y.z_amd64.deb`（Ubuntu 22.04 以降、Debian 12 以降）または `hindsight-x.y.z-1.x86_64.rpm`（Fedora）をダウンロードしてインストールします。Wayland セッションでは GNOME 46 – 51 のみ対応しています。
+`Backglance_x.y.z_amd64.deb`（Ubuntu 22.04 以降、Debian 12 以降）または `Backglance-x.y.z-1.x86_64.rpm`（Fedora）をダウンロードしてインストールします。Wayland セッションでは GNOME 46 – 51 のみ対応しています。
 
 #### Arch Linux
 
@@ -144,5 +144,5 @@ makepkg -si
 <p align="center">
   本プロジェクトは<a href="../../../LICENSE"><b>GPL 3.0</b></a>で公開されており、その条件に従って使用、改変、再配布できます。<br/>
   以前の MIT ライセンスと第三者のライセンスについては、<a href="../../../CONTRIBUTING.md#license">貢献ガイド</a>をご覧ください。<br/>
-  <sub>© 2026 Hindsight contributors</sub>
+  <sub>© 2026 Backglance contributors</sub>
 </p>

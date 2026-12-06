@@ -21,7 +21,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use ai::engine::EngineSupervisor;
-use repo::{activities, settings};
+use repo::{activities, relink, settings};
 use storage::DbPool;
 use tauri::Manager;
 
@@ -59,6 +59,10 @@ pub fn run() {
     )
     .try_init();
 
+    // macOS: migrate a pre-rebrand `.app` bundle before single-instance checks because relaunching
+    // exits this process and an already-running old bundle would otherwise intercept the launch.
+    platform::rename_migration::migrate_app_bundle();
+
     // 防孤儿子进程：Windows Job Object 把所有 spawn 出来的 child 绑到本进程上，
     // Hindsight 死（panic / Ctrl+C / taskkill）→ OS 内核同步杀光所有 child，
     // 不再依赖 RunEvent::Exit 钩子。Linux / macOS 是 no-op。
@@ -80,6 +84,24 @@ pub fn run() {
     let multi_instance_test = std::env::var("HINDSIGHT_MULTI_INSTANCE")
         .map(|v| !v.trim().is_empty())
         .unwrap_or(false);
+    // macOS uses AppleScript login items instead of LaunchAgent so System Settings lists the app
+    // name and icon under "Open at Login" rather than the code-signing developer name under
+    // "Allow in the Background" (legacy LaunchAgents are removed by
+    // `bootstrap::migrate_autostart_launch_agent`).
+    // Windows Run entries pass `AUTOSTART_ARG` to detect login launches; macOS login items do not
+    // pass arguments (see `platform::launched_by_autostart`).
+    let autostart = tauri_plugin_autostart::Builder::new()
+        .args([platform::AUTOSTART_ARG])
+        .app_name(platform::autostart_name());
+    #[cfg(target_os = "macos")]
+    let autostart = autostart.macos_launcher(tauri_plugin_autostart::MacosLauncher::AppleScript);
+
+    // Changed before the app is built, because plugins read the identifier when they start
+    let mut context = tauri::generate_context!();
+    platform::use_debug_identity(context.config_mut());
+    #[cfg(all(debug_assertions, not(target_os = "macos")))]
+    platform::use_debug_window_icon(&mut context);
+
     let mut builder = tauri::Builder::default();
     if !multi_instance_test {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -99,17 +121,7 @@ pub fn run() {
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        // macOS 用 AppleScript 模式（System Events 登录项）而不是 LaunchAgent：
-        // Ventura+ 把 LaunchAgent 归进「设置 → 通用 → 登录项 → 允许在后台」，
-        // 且那一栏按代码签名的开发者名分组显示（用户看到的是 "Youyan Xu" 而不是
-        // Hindsight）。登录项模式显示 app 名 + 图标，在「登录时打开」一栏。
-        // 老安装的 LaunchAgent plist 由 bootstrap::migrate_autostart_launch_agent 清理。
-        // The Windows Run entry carries AUTOSTART_ARG so a launch at login can be
-        // recognized. macOS login items do not pass it; see platform::launched_by_autostart.
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::AppleScript,
-            Some(vec![platform::AUTOSTART_ARG]),
-        ))
+        .plugin(autostart.build())
         .plugin(plugins::navigation::guard())
         // Plugin file reader, see plugins::file_reader. Files are read on another thread so the
         // UI does not freeze
@@ -146,6 +158,10 @@ pub fn run() {
 
             // macOS：老版本 LaunchAgent 自启迁移到登录项（显示 app 名）；无 plist 时 no-op
             bootstrap::migrate_autostart_launch_agent(&handle);
+
+            // Linux: restore the GNOME dock favorite after the `.desktop` filename changed. Runs
+            // `gsettings` off the main thread.
+            tauri::async_runtime::spawn_blocking(platform::rename_migration::migrate_dock_favorite);
 
             // ort load-dynamic 找 onnxruntime DLL 用（OCR 引擎依赖）。
             // 必须在任何 ONNX session 创建之前完成。
@@ -195,16 +211,15 @@ pub fn run() {
                     bootstrap::show_or_recreate_main(&handle);
                 }
 
-                // 截图目录同 data_root(见 setup 开头):加进 asset 协议白名单,
-                // 搜索页 / 证据卡的截图预览在自定义目录($HOME 之外)下也能加载。
-                // 运行中改截图目录后需重启才对新目录生效,可接受。
-                if !cfg.screenshot_path.trim().is_empty() {
-                    if let Err(e) = handle
-                        .asset_protocol_scope()
-                        .allow_directory(&cfg.screenshot_path, true)
-                    {
-                        log::warn!("把截图目录加入 asset 协议白名单失败(截图预览可能显示不出): {e}");
-                    }
+                allow_screenshot_dir(&handle, &cfg.screenshot_path);
+
+                // Migrate any autostart entry left under the previous app name. Runs off the main
+                // thread because macOS queries System Events.
+                if cfg.auto_start {
+                    let handle = handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        platform::rename_migration::migrate_autostart(&handle)
+                    });
                 }
 
                 // Windows 自启动自愈:HKCU Run 项在旧版卸载(双装迁移清理)时会被
@@ -251,8 +266,9 @@ pub fn run() {
                     .await;
                 handle.manage(resident);
                 let memdb_for_sync = memdb.clone();
+                let memdb_for_cleanup = memdb.clone();
                 handle.manage(memdb);
-                spawn_cleanup_task(pool.clone());
+                spawn_cleanup_task(handle.clone(), pool.clone(), memdb_for_cleanup);
                 bootstrap::spawn_backfill_tasks(pool.clone());
                 let sync_engine = bootstrap::init_sync_engine(pool.clone(), memdb_for_sync).await;
 
@@ -366,6 +382,8 @@ pub fn run() {
             commands::storage::purge_cloud_data,
             commands::storage::forget_remote_device,
             commands::storage::open_screenshots_dir,
+            commands::storage::count_screenshots,
+            commands::storage::move_screenshots,
             commands::storage::get_data_root,
             commands::storage::set_data_root,
             commands::storage::write_text_file,
@@ -466,11 +484,16 @@ pub fn run() {
             commands::island::island_hover,
             commands::island::island_drag,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         // 启动期失败需快速失败：generate_context! / build() 失败 = Tauri runtime
         // 自身无法初始化（资源缺失 / capabilities 配置错），应用无法运行
         .expect("启动 Tauri 应用失败")
         .run(move |app, event| {
+            #[cfg(all(target_os = "macos", debug_assertions))]
+            if matches!(&event, tauri::RunEvent::Ready) {
+                platform::use_debug_dock_icon();
+            }
+
             // app 真正退出前等 llama-server 子进程收尸——避免遗留孤儿进程
             // 一直 hold 着模型在内存里。block_on 是同步等，因为 Exit 已经是 final。
             if matches!(&event, tauri::RunEvent::Exit) {
@@ -500,8 +523,14 @@ pub fn run() {
         });
 }
 
-fn spawn_cleanup_task(pool: DbPool) {
+fn spawn_cleanup_task(app: tauri::AppHandle, pool: DbPool, mem: memory::MemoryHandle) {
     tokio::spawn(async move {
+        // Before the first cleanup, so that the cleanup can find and delete moved screenshots
+        // that are too old
+        relink_moved_screenshots(&pool, &mem).await;
+        // Run after relink so screenshots already moved into the current folder do not keep old
+        // folders allowlisted.
+        allow_stored_screenshot_dirs(&app, &pool, &mem).await;
         loop {
             match settings::load(&pool).await {
                 Ok(cfg) => {
@@ -517,4 +546,65 @@ fn spawn_cleanup_task(pool: DbPool) {
             tokio::time::sleep(std::time::Duration::from_secs(CLEANUP_INTERVAL_SECS)).await;
         }
     });
+}
+
+/// Reads the screenshot folder from the settings, and updates the paths of the screenshots that
+/// were moved into it.
+///
+/// On failure it only writes a log, so that the cleanup after startup still runs.
+async fn relink_moved_screenshots(pool: &DbPool, mem: &memory::MemoryHandle) {
+    let cfg = match settings::load(pool).await {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            log::warn!("relink: could not read the settings: {e}");
+            return;
+        }
+    };
+    let root = std::path::Path::new(&cfg.screenshot_path);
+    match relink::moved_screenshots(pool, mem.settled().await, root).await {
+        Ok(r) if r.moved > 0 => log::info!(
+            "relink: {} moved screenshots updated, {} requeued for OCR",
+            r.moved,
+            r.ocr_requeued
+        ),
+        Ok(_) => {}
+        Err(e) => log::warn!("relink: failed: {e}"),
+    }
+}
+
+/// Adds every screenshot root folder referenced in the databases to Tauri's `asset://` allowlist.
+///
+/// Startup only allowlists the current screenshot folder; when the user switches folders without
+/// moving old screenshots, this step lets those older previews keep loading. Database read errors
+/// are logged and ignored.
+async fn allow_stored_screenshot_dirs(
+    app: &tauri::AppHandle,
+    pool: &DbPool,
+    mem: &memory::MemoryHandle,
+) {
+    match relink::screenshot_roots(pool, mem.settled().await).await {
+        Ok(roots) => {
+            for root in roots {
+                allow_screenshot_dir(app, &root.to_string_lossy());
+            }
+        }
+        Err(e) => log::warn!(
+            "could not list the screenshot folders, so old screenshots may not show: {e}"
+        ),
+    }
+}
+
+/// Recursively adds `path` to Tauri's `asset://` protocol allowlist so the frontend can display
+/// screenshots stored outside `$HOME` (the static scope in `tauri.conf.json` only allows
+/// `$HOME/**`).
+///
+/// Called on startup and whenever the user changes the screenshot folder so previews load without
+/// restarting. Errors are logged and ignored.
+pub(crate) fn allow_screenshot_dir(app: &tauri::AppHandle, path: &str) {
+    if path.trim().is_empty() {
+        return;
+    }
+    if let Err(e) = app.asset_protocol_scope().allow_directory(path, true) {
+        log::warn!("could not allow the screenshot folder, so its screenshots may not show: {e}");
+    }
 }

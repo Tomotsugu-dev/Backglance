@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../readme-banner-dark.png">
-    <img src="../readme-banner.png" alt="Hindsight — Registro de actividad local y análisis con IA" width="100%">
+    <img src="../readme-banner.png" alt="Backglance — Registro de actividad local y análisis con IA" width="100%">
   </picture>
 </p>
 <p align="center">
@@ -51,7 +51,7 @@
   <video src="https://github.com/user-attachments/assets/52ae7b55-3fb3-439d-9a1d-ee590ac82e6c" controls muted autoplay loop playsinline width="800"></video>
 </p>
 <p align="center">
-  <sub><b>Vista previa de la aplicación</b> · Las interacciones principales de Hindsight en 1 minuto</sub>
+  <sub><b>Vista previa de la aplicación</b> · Las interacciones principales de Backglance en 1 minuto</sub>
 </p>
 
 <p align="center">
@@ -111,17 +111,17 @@ Descarga el instalador para tu plataforma desde [Versiones](https://github.com/T
 
 ### Windows
 
-Descarga `hindsight_x.y.z_x64-setup.exe` y haz doble clic para instalarlo.
+Descarga `Backglance_x.y.z_x64-setup.exe` y haz doble clic para instalarlo.
 
 > ⚠️ El instalador todavía no tiene firma de código, así que Windows puede mostrar «Windows protegió su PC». Haz clic en «Más información» → «Ejecutar de todas formas».
 
 ### macOS
 
-Descarga `hindsight_x.y.z_universal.dmg`, haz doble clic para montar la imagen y arrastra Hindsight a la carpeta Aplicaciones.
+Descarga `Backglance_x.y.z_universal.dmg`, haz doble clic para montar la imagen y arrastra Backglance a la carpeta Aplicaciones.
 
 ### Linux
 
-Descarga `hindsight_x.y.z_amd64.deb` (Ubuntu 22.04 o posterior, Debian 12 o posterior) o `hindsight-x.y.z-1.x86_64.rpm` (Fedora) e instálalo. En una sesión Wayland, solo es compatible GNOME 46 a 51.
+Descarga `Backglance_x.y.z_amd64.deb` (Ubuntu 22.04 o posterior, Debian 12 o posterior) o `Backglance-x.y.z-1.x86_64.rpm` (Fedora) e instálalo. En una sesión Wayland, solo es compatible GNOME 46 a 51.
 
 #### Arch Linux
 
@@ -144,5 +144,5 @@ Cuando salga una nueva versión, ejecuta `git pull` en la carpeta `Hindsight` y 
 <p align="center">
   Este proyecto se distribuye bajo la <a href="../../../LICENSE"><b>GPL 3.0</b></a>. Se permite su uso, modificación y redistribución según sus términos.<br/>
   Consulta la <a href="../../../CONTRIBUTING.md#license">guía de contribución</a> sobre permisos MIT anteriores y licencias de terceros.<br/>
-  <sub>© 2026 colaboradores de Hindsight</sub>
+  <sub>© 2026 colaboradores de Backglance</sub>
 </p>

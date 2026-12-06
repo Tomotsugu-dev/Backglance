@@ -30,6 +30,7 @@
 
 /* 排行卡片（图表卡用 PeriodCard，排行卡仍走本地 .card 样式） */
 .card {
+  composes: states from "../../styles/cardStates.module.css";
   background: var(--surface-card-elevated);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
@@ -49,9 +50,10 @@
 }
 
 .cardTitle {
-  font-size: calc(var(--font-size-body) * var(--font-scale));
-  font-weight: var(--font-weight-600);
+  font-size: calc(var(--font-size-title) * var(--font-scale));
+  font-weight: var(--font-weight-title);
   color: var(--text-strong);
+  letter-spacing: -0.005em;
   margin: 0;
 }
 
@@ -62,11 +64,15 @@
   gap: calc(10px * var(--density));
 }
 
+/* The card's total, as large as its title and no larger: the title names the card, and the total
+   only sums up the list. A long title wraps instead of it */
 .cardTotal {
-  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
-  font-weight: var(--font-weight-600);
+  font-size: calc(var(--font-size-title) * var(--font-scale));
+  font-weight: var(--font-weight-title);
   color: var(--text-strong);
+  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* 选中态显示在排行卡标题旁的纯文字时段标签，如 "14:00–14:59"。
@@ -77,6 +83,7 @@
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0;
+  white-space: nowrap;
 }
 
 /* 排行两栏 */

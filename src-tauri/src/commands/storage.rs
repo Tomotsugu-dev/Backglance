@@ -10,7 +10,8 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::capture::CaptureService;
-use crate::repo::settings;
+use crate::memory::MemoryHandle;
+use crate::repo::{relink, settings};
 use crate::storage::{db_path, utc_now_rfc3339, DbError, DbPool, SqliteResultExt};
 use crate::sync::engine::SyncEngine;
 
@@ -475,6 +476,34 @@ pub async fn open_screenshots_dir(pool: State<'_, DbPool>) -> Result<(), String>
     .map_err(|e| e.to_string())??;
 
     Ok(())
+}
+
+/// Counts the screenshots in `root`. When the user changes the screenshot folder, the frontend
+/// uses it to ask whether to move them.
+#[tauri::command]
+pub async fn count_screenshots(
+    pool: State<'_, DbPool>,
+    mem: State<'_, MemoryHandle>,
+    root: String,
+) -> Result<usize, String> {
+    relink::count_screenshots(&pool, mem.settled().await, Path::new(&root))
+        .await
+        .map_err(String::from)
+}
+
+/// Moves the screenshots in `from` into `to`, and returns how many were moved.
+#[tauri::command]
+pub async fn move_screenshots(
+    pool: State<'_, DbPool>,
+    mem: State<'_, MemoryHandle>,
+    from: String,
+    to: String,
+) -> Result<usize, String> {
+    let report =
+        relink::move_screenshots(&pool, mem.settled().await, Path::new(&from), Path::new(&to))
+            .await
+            .map_err(String::from)?;
+    Ok(report.moved)
 }
 
 /// 递归统计目录下所有文件字节数（含子目录），失败的子节点跳过。
@@ -1167,9 +1196,9 @@ mod tests {
     fn set_data_root_persists_bootstrap_json_and_takes_effect() {
         let _env_lock = crate::repo::test_util::lock_data_dir_env();
 
-        let cfg = dirs::config_dir()
+        // 测试是调试构建，写的是 Hindsight Dev 里那份，碰不到正式版的 bootstrap.json
+        let cfg = crate::platform::config_dir()
             .expect("测试环境应有 config_dir")
-            .join("Hindsight")
             .join("bootstrap.json");
         let prev_file = std::fs::read(&cfg).ok();
         let _restore = BootstrapRestore {

@@ -1,12 +1,25 @@
-// App themes are a frontend-only preference kept in the UI state. Three
-// attributes on <html> select token overrides without backend settings:
-// data-theme picks the palette, data-layout and data-mode pick the look.
+// App themes, the interface density and the sidebar style are frontend-only preferences kept in
+// the UI state. Attributes on <html> select token overrides without backend settings: data-theme
+// picks the palette, data-layout and data-mode pick the look, data-density picks the spacing, and
+// data-sidebar picks what the sidebar shows.
 import { getUiState, setUiState } from "../state/uiState";
 
 export type AppTheme = "default" | "minimal" | "flat" | "dark";
 
 /** Theme options rendered by the appearance picker. */
 export const APP_THEMES: AppTheme[] = ["default", "minimal", "flat", "dark"];
+
+/** Interface density: comfortable keeps the theme's spacing, compact makes spacing smaller. */
+export type Density = "comfortable" | "compact";
+
+/** Density options rendered by the appearance settings, the default first. */
+export const DENSITIES: Density[] = ["comfortable", "compact"];
+
+/** What the sidebar shows for each item: icon and text, the icon only, or the text only. */
+export type SidebarStyle = "default" | "icons" | "text";
+
+/** Sidebar styles rendered by the appearance settings, the default first. */
+export const SIDEBAR_STYLES: SidebarStyle[] = ["default", "icons", "text"];
 
 /** 页面布局：卡片还是扁平。取值和后端主题文件的 `layout` 一样。 */
 export type PageLayout = "card" | "flat";
@@ -42,6 +55,10 @@ const STORAGE_KEY = "hindsight.theme";
 const CUSTOM_KEY = "hindsight.theme.custom";
 
 const CUSTOM_PREFIX = "custom:";
+
+const DENSITY_KEY = "hindsight.density";
+
+const SIDEBAR_STYLE_KEY = "hindsight.sidebarStyle";
 
 /** 自定义主题 `id` 的选择。 */
 export function customChoice(id: string): ThemeChoice {
@@ -178,8 +195,67 @@ export function showFallbackTheme(): void {
   notify();
 }
 
-/** 启动时套用保存的主题。选的是自定义主题、但副本不是它时，先显示简约，等读完主题库再换。 */
+/** Reads the saved density; missing or unknown values mean comfortable. */
+export function getStoredDensity(): Density {
+  return getUiState(DENSITY_KEY) === "compact" ? "compact" : "comfortable";
+}
+
+/**
+ * Writes the density to `<html data-density>`, which tokens.css reads.
+ *
+ * Comfortable removes the attribute, so the page is spaced as if the setting did not exist.
+ */
+function applyDensity(density: Density): void {
+  const { dataset } = document.documentElement;
+  if (density === "compact") {
+    dataset.density = "compact";
+  } else {
+    delete dataset.density;
+  }
+}
+
+/** Saves the density and applies it at once. */
+export function setStoredDensity(density: Density): void {
+  setUiState(DENSITY_KEY, density);
+  applyDensity(density);
+  notify();
+}
+
+/** Reads the saved sidebar style; missing or unknown values mean the default. */
+export function getStoredSidebarStyle(): SidebarStyle {
+  const saved = getUiState(SIDEBAR_STYLE_KEY);
+  return saved === "icons" || saved === "text" ? saved : "default";
+}
+
+/**
+ * Writes the sidebar style to `<html data-sidebar>`, which the sidebar's style sheets read.
+ *
+ * The default removes the attribute, so the sidebar looks as if the setting did not exist.
+ */
+function applySidebarStyle(style: SidebarStyle): void {
+  const { dataset } = document.documentElement;
+  if (style === "default") {
+    delete dataset.sidebar;
+  } else {
+    dataset.sidebar = style;
+  }
+}
+
+/** Saves the sidebar style and applies it at once. */
+export function setStoredSidebarStyle(style: SidebarStyle): void {
+  setUiState(SIDEBAR_STYLE_KEY, style);
+  applySidebarStyle(style);
+  notify();
+}
+
+/**
+ * Applies the saved density, sidebar style and theme at startup.
+ *
+ * When the chosen custom theme is not the saved copy, shows Minimal until the theme library is read.
+ */
 export function restoreTheme(): void {
+  applyDensity(getStoredDensity());
+  applySidebarStyle(getStoredSidebarStyle());
   const choice = getStoredTheme();
   const id = customIdOf(choice);
   if (id === null) {
@@ -196,15 +272,15 @@ export function restoreTheme(): void {
 }
 
 // —— 主题变更订阅 ——
-// TODO: Nothing subscribes since the category colors stopped changing with the theme. Delete
-// subscribeTheme, getCurrentTheme and getCurrentMode, and their tests, or keep them for later use.
+// TODO: getCurrentTheme and getCurrentMode have no callers since the category colors stopped
+// changing with the theme. Delete them and their tests, or keep them for later use.
 const listeners = new Set<() => void>();
 
 function notify(): void {
   listeners.forEach((l) => l());
 }
 
-/** 订阅主题变化；返回取消订阅函数。 */
+/** Subscribes to changes of the theme, the density and the sidebar style. Returns the unsubscribe. */
 export function subscribeTheme(cb: () => void): () => void {
   listeners.add(cb);
   return () => {

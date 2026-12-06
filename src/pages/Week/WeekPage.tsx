@@ -30,6 +30,7 @@ import {
 } from "../../components/AppDetailDrawer/AppDetailDrawer";
 import { ViewToggle } from "../../components/ViewToggle/ViewToggle";
 import { PieView } from "../../components/PieView/PieView";
+import { PageTitle } from "../../components/PageTitle/PageTitle";
 import {
   getBarLevel,
   getPieDepth,
@@ -139,6 +140,8 @@ export default function WeekPage() {
   const [selectedApp, setSelectedApp] = useState<AppDetailTarget | null>(null);
   // 鼠标停在哪个应用上（占比视图下圆环和统计卡片突出它）
   const [hoverAppId, setHoverAppId] = useState<string | null>(null);
+  // The legend entry under the mouse: the bars fade every other category
+  const [legendHighlight, setLegendHighlight] = useState<string | null>(null);
   useEffect(() => {
     setSelectedIndex(null);
     setSelectedApp(null);
@@ -234,7 +237,7 @@ export default function WeekPage() {
   return (
     <div className={styles.page}>
       <header className={styles.header}>
-        <h1 className={styles.title}>{t("week.title")}</h1>
+        <PageTitle className={styles.title}>{t("week.title")}</PageTitle>
         <p className={styles.meta}>
           {t("week.meta", {
             range: fmtRange(days),
@@ -272,7 +275,11 @@ export default function WeekPage() {
         }
         footer={
           view === "bars" ? (
-            <PeriodLegend level={barLevel} onLevelChange={(l) => setBarLevel("week", l)} />
+            <PeriodLegend
+              level={barLevel}
+              onLevelChange={(l) => setBarLevel("week", l)}
+              onHighlight={setLegendHighlight}
+            />
           ) : null
         }
         slides={
@@ -285,6 +292,7 @@ export default function WeekPage() {
                   selectedIndex={selectedIndex}
                   onIndexClick={handleDayClick}
                   level={barLevel}
+                  highlightedId={legendHighlight}
                 />,
                 <WeeklyBarChart key="next" days={getWeek(offset + 1).days} level={barLevel} />,
               ]

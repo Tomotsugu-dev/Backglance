@@ -31,11 +31,6 @@
 
 :global([data-layout="flat"]) .sectionTitle {
   padding: 0;
-  font-weight: var(--font-weight-500);
-}
-
-:global([data-layout="flat"]) .syncTitle {
-  font-weight: var(--font-weight-500);
 }
 
 :global([data-layout="flat"]) .setupPanel {
@@ -74,6 +69,7 @@
 }
 
 .syncCard {
+  composes: states from "../../styles/cardStates.module.css";
   display: flex;
   flex-direction: column;
   gap: calc(16px * var(--density));
@@ -227,7 +223,7 @@
 }
 
 .syncDotPaused {
-  background: var(--text-faint);
+  background: var(--text-disabled);
   box-shadow: none;
 }
 
@@ -340,7 +336,7 @@
    静态淡灰底 + 轻 pulse 动画，避免渲染出错误的蓝色主按钮/灰色小按钮然后秒切。 */
 .syncActionsSkeleton {
   display: inline-block;
-  height: calc(var(--control-height-sm) * var(--density));
+  height: calc(var(--control-height-sm) * var(--size-density, var(--density)));
   width: calc(96px * var(--font-scale));
   background: var(--fill-default);
   border: 1px solid var(--border-subtle);
@@ -556,7 +552,7 @@
   display: inline-flex;
   align-items: center;
   gap: calc(4px * var(--density));
-  height: calc(22px * var(--density));
+  height: calc(22px * var(--size-density, var(--density)));
   padding: 0;
   background: transparent;
   color: var(--color-accent);
@@ -600,9 +596,10 @@
   user-select: none;
 }
 
-/* GCP 里那种"蓝色文字 + 号"风格的轻量按钮（无背景填充）。 */
+/* Looks like the blue text buttons of the Google Cloud console. It uses a theme blue,
+   because the console's #1a73e8 is too dark on a dark card. */
 .cueLink {
-  color: #1a73e8;
+  color: var(--status-info-strong);
   font-weight: var(--font-weight-600);
 }
 
@@ -655,15 +652,16 @@
 }
 
 .sectionTitle {
-  font-size: calc(var(--font-size-body) * var(--font-scale));
-  font-weight: var(--font-weight-600);
+  font-size: calc(var(--font-size-title) * var(--font-scale));
+  font-weight: var(--font-weight-title);
   color: var(--text-strong);
-  letter-spacing: 0;
+  letter-spacing: -0.005em;
   margin: 0;
   padding: 0 calc(4px * var(--density));
 }
 
 .deviceRow {
+  composes: states from "../../styles/cardStates.module.css";
   position: relative;
   display: flex;
   align-items: center;
@@ -732,9 +730,10 @@
   gap: calc(8px * var(--density));
 }
 
+/* One level below the section title above the card, like the state in the sync card */
 .deviceName {
-  font-size: calc(var(--font-size-title) * var(--font-scale));
-  font-weight: var(--font-weight-title);
+  font-size: calc(var(--font-size-body-lg) * var(--font-scale));
+  font-weight: var(--font-weight-600);
   color: var(--text-strong);
   letter-spacing: -0.005em;
   cursor: pointer;
@@ -747,7 +746,7 @@
   flex: 0 0 auto;
   min-width: calc(120px * var(--font-scale));
   max-width: calc(240px * var(--font-scale));
-  height: calc(28px * var(--density));
+  height: calc(28px * var(--size-density, var(--density)));
   padding: 0 calc(10px * var(--density));
   background: var(--surface-card);
   border: 1px solid color-mix(in oklab, var(--color-accent) 50%, transparent);
@@ -762,10 +761,11 @@
 .tag {
   display: inline-flex;
   align-items: center;
-  height: calc(18px * var(--density));
+  height: calc(18px * var(--size-density, var(--density)));
   padding: 0 calc(7px * var(--density));
   background: color-mix(in oklab, var(--cat-color) 18%, transparent);
-  color: var(--cat-color);
+  /* The device color can be any color, so the text keeps the text color */
+  color: var(--text-strong);
   font-size: calc(var(--font-size-micro) * var(--font-scale));
   font-weight: var(--font-weight-600);
   border-radius: var(--radius-xs);
@@ -781,7 +781,7 @@
 }
 
 .dotSep {
-  color: var(--text-faint);
+  color: var(--text-disabled);
 }
 
 .deviceActions {
@@ -792,8 +792,8 @@
 }
 
 .actionBtn {
-  width: calc(34px * var(--density));
-  height: calc(34px * var(--density));
+  width: calc(34px * var(--size-density, var(--density)));
+  height: calc(34px * var(--size-density, var(--density)));
   display: inline-flex;
   align-items: center;
   justify-content: center;

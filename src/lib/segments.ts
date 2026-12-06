@@ -13,10 +13,47 @@ export function barMinutes(segments: CategoryTime[]): number {
   return Math.round(barSecs(segments) / 60);
 }
 
+/** Where one part of a bar sits, in percent of the bar's length. */
+export interface Placement {
+  start: number;
+  size: number;
+  /** The part at the start of the bar, and the part at its end. */
+  first: boolean;
+  last: boolean;
+}
+
+/** Places the parts of one bar end to end: the part `firstId` at the start, then the others in
+ *  their order. Without that part, the parts keep their order.
+ *
+ *  The parts come back in the order given, so each one keeps its element on the page and can
+ *  slide to its new place. */
+export function placeParts<P extends { id: string; secs: number }>(
+  parts: P[],
+  firstId: string | null,
+): (P & Placement)[] {
+  const total = parts.reduce((sum, p) => sum + p.secs, 0);
+  const lead = parts.find((p) => p.id === firstId);
+  const order = lead ? [lead, ...parts.filter((p) => p !== lead)] : parts;
+  const startSecs = new Map<P, number>();
+  let at = 0;
+  for (const p of order) {
+    startSecs.set(p, at);
+    at += p.secs;
+  }
+  const percent = (secs: number) => (total > 0 ? (secs / total) * 100 : 0);
+  return parts.map((p) => ({
+    ...p,
+    start: percent(startSecs.get(p) ?? 0),
+    size: percent(p.secs),
+    first: p === order[0],
+    last: p === order[order.length - 1],
+  }));
+}
+
 /** Id of the Ungrouped bucket, which holds categories that are in no super category. */
 export const UNGROUPED_ID = "__orphan__";
 /** Color of the Ungrouped bucket: a warm gray. */
-export const UNGROUPED_COLOR = "#a8a29e";
+export const UNGROUPED_COLOR = "#857f79";
 
 /** Returns the id of the super category that a category is in, or {@link UNGROUPED_ID}.
  *
@@ -100,6 +137,12 @@ export function rankByLevel(
     ranks.set(key, { secs, iconProcesses: rowApps.map((x) => x.iconProcess) });
   }
   return ranks;
+}
+
+/** The tooltip of one part of a bar: the category name and the time, or only the time when the
+ *  name is empty. */
+export function partTitle(name: string, duration: string): string {
+  return name ? `${name} · ${duration}` : duration;
 }
 
 /** One entry in the legend under a bar chart. */

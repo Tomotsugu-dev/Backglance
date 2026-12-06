@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { AppUsage, Category, SuperCategory } from "../api/hindsight";
-import { UNGROUPED_ID, barMinutes, legendItems, rankByLevel, segmentsBySuper } from "./segments";
+import { contrastRatio, relativeLuminance } from "./iconContrast";
+import {
+  UNGROUPED_COLOR,
+  UNGROUPED_ID,
+  barMinutes,
+  legendItems,
+  partTitle,
+  placeParts,
+  rankByLevel,
+  segmentsBySuper,
+} from "./segments";
 
 describe("barMinutes", () => {
   // 三个分类各 40 秒：先加秒数再取整是 2 分钟；各段先取整再相加会变成 3 分钟，
@@ -189,5 +199,73 @@ describe("rankByLevel", () => {
   it("大类档：同一个应用在一个大类的几个小类里都有时间，只列一次，按合计时长排", () => {
     const ranks = rankByLevel("supers", SOURCES, APPS, CATS, SUPERS);
     expect(ranks.get("work")?.iconProcesses).toEqual(["vscode.exe", "chrome.exe"]);
+  });
+});
+
+// 鼠标停在柱子的一段上显示的提示，日、周、月三个图都用它
+describe("partTitle", () => {
+  it("分类名和时长之间是「 · 」，圆点两边都有空格", () => {
+    expect(partTitle("编程", "1 小时 12 分")).toBe("编程 · 1 小时 12 分");
+  });
+
+  // 分类刚删、列表还没刷新时找不到名字
+  it("没有分类名时只显示时长", () => {
+    expect(partTitle("", "5 分")).toBe("5 分");
+  });
+});
+
+// 图例上悬停一个分类时，日、周、月三个图都按它摆放每一段
+describe("placeParts", () => {
+  // 一根柱子：编程 10 分钟、浏览 20 分钟、社交 30 分钟，共 60 分钟
+  const parts = [
+    { id: "code", secs: 600 },
+    { id: "browse", secs: 1200 },
+    { id: "talk", secs: 1800 },
+  ];
+  const starts = (placed: ReturnType<typeof placeParts>) =>
+    Object.fromEntries(placed.map((p) => [p.id, Math.round(p.start * 10) / 10]));
+
+  it("悬停的分类排到起点，其他分类按原来的顺序接在后面", () => {
+    expect(starts(placeParts(parts, "talk"))).toEqual({ talk: 0, code: 50, browse: 66.7 });
+  });
+
+  it("没有悬停，或者这根柱子里没有悬停的分类时，位置不变", () => {
+    const unchanged = { code: 0, browse: 16.7, talk: 50 };
+    expect(starts(placeParts(parts, null))).toEqual(unchanged);
+    expect(starts(placeParts(parts, "game"))).toEqual(unchanged);
+  });
+
+  // 比例不变，悬停前后的柱子才能对着坐标轴读
+  it("悬停不改变每一段的长度", () => {
+    const sizes = (firstId: string | null) => placeParts(parts, firstId).map((p) => p.size);
+    expect(sizes("talk")).toEqual(sizes(null));
+  });
+
+  // 顺序不变，每一段在页面上还是原来那个元素，才能滑到新位置，而不是重画
+  it("返回的段和传入的顺序一样", () => {
+    expect(placeParts(parts, "talk").map((p) => p.id)).toEqual(["code", "browse", "talk"]);
+  });
+
+  it("标出摆在起点和末端的段", () => {
+    const placed = placeParts(parts, "browse");
+    expect(placed.filter((p) => p.first).map((p) => p.id)).toEqual(["browse"]);
+    expect(placed.filter((p) => p.last).map((p) => p.id)).toEqual(["talk"]);
+  });
+});
+
+describe("UNGROUPED_COLOR", () => {
+  const luminance = (hex: string) =>
+    relativeLuminance(
+      parseInt(hex.slice(1, 3), 16),
+      parseInt(hex.slice(3, 5), 16),
+      parseInt(hex.slice(5, 7), 16),
+    );
+
+  // 跟默认分类颜色同一个标准：白色图标画在它上面，也要看得清。
+  // #fbfbfd、#1d1d23 是浅色、深色主题下图表卡片的底色
+  it("对四种卡片底色 #ffffff、#fbfbfd、#16161a、#1d1d23 都至少 3:1", () => {
+    for (const card of ["#ffffff", "#fbfbfd", "#16161a", "#1d1d23"]) {
+      expect(contrastRatio(luminance(UNGROUPED_COLOR), luminance(card))).toBeGreaterThanOrEqual(3);
+    }
   });
 });

@@ -286,6 +286,20 @@
           "desc": "Fundo escuro, confortável à noite"
         }
       },
+      "layout": {
+        "title": "Layout"
+      },
+      "density": {
+        "label": "Densidade da interface",
+        "comfortable": "Confortável",
+        "compact": "Compacto"
+      },
+      "sidebar": {
+        "label": "Barra lateral",
+        "default": "Padrão",
+        "icons": "Só ícones",
+        "text": "Só texto"
+      },
       "custom": {
         "title": "Temas personalizados",
         "import": "Importar tema",
@@ -336,9 +350,6 @@
         "idleLabel": "Tempo limite de inatividade",
         "idleDescription": "Considera o usuário ausente após este tempo de inatividade do mouse/teclado.",
         "idleHint": "A detecção usa eventos de mouse / teclado / trackpad em nível de sistema.\nDefina como 0 para desativar (nunca acionar).",
-        "screenshotPathLabel": "Pasta de capturas de tela",
-        "dataPathLabel": "Pasta de dados",
-        "dataPathHint": "Local do banco de dados e da raiz padrão das capturas de tela. Alterar exige reiniciar, e os dados antigos devem ser migrados manualmente.",
         "backfillLabel": "Indexar capturas antigas",
         "backfillDescription": "Adiciona ao índice de texto as capturas feitas antes de ativar a memória de tela, para que o Chat possa pesquisá-las.",
         "backfillButton": "Indexar e reconhecer",
@@ -365,13 +376,22 @@
         "autoStartLabel": "Iniciar com o sistema",
         "silentStartLabel": "Iniciar silenciosamente",
         "minimizeToTrayLabel": "Minimizar para a bandeja do sistema ao fechar"
+      }
+    },
+    "data": {
+      "moveScreenshotsDialog": {
+        "title": "Mover as capturas de tela?",
+        "message": "Capturas na pasta antiga: {{count}}\n{{oldPath}}\n\nAs novas capturas serão salvas na pasta nova.",
+        "confirm": "Mover",
+        "cancel": "Não mover",
+        "done": "Capturas movidas: {{moved}}.",
+        "doneWithLeft": "Capturas movidas: {{moved}}. Ficaram na pasta antiga: {{left}} (a pasta nova já tem um arquivo com o mesmo nome, ou não foi possível mover).",
+        "failed": "A transferência parou por um erro. As capturas já movidas voltam a aparecer depois de reiniciar o app."
       },
       "dataRootDialog": {
         "title": "Trocar a pasta de dados?",
         "message": "Novo caminho: {{path}}\n\nÉ necessário reiniciar para que a alteração tenha efeito.\n\nO banco de dados e as capturas de tela na pasta antiga não serão migrados automaticamente — se quiser manter seu histórico, copie o conteúdo de {{oldPath}} para o novo local primeiro."
-      }
-    },
-    "data": {
+      },
       "storage": {
         "title": "Armazenamento",
         "description": "Retenção de capturas de tela e uso atual. O banco de dados nunca é limpo automaticamente.",
@@ -380,6 +400,9 @@
         "retentionForever": "Para sempre",
         "currentUsageLabel": "Uso atual",
         "currentUsageDescription": "Atividade {{db}} · Texto de tela (OCR) {{mem}} · Capturas de tela {{shots}}",
+        "screenshotPathLabel": "Pasta de capturas de tela",
+        "dataPathLabel": "Pasta de dados",
+        "dataPathHint": "Local do banco de dados e da raiz padrão das capturas de tela. Alterar exige reiniciar, e os dados antigos devem ser migrados manualmente.",
         "modelsPathLabel": "Pasta de modelos de IA",
         "modelsPathHint": "Após alterar o caminho, os modelos na pasta antiga não são migrados — copie-os manualmente ou baixe-os novamente no novo local."
       },
@@ -468,7 +491,7 @@
         "reveal": "Mostrar arquivo",
         "error": "Falha na exportação: {{message}}",
         "file": {
-          "title": "Estatísticas de uso do Hindsight ({{start}} – {{end}})",
+          "title": "Estatísticas de uso do Backglance ({{start}} – {{end}})",
           "metaExportedAt": "Exportado em: {{time}}",
           "metaRange": "Período: {{start}} – {{end}}",
           "metaNote": "As estatísticas semanais / mensais cobrem semanas (seg–dom) / meses completos do calendário e podem ultrapassar o intervalo selecionado; as tabelas de aplicativos listam apenas o Top {{n}}.",
@@ -511,7 +534,7 @@
           "colDuration": "Duração",
           "colSuperCategory": "Grupo",
           "colShare": "Participação",
-          "ovTitle": "Estatísticas de uso do Hindsight",
+          "ovTitle": "Estatísticas de uso do Backglance",
           "ovRange": "Intervalo",
           "ovDevice": "Dispositivos",
           "ovExported": "Exportado em",
@@ -613,7 +636,8 @@
         "homepageLabel": "Site",
         "homepageLink": "Visitar →",
         "repoLabel": "Repositório no GitHub",
-        "repoLink": "Ver →",
+        "repoDescription": "Se você gosta do Backglance, uma estrela no GitHub ajuda mais pessoas a encontrá-lo",
+        "repoStar": "Dar uma estrela",
         "feedbackLabel": "Comentários e sugestões",
         "feedbackLink": "Enviar →"
       }
@@ -621,30 +645,30 @@
   },
   "components": {
     "gnomeExtension": {
-      "off": "A extensão do Hindsight para o GNOME está desativada.",
+      "off": "A extensão do Backglance para o GNOME está desativada.",
       "enable": "Ativar extensão",
       "enabling": "Ativando…",
       "needsRelogin": "Tente sair da sessão e entrar de novo para ativar a extensão do GNOME.",
-      "missing": "A extensão do Hindsight para o GNOME não foi encontrada. Tente reinstalar o Hindsight.",
+      "missing": "A extensão do Backglance para o GNOME não foi encontrada. Tente reinstalar o Backglance.",
       "allOff": "Todas as extensões estão desativadas no GNOME. Reative-as no aplicativo Extensões ou Gerenciador de Extensões.",
-      "unsupported": "Esta versão do GNOME não consegue executar a extensão do Hindsight. Atualize para o GNOME 46 ou mais recente.",
-      "failed": "A extensão do Hindsight para o GNOME encontrou um erro. Tente sair da sessão e entrar de novo.",
+      "unsupported": "Esta versão do GNOME não consegue executar a extensão do Backglance. Atualize para o GNOME 46 ou mais recente.",
+      "failed": "A extensão do Backglance para o GNOME encontrou um erro. Tente sair da sessão e entrar de novo.",
       "enableFailed": "Não foi possível ativar: {{msg}}"
     },
     "memoryStatus": {
       "offTitle": "Memória de tela indisponível",
-      "newerTitle": "É necessário atualizar o Hindsight",
+      "newerTitle": "É necessário atualizar o Backglance",
       "effect": "O registro de texto na tela, a busca e o chat ficam pausados até a resolução. As demais estatísticas não são afetadas.",
       "body": {
-        "diskFullOpen": "Não foi possível abrir os dados da memória de tela por falta de espaço em disco. Libere espaço e reinicie o Hindsight.",
-        "diskFullMigrate": "Não foi possível atualizar a memória de tela por falta de espaço em disco. Libere espaço e reinicie o Hindsight.",
-        "busy": "Outro processo está usando os dados da memória de tela. Feche as outras janelas do Hindsight e reinicie.",
-        "corrupt": "O arquivo de dados da memória de tela parece estar corrompido. Reinicie o Hindsight; se o problema continuar, envie-nos os detalhes.",
-        "ioError": "Não foi possível ler ou gravar os dados da memória de tela. Reinicie o Hindsight; se o problema continuar, envie-nos os detalhes.",
-        "newer": "Os dados da memória de tela foram atualizados pelo Hindsight {{version}} e esta versão não consegue abri-los. Atualize para a {{version}} ou posterior.",
-        "newerUnknown": "Os dados da memória de tela foram atualizados por uma versão mais recente do Hindsight e esta versão não consegue abri-los. Atualize o Hindsight."
+        "diskFullOpen": "Não foi possível abrir os dados da memória de tela por falta de espaço em disco. Libere espaço e reinicie o Backglance.",
+        "diskFullMigrate": "Não foi possível atualizar a memória de tela por falta de espaço em disco. Libere espaço e reinicie o Backglance.",
+        "busy": "Outro processo está usando os dados da memória de tela. Feche as outras janelas do Backglance e reinicie.",
+        "corrupt": "O arquivo de dados da memória de tela parece estar corrompido. Reinicie o Backglance; se o problema continuar, envie-nos os detalhes.",
+        "ioError": "Não foi possível ler ou gravar os dados da memória de tela. Reinicie o Backglance; se o problema continuar, envie-nos os detalhes.",
+        "newer": "Os dados da memória de tela foram atualizados pelo Backglance {{version}} e esta versão não consegue abri-los. Atualize para a {{version}} ou posterior.",
+        "newerUnknown": "Os dados da memória de tela foram atualizados por uma versão mais recente do Backglance e esta versão não consegue abri-los. Atualize o Backglance."
       },
-      "restart": "Reiniciar Hindsight",
+      "restart": "Reiniciar Backglance",
       "restartFailed": "Não foi possível reiniciar: {{msg}}",
       "details": "Detalhes",
       "hideDetails": "Ocultar",
@@ -1117,10 +1141,10 @@
       "dialog": {
         "title": "Mover “{{name}}” para Privado",
         "titleNoName": "Os dados privados não foram excluídos por completo",
-        "appEffect": "O Hindsight para de registrá-lo.",
-        "siteEffect": "O Hindsight para de registrar este site e seus subdomínios.",
-        "appEffectMany": "O Hindsight para de registrá-los.",
-        "siteEffectMany": "O Hindsight para de registrar estes sites e seus subdomínios.",
+        "appEffect": "O Backglance para de registrá-lo.",
+        "siteEffect": "O Backglance para de registrar este site e seus subdomínios.",
+        "appEffectMany": "O Backglance para de registrá-los.",
+        "siteEffectMany": "O Backglance para de registrar estes sites e seus subdomínios.",
         "counting": "Contando o que será excluído…",
         "countFailed": "Não foi possível contar o que será excluído: {{error}}",
         "noData": "Ainda não há nada registrado neste dispositivo.",
@@ -1282,7 +1306,7 @@
         "headline": "O NVIDIA CUDA não foi detectado.",
         "prefix": " Modelos locais rodam muito lentamente na CPU. Recomendamos instalar o",
         "linkText": " CUDA Toolkit da NVIDIA",
-        "suffix": " (≥ 12.4) primeiro; o Hindsight mudará automaticamente para a variante acelerada por GPU após reiniciar."
+        "suffix": " (≥ 12.4) primeiro; o Backglance mudará automaticamente para a variante acelerada por GPU após reiniciar."
       },
       "uninstallConfirm": "Desinstalar o mecanismo de IA local? Os arquivos de modelo não serão afetados.",
       "uninstallConfirmTitle": "Desinstalar o mecanismo de IA local?",
@@ -1772,7 +1796,8 @@
       },
       "status": {
         "generated": "Gerado em {{time}}",
-        "failed": "A última geração falhou"
+        "failed": "A última geração falhou",
+        "filling": "Gerando resumos diários {{index}}/{{total}} · {{date}}"
       },
       "days": {
         "aria": "Relatórios diários da semana",
@@ -1816,10 +1841,14 @@
       "errors": {
         "noSummaryModel": "Escolha primeiro um modelo no menu de modelos.",
         "generationFailed": "Falha na geração do relatório semanal",
+        "fillLeft": "{{count}} dia(s) continuam sem resumo diário: {{dates}}. Abra o dia para ver o motivo.",
         "unknown": "Erro desconhecido"
       },
       "confirm": {
         "continueAnyway": "Gerar mesmo assim",
+        "fillAndGenerate": "Completar resumos diários e gerar",
+        "fillHint": "Você também pode gerar primeiro os {{count}} resumo(s) diário(s) que faltam antes de hoje e depois o relatório semanal. O modelo roda uma vez para cada dia, então muitos dias podem demorar.",
+        "fillNoModelTooltip": "Os resumos diários usam o modelo diário. Escolha um primeiro no menu de modelos da aba Diário.",
         "partialMissing": {
           "title": "Alguns dias não têm relatório diário",
           "message": "{{count}} dia(s) sem resumo diário ({{dates}}). Esses dias usarão estatísticas de apps. Continuar?"
@@ -1933,7 +1962,7 @@
       "export": {
         "frontmatterTitle": "Relatório diário — {{dateLabel}}",
         "heading": "Relatório diário — {{dateLabel}} · {{date}}",
-        "intro": "Gerado pela IA do Hindsight · {{summary}}",
+        "intro": "Gerado pela IA do Backglance · {{summary}}",
         "segmentsCount": "{{count}} segmentos",
         "okCount": "{{count}} gerados",
         "skipCount": "{{count}} ignorados",
@@ -2132,8 +2161,8 @@
     "install": {
       "title": "Instalar “{{name}}”?",
       "trustTitle": "Você confia em {{author}}?",
-      "notOfficial": "{{name}} não é um plugin oficial do Hindsight. O autor é {{author}}.",
-      "notFromMarket": "{{name}} não foi baixado da loja de plugins e não foi revisado pelo Hindsight.",
+      "notOfficial": "{{name}} não é um plugin oficial do Backglance. O autor é {{author}}.",
+      "notFromMarket": "{{name}} não foi baixado da loja de plugins e não foi revisado pelo Backglance.",
       "leakRisk": "Este plugin pode causar vazamento de informações pessoais.",
       "trustOnly": "Verifique com cuidado e instale apenas se você confia no autor.",
       "confirm": "Confiar e instalar",

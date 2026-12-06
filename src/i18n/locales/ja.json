@@ -286,6 +286,20 @@
           "desc": "暗い背景、夜間に見やすい"
         }
       },
+      "layout": {
+        "title": "レイアウト"
+      },
+      "density": {
+        "label": "表示密度",
+        "comfortable": "標準",
+        "compact": "コンパクト"
+      },
+      "sidebar": {
+        "label": "サイドバー",
+        "default": "標準",
+        "icons": "アイコンのみ",
+        "text": "テキストのみ"
+      },
       "custom": {
         "title": "カスタムテーマ",
         "import": "テーマを読み込む",
@@ -336,9 +350,6 @@
         "idleLabel": "アイドル時間",
         "idleDescription": "この時間マウス / キーボード操作がないと離席とみなします。",
         "idleHint": "システム標準のマウス / キーボード / トラックパッドの入力で判定します。\n動画視聴や入力なしの読書では発火しません。\n操作を再開すると新しいセッションが自動で開始されます。",
-        "screenshotPathLabel": "スクリーンショットの保存先",
-        "dataPathLabel": "データの保存先",
-        "dataPathHint": "データベースとスクリーンショットのデフォルトの保存場所です。変更には再起動が必要で、既存のデータは手動で移行する必要があります。",
         "backfillLabel": "過去のスクリーンショットを取り込み",
         "backfillDescription": "画面メモリを有効にする前の古いスクリーンショットをテキスト索引に追加し、チャットで検索できるようにします。",
         "backfillButton": "取り込んで認識",
@@ -365,13 +376,22 @@
         "autoStartLabel": "システム起動時に自動起動",
         "silentStartLabel": "サイレント起動",
         "minimizeToTrayLabel": "閉じるときにトレイへ最小化"
+      }
+    },
+    "data": {
+      "moveScreenshotsDialog": {
+        "title": "スクリーンショットを移動しますか?",
+        "message": "古いフォルダーのスクリーンショット:{{count}} 枚\n{{oldPath}}\n\nこれからの新しいスクリーンショットは新しいフォルダーに保存されます。",
+        "confirm": "移動",
+        "cancel": "移動しない",
+        "done": "{{moved}} 枚のスクリーンショットを移動しました。",
+        "doneWithLeft": "{{moved}} 枚を移動しました。{{left}} 枚は古いフォルダーに残っています(新しいフォルダーに同じ名前のファイルがあるか、移動できませんでした)。",
+        "failed": "移動中にエラーが発生しました。移動済みのスクリーンショットは、アプリを再起動すると再び表示されます。"
       },
       "dataRootDialog": {
         "title": "データの保存先を変更しますか?",
         "message": "新しいパス: {{path}}\n\n変更を反映するにはアプリの再起動が必要です。\n\n旧フォルダのデータベースとスクリーンショットは自動で移行されません。履歴を残したい場合は、先に {{oldPath}} の中身を新しい場所へコピーしてください。"
-      }
-    },
-    "data": {
+      },
       "storage": {
         "title": "ストレージ",
         "description": "スクリーンショットの保持期間と現在の使用量です。データベースは自動削除されません。",
@@ -380,6 +400,9 @@
         "retentionForever": "無期限",
         "currentUsageLabel": "現在の使用量",
         "currentUsageDescription": "アクティビティ {{db}} · 画面テキスト（OCR）{{mem}} · スクリーンショット {{shots}}",
+        "screenshotPathLabel": "スクリーンショットの保存先",
+        "dataPathLabel": "データの保存先",
+        "dataPathHint": "データベースとスクリーンショットのデフォルトの保存場所です。変更には再起動が必要で、既存のデータは手動で移行する必要があります。",
         "modelsPathLabel": "AI モデルの保存先",
         "modelsPathHint": "保存先を変更しても、旧フォルダ内のモデルは自動で移行されません。手動でコピーするか、新しいパスで再ダウンロードしてください。"
       },
@@ -468,7 +491,7 @@
         "reveal": "ファイルを表示",
         "error": "エクスポートに失敗しました：{{message}}",
         "file": {
-          "title": "Hindsight 使用統計（{{start}} 〜 {{end}}）",
+          "title": "Backglance 使用統計（{{start}} 〜 {{end}}）",
           "metaExportedAt": "エクスポート日時：{{time}}",
           "metaRange": "集計範囲：{{start}} 〜 {{end}}",
           "metaNote": "週次 / 月次は暦の週（月〜日）/ 月全体で集計するため、選択範囲をはみ出すことがあります。アプリ表は Top {{n}} のみ。",
@@ -511,7 +534,7 @@
           "colDuration": "時間",
           "colSuperCategory": "グループ",
           "colShare": "割合",
-          "ovTitle": "Hindsight 使用統計",
+          "ovTitle": "Backglance 使用統計",
           "ovRange": "統計範囲",
           "ovDevice": "デバイス範囲",
           "ovExported": "エクスポート日時",
@@ -613,7 +636,8 @@
         "homepageLabel": "ホームページ",
         "homepageLink": "開く →",
         "repoLabel": "GitHub リポジトリ",
-        "repoLink": "表示 →",
+        "repoDescription": "スターが付くと、ほかの人も見つけやすくなります",
+        "repoStar": "スターを付ける",
         "feedbackLabel": "フィードバックと提案",
         "feedbackLink": "送信 →"
       }
@@ -621,30 +645,30 @@
   },
   "components": {
     "gnomeExtension": {
-      "off": "Hindsight の GNOME 拡張機能がオフになっています。",
+      "off": "Backglance の GNOME 拡張機能がオフになっています。",
       "enable": "拡張機能をオンにする",
       "enabling": "オンにしています…",
       "needsRelogin": "GNOME 拡張機能を有効にするには、一度ログアウトして再ログインしてみてください。",
-      "missing": "Hindsight の GNOME 拡張機能が見つかりません。Hindsight を再インストールしてみてください。",
+      "missing": "Backglance の GNOME 拡張機能が見つかりません。Backglance を再インストールしてみてください。",
       "allOff": "GNOME ですべての拡張機能がオフになっています。「拡張機能」または「Extension Manager」アプリで、拡張機能をオンに戻してください。",
-      "unsupported": "この GNOME のバージョンでは Hindsight の拡張機能を使えません。GNOME 46 以降にアップデートしてください。",
-      "failed": "Hindsight の GNOME 拡張機能でエラーが起きました。一度ログアウトして再ログインしてみてください。",
+      "unsupported": "この GNOME のバージョンでは Backglance の拡張機能を使えません。GNOME 46 以降にアップデートしてください。",
+      "failed": "Backglance の GNOME 拡張機能でエラーが起きました。一度ログアウトして再ログインしてみてください。",
       "enableFailed": "オンにできませんでした：{{msg}}"
     },
     "memoryStatus": {
       "offTitle": "画面メモリは一時的に利用できません",
-      "newerTitle": "Hindsight のアップデートが必要です",
+      "newerTitle": "Backglance のアップデートが必要です",
       "effect": "復旧するまで画面テキストの記録・検索・チャットは停止します。その他の統計には影響しません。",
       "body": {
-        "diskFullOpen": "ディスクの空き容量が不足しているため、画面メモリデータを開けませんでした。空き容量を確保してから Hindsight を再起動してください。",
-        "diskFullMigrate": "ディスクの空き容量が不足しているため、画面メモリのアップグレードに失敗しました。空き容量を確保してから Hindsight を再起動してください。",
-        "busy": "画面メモリデータが他のプロセスで使用中です。他の Hindsight ウィンドウを閉じてから再起動してください。",
-        "corrupt": "画面メモリデータファイルが破損しているため読み込めません。Hindsight を再起動しても解決しない場合は、詳細を添えてお問い合わせください。",
-        "ioError": "画面メモリデータの読み書き中にエラーが発生しました。Hindsight を再起動しても解決しない場合は、詳細を添えてお問い合わせください。",
-        "newer": "画面メモリデータは Hindsight {{version}} でアップグレードされており、このバージョンでは読み込めません。{{version}} 以降にアップデートしてください。",
-        "newerUnknown": "画面メモリデータはより新しいバージョンの Hindsight でアップグレードされており、このバージョンでは読み込めません。Hindsight をアップデートしてください。"
+        "diskFullOpen": "ディスクの空き容量が不足しているため、画面メモリデータを開けませんでした。空き容量を確保してから Backglance を再起動してください。",
+        "diskFullMigrate": "ディスクの空き容量が不足しているため、画面メモリのアップグレードに失敗しました。空き容量を確保してから Backglance を再起動してください。",
+        "busy": "画面メモリデータが他のプロセスで使用中です。他の Backglance ウィンドウを閉じてから再起動してください。",
+        "corrupt": "画面メモリデータファイルが破損しているため読み込めません。Backglance を再起動しても解決しない場合は、詳細を添えてお問い合わせください。",
+        "ioError": "画面メモリデータの読み書き中にエラーが発生しました。Backglance を再起動しても解決しない場合は、詳細を添えてお問い合わせください。",
+        "newer": "画面メモリデータは Backglance {{version}} でアップグレードされており、このバージョンでは読み込めません。{{version}} 以降にアップデートしてください。",
+        "newerUnknown": "画面メモリデータはより新しいバージョンの Backglance でアップグレードされており、このバージョンでは読み込めません。Backglance をアップデートしてください。"
       },
-      "restart": "Hindsight を再起動",
+      "restart": "Backglance を再起動",
       "restartFailed": "再起動できませんでした：{{msg}}",
       "details": "詳細",
       "hideDetails": "閉じる",
@@ -1277,7 +1301,7 @@
         "headline": "NVIDIA CUDA が検出されませんでした。",
         "prefix": " ローカル LLM を CPU で実行すると非常に低速です。先に",
         "linkText": " NVIDIA から CUDA Toolkit をインストール",
-        "suffix": " することをおすすめします (≥ 12.4)。再起動後、Hindsight は自動的に GPU 対応版に切り替わります。"
+        "suffix": " することをおすすめします (≥ 12.4)。再起動後、Backglance は自動的に GPU 対応版に切り替わります。"
       },
       "uninstallConfirm": "ローカル AI エンジンをアンインストールしますか? モデルファイルには影響しません。",
       "uninstallConfirmTitle": "ローカル AI エンジンをアンインストールしますか?",
@@ -1767,7 +1791,8 @@
       },
       "status": {
         "generated": "{{time}} に生成",
-        "failed": "前回の生成に失敗しました"
+        "failed": "前回の生成に失敗しました",
+        "filling": "日報を補完中 {{index}}/{{total}} · {{date}}"
       },
       "days": {
         "aria": "この週の毎日の日報",
@@ -1811,10 +1836,14 @@
       "errors": {
         "noSummaryModel": "先にモデルメニューでモデルを選んでください。",
         "generationFailed": "週報の生成に失敗しました",
+        "fillLeft": "{{count}} 日分の日報を補完できませんでした：{{dates}}。その日を開くと理由を確認できます。",
         "unknown": "不明なエラー"
       },
       "confirm": {
         "continueAnyway": "このまま生成",
+        "fillAndGenerate": "日報を補完して生成",
+        "fillHint": "今日より前に足りない {{count}} 日分の日報を先に生成してから、週報を生成することもできます。日報は 1 日ずつモデルを実行するので、日数が多いと時間がかかります。",
+        "fillNoModelTooltip": "日報の補完には日報のモデルを使います。先に「日次」タブのモデルメニューで選んでください",
         "partialMissing": {
           "title": "日報がない日があります",
           "message": "今週 {{count}} 日分の日報がありません（{{dates}}）。該当日はアプリ統計で代替します。続行しますか？"
@@ -1928,7 +1957,7 @@
       "export": {
         "frontmatterTitle": "日次レポート — {{dateLabel}}",
         "heading": "日次レポート — {{dateLabel}} · {{date}}",
-        "intro": "Hindsight AI による生成 · {{summary}}",
+        "intro": "Backglance AI による生成 · {{summary}}",
         "segmentsCount": "{{count}} 帯",
         "okCount": "生成済み {{count}}",
         "skipCount": "スキップ {{count}}",
@@ -2127,8 +2156,8 @@
     "install": {
       "title": "「{{name}}」をインストールしますか？",
       "trustTitle": "{{author}} を信頼しますか？",
-      "notOfficial": "{{name}} は Hindsight 公式のプラグインではありません。作者は {{author}} です。",
-      "notFromMarket": "{{name}} はプラグインマーケットからダウンロードしたものではなく、Hindsight の審査を受けていません。",
+      "notOfficial": "{{name}} は Backglance 公式のプラグインではありません。作者は {{author}} です。",
+      "notFromMarket": "{{name}} はプラグインマーケットからダウンロードしたものではなく、Backglance の審査を受けていません。",
       "leakRisk": "このプラグインは、個人情報の漏えいなどにつながるおそれがあります。",
       "trustOnly": "よく確かめて、作者を信頼できる場合にのみインストールしてください。",
       "confirm": "信頼してインストール",

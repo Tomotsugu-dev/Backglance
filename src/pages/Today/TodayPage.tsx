@@ -16,6 +16,7 @@ import {
 } from "../../components/AppDetailDrawer/AppDetailDrawer";
 import { ViewToggle } from "../../components/ViewToggle/ViewToggle";
 import { PieView } from "../../components/PieView/PieView";
+import { PageTitle } from "../../components/PageTitle/PageTitle";
 import {
   getBarLevel,
   getPieDepth,
@@ -113,6 +114,8 @@ export default function TodayPage() {
   const [selectedApp, setSelectedApp] = useState<AppDetailTarget | null>(null);
   // 鼠标停在哪个应用上（占比视图下圆环和统计卡片突出它）
   const [hoverAppId, setHoverAppId] = useState<string | null>(null);
+  // The legend entry under the mouse: the bars fade every other category
+  const [legendHighlight, setLegendHighlight] = useState<string | null>(null);
   useEffect(() => {
     setSelectedHour(null);
     setSelectedApp(null);
@@ -238,7 +241,7 @@ export default function TodayPage() {
   return (
     <div className={styles.page}>
       <header className={styles.header}>
-        <h1 className={styles.title}>{t("today.title")}</h1>
+        <PageTitle className={styles.title}>{t("today.title")}</PageTitle>
         <p className={styles.meta}>
           {t("today.meta", {
             date: fmtDate(dateForOffset(offset)),
@@ -282,6 +285,7 @@ export default function TodayPage() {
               workHoursLabel={workRanges ? t("today.legend.workHours") : undefined}
               level={barLevel}
               onLevelChange={(l) => setBarLevel("today", l)}
+              onHighlight={setLegendHighlight}
             />
           ) : null
         }
@@ -302,6 +306,7 @@ export default function TodayPage() {
                   selectedHour={selectedHour}
                   onHourClick={handleHourClick}
                   level={barLevel}
+                  highlightedId={legendHighlight}
                 />,
                 <HourlyChart
                   key="next"

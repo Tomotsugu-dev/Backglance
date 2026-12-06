@@ -832,6 +832,9 @@ export const api = {
     console.warn("[demo] purgeScreenshots 在 demo 模式下不会真的清除数据");
   },
   openScreenshotsDir: async (): Promise<void> => sayDesktopOnly(),
+  // No files in the demo, so changing the folder does not ask to move anything
+  countScreenshots: async (_root: string): Promise<number> => 0,
+  moveScreenshots: async (_from: string, _to: string): Promise<number> => 0,
   getDataRoot: async (): Promise<string> => "C:\\Users\\demo\\AppData\\Roaming\\Hindsight",
   setDataRoot: async (_path: string): Promise<void> => {},
 
@@ -1030,23 +1033,28 @@ export const api = {
     weekStart: string,
     _forceRefresh: boolean,
     _allowMissingDays: boolean = false,
+    _profile: string | null = null,
+    fillMissingDays: boolean = false,
   ): Promise<void> => {
+    if (fillMissingDays && !(await simulateFill(weekStart))) return;
     await simulateWeeklyProgress(weekStart);
   },
   precheckWeekSummary: async (weekStart: string): Promise<WeekPrecheckResp> => {
     const weekdays = weekdaysForLocale(i18n.language || "zh-CN");
     // Local midnight. `new Date("YYYY-MM-DD")` is UTC midnight, the day before west of UTC.
     const [y, m, d] = weekStart.split("-").map((s) => parseInt(s, 10));
-    return {
-      days: Array.from({ length: 7 }, (_, i) => ({
-        date: ymd(new Date(y, m - 1, d + i)),
+    const days = Array.from({ length: 7 }, (_, i) => {
+      const date = ymd(new Date(y, m - 1, d + i));
+      return {
+        date,
         weekday: weekdays[i],
-        hasDaily: i < 5, // 前 5 天有日报
+        // 前 5 天有日报，其余的天补过或生成过也算
+        hasDaily: i < 5 || (state.daySummaries.get(`daily:${date}`)?.length ?? 0) > 0,
         hasActivity: true,
-      })),
-      daysWithDaily: 5,
-      daysActivityOnly: 2,
-    };
+      };
+    });
+    const daysWithDaily = days.filter((day) => day.hasDaily).length;
+    return { days, daysWithDaily, daysActivityOnly: 7 - daysWithDaily };
   },
   getWeekSummary: async (weekStart: string): Promise<SegmentSummaryRow | null> => {
     const row = state.daySummaries.get(`weekly:${weekStart}`)?.[0];
@@ -1847,6 +1855,33 @@ async function simulateSummaryProgress(date: string, source: string): Promise<vo
 }
 
 /**
+ * Like the app, generates the missing daily reports before today, one day at a time. Returns
+ * false, after sending the weekly `cancelled`, if the user stopped it.
+ */
+async function simulateFill(monday: string): Promise<boolean> {
+  const today = ymd(new Date());
+  const days = (await api.precheckWeekSummary(monday)).days.filter(
+    (day) => day.date < today && day.hasActivity && !day.hasDaily,
+  );
+  for (const [index, day] of days.entries()) {
+    await emit(SUMMARY_EVENT, {
+      phase: "filling_daily",
+      date: monday,
+      source: "weekly",
+      fillDate: day.date,
+      fillIndex: index,
+      fillTotal: days.length,
+    });
+    await simulateSummaryProgress(day.date, "daily");
+    if (summaryStopped) {
+      await emit(SUMMARY_EVENT, { phase: "cancelled", date: monday, source: "weekly" });
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Writes the sample weekly report for the week that starts on `monday`, and sends the same
  * events as the app.
  *
@@ -1997,12 +2032,16 @@ async function syncRound(): Promise<void> {
   state.syncStatus.lastPushedAt = new Date().toISOString();
 }
 
-/** Waits `ms`, but returns early once `stopped()` is true. Returns whether it stopped. */
+/**
+ * Waits `ms`, but returns early once `stopped()` is true. Returns whether it stopped.
+ *
+ * It adds up its own steps instead of reading the clock: the screenshot scripts fix the page's
+ * clock, and the wait would never end.
+ */
 async function sleepUntilStopped(ms: number, stopped: () => boolean): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
+  for (let left = ms; left > 0; left -= 50) {
     if (stopped()) return true;
-    await sleep(Math.min(50, end - Date.now()));
+    await sleep(Math.min(50, left));
   }
   return stopped();
 }

@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/intro/readme-banner-dark.png">
-    <img src="docs/intro/readme-banner.png" alt="Hindsight — Local-First Activity Log & AI Review" width="100%">
+    <img src="docs/intro/readme-banner.png" alt="Backglance — Local-First Activity Log & AI Review" width="100%">
   </picture>
 </p>
 <p align="center">
@@ -52,7 +52,7 @@
   <video src="https://github.com/user-attachments/assets/d6009126-9f00-49fc-b974-9ce1d4e0bbbb" controls muted autoplay loop playsinline width="800"></video>
 </p>
 <p align="center">
-  <sub><b>App preview</b> · Hindsight's core interactions in 1 minute</sub>
+  <sub><b>App preview</b> · Backglance's core interactions in 1 minute</sub>
 </p>
 
 <p align="center">
@@ -112,17 +112,17 @@ Download the installer for your platform from [Releases](https://github.com/Tomo
 
 ### Windows
 
-Download `hindsight_x.y.z_x64-setup.exe` and double-click to install.
+Download `Backglance_x.y.z_x64-setup.exe` and double-click to install.
 
 > ⚠️ The installer is not code-signed yet, so Windows may show "Windows protected your PC". Click "More info" → "Run anyway".
 
 ### macOS
 
-Download `hindsight_x.y.z_universal.dmg`, double-click to mount, then drag Hindsight into the Applications folder.
+Download `Backglance_x.y.z_universal.dmg`, double-click to mount, then drag Backglance into the Applications folder.
 
 ### Linux
 
-Download `hindsight_x.y.z_amd64.deb` (Ubuntu 22.04 or later, Debian 12 or later) or `hindsight-x.y.z-1.x86_64.rpm` (Fedora) and install it. In a Wayland session, only GNOME 46–51 is supported.
+Download `Backglance_x.y.z_amd64.deb` (Ubuntu 22.04 or later, Debian 12 or later) or `Backglance-x.y.z-1.x86_64.rpm` (Fedora) and install it. In a Wayland session, only GNOME 46–51 is supported.
 
 #### Arch Linux
 
@@ -145,5 +145,5 @@ When a new version comes out, run `git pull` in the `Hindsight` folder, then run
 <p align="center">
   This project is open source under the <a href="LICENSE"><b>GPL 3.0</b></a>. Use, modification, and redistribution are permitted under its terms.<br/>
   Prior MIT permissions and third-party licenses are described in <a href="CONTRIBUTING.md#license">Contributing</a>.<br/>
-  <sub>© 2026 Hindsight contributors</sub>
+  <sub>© 2026 Backglance contributors</sub>
 </p>

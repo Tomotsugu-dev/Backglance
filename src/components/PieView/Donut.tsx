@@ -1,9 +1,13 @@
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import type { LucideIcon } from "lucide-react";
 import styles from "./Donut.module.css";
 
 export interface DonutSegment {
   id: string;
   color: string;
   value: number;
+  /** Drawn at the start of the segment when the segment is long enough to hold it */
+  icon?: LucideIcon;
 }
 
 interface Props {
@@ -41,6 +45,43 @@ interface Props {
 // ============================================================================
 
 const PAD_ANGLE = 0.03; // 段与段之间的弧度间隔（~1.7°）
+
+/** Length (px) a segment must still show past its icon, or it reads as a dot */
+const ICON_MARGIN = 6;
+
+/** Space (px) kept between a text in the middle and the ring, on each side */
+const CENTER_PAD = 6;
+
+/**
+ * Returns the font size that lets the text in `ref` fit in `maxWidth`: `base` when it fits,
+ * smaller when it does not.
+ *
+ * The text is measured in the page, before it is painted, so the size is right for every
+ * language and font.
+ */
+function useFitFontSize(
+  ref: RefObject<SVGTextElement | null>,
+  text: string | undefined,
+  base: number,
+  maxWidth: number,
+): number {
+  const [fontSize, setFontSize] = useState(base);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !text) return;
+    const fit = () => {
+      // The text is drawn at the size from the last fit; scale its width back to `base`
+      const drawn = parseFloat(el.style.fontSize) || base;
+      const width = (el.getComputedTextLength() * base) / drawn;
+      setFontSize(width > maxWidth ? (base * maxWidth) / width : base);
+    };
+    fit();
+    // A font can start and finish loading after the first fit, and change the width
+    document.fonts.addEventListener("loadingdone", fit);
+    return () => document.fonts.removeEventListener("loadingdone", fit);
+  }, [ref, text, base, maxWidth]);
+  return fontSize;
+}
 
 function polar(cx: number, cy: number, r: number, angle: number) {
   return { x: cx + r * Math.cos(angle), y: cy + r * Math.sin(angle) };
@@ -163,6 +204,27 @@ export function Donut({
   const interactive = !!onClick || !!onHover;
   // 圆角半径 = 环厚一半（完全药片头），具体段会被自动夹紧
   const CORNER_RADIUS = thickness / 2;
+  // The icon sits in the round head at the start of its segment, as in the rings view. The
+  // limit is a length on the ring, so a larger donut fits icons on shorter segments
+  const iconSize = Math.round(thickness * 0.6);
+  const iconMinSpan = (thickness + ICON_MARGIN) / midR;
+  const headAngle = Math.asin(CORNER_RADIUS / midR);
+
+  // Texts in the middle shrink to fit the hole. A line lower down has less room, as the hole
+  // is round
+  const titleY = cy + (centerPctTop ? size * 0.02 : size * 0.04);
+  const subY = centerTitle || centerPctTop ? cy + size * 0.18 : cy + size * 0.035;
+  const roomAt = (y: number) =>
+    2 * Math.sqrt(Math.max(innerR * innerR - (y - cy) ** 2, 0)) - 2 * CENTER_PAD;
+  const titleRef = useRef<SVGTextElement>(null);
+  const subRef = useRef<SVGTextElement>(null);
+  const titleSize = useFitFontSize(titleRef, centerTitle, size * 0.13, roomAt(titleY));
+  const subSize = useFitFontSize(
+    subRef,
+    centerSub,
+    centerTitle || centerPctTop ? size * 0.085 : size * 0.1,
+    roomAt(subY),
+  );
 
   // 累计角度：从 12 点起顺时针；SVG 数学角 = 顺时针角 - π/2
   // startAngleOffset > 0 时整圈起点顺时针偏移（drill 视图保持父视图相对位置）
@@ -207,16 +269,31 @@ export function Donut({
         const d = buildArcPath(cx, cy, innerR, oR, a0, a1, CORNER_RADIUS);
         if (!d) return null;
 
+        const Icon = seg.icon && a1 - a0 >= iconMinSpan ? seg.icon : null;
+        const at = polar(cx, cy, midR, a0 + headAngle);
+
+        // Hover and dimming are on the group, so the icon dims with its segment and moving
+        // onto the icon does not leave the segment
         return (
-          <path
+          <g
             key={seg.id}
             className={`${styles.segment} ${dim ? styles.segmentDim : ""} ${interactive ? styles.segmentInteractive : ""}`}
-            d={d}
-            fill={seg.color}
             onMouseEnter={() => onHover?.(seg.id)}
             onMouseLeave={() => onHover?.(null)}
             onClick={() => onClick?.(seg.id)}
-          />
+          >
+            <path d={d} fill={seg.color} />
+            {Icon && (
+              <Icon
+                x={at.x - iconSize / 2}
+                y={at.y - iconSize / 2}
+                size={iconSize}
+                color="#fff"
+                strokeWidth={2.4}
+                aria-hidden
+              />
+            )}
+          </g>
         );
       })}
 
@@ -229,25 +306,25 @@ export function Donut({
       )}
       {centerTitle && (
         <text
+          ref={titleRef}
           className={styles.centerTitle}
           x={cx}
-          y={cy + (centerPctTop ? size * 0.02 : size * 0.04)}
+          y={titleY}
           textAnchor="middle"
-          style={{ fontSize: size * 0.13 }}
+          style={{ fontSize: titleSize }}
         >
           {centerTitle}
         </text>
       )}
       {centerSub && (
         <text
+          ref={subRef}
           className={styles.centerSub}
           x={cx}
           /* sub 跟 title 共存时排在下方；单独存在（idle watermark）时垂直居中 */
-          y={centerTitle || centerPctTop ? cy + size * 0.18 : cy + size * 0.035}
+          y={subY}
           textAnchor="middle"
-          style={{
-            fontSize: centerTitle || centerPctTop ? size * 0.085 : size * 0.1,
-          }}
+          style={{ fontSize: subSize }}
         >
           {centerSub}
         </text>

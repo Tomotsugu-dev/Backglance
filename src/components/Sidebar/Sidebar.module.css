@@ -32,7 +32,6 @@
 .logoMark {
   width: 26px;
   height: 26px;
-  border-radius: var(--radius-sm);
   object-fit: contain;
   -webkit-user-drag: none;
   user-select: none;
@@ -75,7 +74,7 @@
 
 .sectionTitle {
   padding: 0 calc(var(--space-3) * var(--density));
-  min-height: calc(16px * var(--density));
+  min-height: calc(16px * var(--size-density, var(--density)));
   display: flex;
   align-items: center;
   font-size: calc(var(--font-size-micro) * var(--font-scale));
@@ -131,7 +130,7 @@
   align-items: center;
   gap: calc(var(--space-3) * var(--density));
   width: 100%;
-  height: calc(28px * var(--density));
+  height: calc(28px * var(--size-density, var(--density)));
   padding: 0 calc(var(--space-3) * var(--density));
   margin-bottom: calc(var(--space-3) * var(--density));
   border-radius: var(--radius-sm);
@@ -226,4 +225,19 @@
 
 :global([data-layout="flat"]) .cloudOn {
   filter: none;
+}
+
+/* Icons only (<html data-sidebar>): the logo and the cloud are centered. The section titles go,
+   and the gap between sections keeps the groups apart */
+:global([data-sidebar="icons"]) .brand,
+:global([data-sidebar="icons"]) .accountRow {
+  justify-content: center;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+:global([data-sidebar="icons"]) .logoText,
+:global([data-sidebar="icons"]) .accountLink,
+:global([data-sidebar="icons"]) .sectionTitle {
+  display: none;
 }

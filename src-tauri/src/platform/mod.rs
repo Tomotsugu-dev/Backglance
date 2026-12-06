@@ -1,5 +1,6 @@
 //! 平台特定的系统集成。
 
+pub mod rename_migration;
 mod window_fit;
 
 pub use window_fit::fit_main_window;
@@ -159,8 +160,113 @@ pub const NOTIFICATION_SOUND: Option<&str> = Some("Default");
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub const NOTIFICATION_SOUND: Option<&str> = None;
 
+/// Application display name; must match `productName` in `tauri.conf.json`.
+pub(crate) const PRODUCT_NAME: &str = "Backglance";
+
+/// The folder under the system data and config folders. Debug builds, such as `tauri dev`, use
+/// their own, so they can run beside an installed release without sharing its data or settings.
+pub const APP_DIR: &str = if cfg!(debug_assertions) {
+    "Hindsight Dev"
+} else {
+    "Hindsight"
+};
+
+/// The folder for files read before the database opens, such as `device.json`:
+/// [`APP_DIR`] in the system config folder.
+pub fn config_dir() -> Option<std::path::PathBuf> {
+    Some(dirs::config_dir()?.join(APP_DIR))
+}
+
+/// The name in the window title and the tray tooltip.
+pub const DISPLAY_NAME: &str = if cfg!(debug_assertions) {
+    "Backglance Dev"
+} else {
+    PRODUCT_NAME
+};
+
+/// Gives a debug build its own app identifier and window title; a release keeps `config` as is.
+///
+/// The identifier names the single-instance lock on every platform, so a debug build is not sent
+/// to a running release. On Windows it also names the WebView data folder.
+pub fn use_debug_identity(config: &mut tauri::Config) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    config.identifier.push_str(".dev");
+    for window in &mut config.app.windows {
+        window.title = DISPLAY_NAME.to_owned();
+    }
+}
+
+/// Gives the windows of a debug build the app icon with DEV along the bottom, so its taskbar
+/// button is easy to tell from a release's. On macOS the Dock shows the app icon instead, see
+/// `use_debug_dock_icon`.
+#[cfg(all(debug_assertions, not(target_os = "macos")))]
+pub fn use_debug_window_icon<R: tauri::Runtime>(context: &mut tauri::Context<R>) {
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../../icons/dev/window.png"))
+        .expect("icons/dev/window.png should be a valid PNG");
+    context.set_default_window_icon(Some(icon));
+}
+
+/// Replaces the Dock icon of a debug build with the one that has DEV along the bottom.
+///
+/// Tauri sets the Dock icon of a debug build to `icon.icns` when the app is ready, so call this
+/// after that.
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub fn use_debug_dock_icon() {
+    use objc2::{AllocAnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(include_bytes!("../../icons/dev/dock.png"));
+    let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        return;
+    };
+    // SAFETY: called on the main thread, with an image that is not None
+    unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&icon)) };
+}
+
 /// Auto start argument for Windows platform.
 pub const AUTOSTART_ARG: &str = "--autostart";
+
+/// Returns the application name used for autostart registration.
+///
+/// On macOS, System Events derives a login item's read-only `name` from the `.app` bundle name,
+/// whereas `tauri-plugin-autostart` looks up entries by the configured name. Return the running
+/// bundle (or binary) stem on macOS and [`PRODUCT_NAME`] elsewhere.
+pub fn autostart_name() -> String {
+    #[cfg(target_os = "macos")]
+    if let Some(name) = canonical_exe()
+        .map(|exe| app_bundle_of(&exe).unwrap_or(exe))
+        .and_then(|item| item.file_stem()?.to_str().map(str::to_owned))
+    {
+        return name;
+    }
+    PRODUCT_NAME.to_owned()
+}
+
+/// Returns the canonical path of the current executable, matching `tauri-plugin-autostart`.
+#[cfg(target_os = "macos")]
+pub(super) fn canonical_exe() -> Option<std::path::PathBuf> {
+    std::env::current_exe().ok()?.canonicalize().ok()
+}
+
+/// Returns the enclosing `.app` bundle path for `exe`.
+///
+/// Uses the same rule as `tauri-plugin-autostart`: `.app/` must appear exactly once in the path.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn app_bundle_of(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let path = exe.to_str()?;
+    let mut parts = path.split(".app/");
+    let bundle = parts.next()?;
+    match (parts.next(), parts.next()) {
+        (Some(_), None) => Some(std::path::PathBuf::from(format!("{bundle}.app"))),
+        _ => None,
+    }
+}
 
 /// Returns whether this process was launched as a macOS login item.
 ///
@@ -641,4 +747,38 @@ pub fn read_machine_id() -> Result<Vec<u8>> {
     std::fs::read_to_string("/etc/machine-id")
         .map(|s| s.trim().as_bytes().to_vec())
         .map_err(|e| Error::Other(format!("read /etc/machine-id failed: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 调试版换一个应用标识：单实例锁按标识区分，正式版开着时调试版照样能启动。
+    // 窗口标题和托盘提示带 Dev，两个同时开时分得清哪个是哪个
+    #[test]
+    #[cfg(debug_assertions)]
+    fn debug_builds_get_their_own_identifier_and_name() {
+        let mut config: tauri::Config =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        use_debug_identity(&mut config);
+        assert_eq!(config.identifier, "com.tomotsugu.hindsight.dev");
+        assert_eq!(config.app.windows[0].title, "Backglance Dev");
+        assert_eq!(DISPLAY_NAME, "Backglance Dev");
+    }
+
+    // 调试版的 Dock 图标能解码，而且是正方形，Dock 才不会把它压扁
+    #[test]
+    fn the_debug_dock_icon_is_a_square_image() {
+        let icon =
+            tauri::image::Image::from_bytes(include_bytes!("../../icons/dev/dock.png")).unwrap();
+        assert_eq!(icon.width(), icon.height());
+    }
+
+    // 调试版的窗口图标能解码，而且是正方形：任务栏按正方形缩放它
+    #[test]
+    fn the_debug_window_icon_is_a_square_image() {
+        let icon =
+            tauri::image::Image::from_bytes(include_bytes!("../../icons/dev/window.png")).unwrap();
+        assert_eq!(icon.width(), icon.height());
+    }
 }

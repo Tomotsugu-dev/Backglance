@@ -4,7 +4,7 @@ import { useBarParts, type BarPart } from "../../hooks/useBarParts";
 import type { BarLevel } from "../../state/statsView";
 import { formatAxisTick } from "../../utils/duration";
 import type { HourSlot } from "../../api/hindsight";
-import { barMinutes, barSecs } from "../../lib/segments";
+import { barMinutes, placeParts } from "../../lib/segments";
 import styles from "./HourlyChart.module.css";
 
 export interface WorkRange {
@@ -23,6 +23,9 @@ interface HourlyChartProps {
   onHourClick?: (hour: number) => void;
   /** Colors the bars by category or by super category. */
   level?: BarLevel;
+  /** The legend entry under the mouse: its parts slide to the bottom of each bar and keep their
+   *  color, and the other parts fade. */
+  highlightedId?: string | null;
 }
 
 /** X 轴标签 */
@@ -38,6 +41,7 @@ export function HourlyChart({
   selectedHour = null,
   onHourClick,
   level = "cats",
+  highlightedId = null,
 }: HourlyChartProps) {
   const { t } = useTranslation();
   const toParts = useBarParts(level);
@@ -100,6 +104,7 @@ export function HourlyChart({
                 t={t}
                 selected={selectedHour === slot.hour}
                 dimmed={selectedHour !== null && selectedHour !== slot.hour}
+                highlightedId={highlightedId}
                 onClick={onHourClick}
               />
             ))}
@@ -126,6 +131,7 @@ function HourBar({
   t,
   selected,
   dimmed,
+  highlightedId,
   onClick,
 }: {
   slot: HourSlot;
@@ -134,10 +140,10 @@ function HourBar({
   t: (key: string, options?: Record<string, unknown>) => string;
   selected: boolean;
   dimmed: boolean;
+  highlightedId: string | null;
   onClick?: (hour: number) => void;
 }) {
   const total = barMinutes(slot.segments);
-  const totalSecs = barSecs(slot.segments);
   const heightPct = Math.min((total / maxMinutes) * 100, 100);
   const interactive = !!onClick;
   // 整列都可点（不只柱子的高度内），点空槽位也能选中那个小时——和"hit area
@@ -163,14 +169,18 @@ function HourBar({
         data-dimmed={dimmed || undefined}
       >
         {total > 0 &&
-          parts.map((part) => (
+          placeParts(parts, highlightedId).map((part) => (
             <div
               key={part.id}
               className={styles.segment}
               style={{
-                height: `${(part.secs / totalSecs) * 100}%`,
+                bottom: `${part.start}%`,
+                height: `${part.size}%`,
                 background: part.color,
               }}
+              title={part.title}
+              data-last={part.last || undefined}
+              data-faded={(highlightedId !== null && part.id !== highlightedId) || undefined}
             />
           ))}
       </div>

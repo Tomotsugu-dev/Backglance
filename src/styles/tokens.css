@@ -1,11 +1,14 @@
 /* Design tokens. The default palette is Arc-inspired; the blocks below override
-   it through the data-theme, data-mode and data-layout attributes that
+   it through the data-theme, data-mode, data-layout and data-density attributes that
    lib/theme.ts sets on <html>.
 
    Component CSS takes sizes and colors from these tokens, and scales sizes where it uses them:
      font-size: calc(var(--font-size-body) * var(--font-scale));
      padding: calc(10px * var(--density));
-     height: calc(var(--control-height-md) * var(--density));
+     height: calc(var(--control-height-md) * var(--size-density, var(--density)));
+   Spacing (padding, margin, gap, offsets) uses --density. Sizes (width, height, line-height,
+   column widths) use --size-density, which only compact mode sets; otherwise they follow
+   --density too. styles/sizeDensity.test.ts checks the sizes.
    A custom property is computed on the element that sets it, so a token built from
    --font-scale or --density here would not follow a theme that sets them on one page. Scaling
    where the size is used keeps both working: a theme can set --density on :root, on
@@ -18,7 +21,8 @@
   /* Accent background under white text, such as primary buttons. Dark mode makes it darker,
      because its accent is light. */
   --accent-fill: var(--color-accent);
-  --accent-fill-hover: color-mix(in oklab, var(--accent-fill) 88%, white);
+  /* Darker, because white text on a lighter accent is below 4.5:1 */
+  --accent-fill-hover: color-mix(in oklab, var(--accent-fill) 88%, black);
   /* Text and icons on --accent-fill and on the status colors */
   --text-on-accent: #ffffff;
 
@@ -52,7 +56,11 @@
   --text-strong: #1d1c25;
   --text-regular: #2e2c3a;
   --text-muted: #6b6680;
-  --text-faint: #9a96aa;
+  /* Text people must read, so it meets 4.5:1 like muted text. Muted text is already near that
+     limit, so the two are the same color. */
+  --text-faint: var(--text-muted);
+  /* Text of disabled controls and decorations. It does not need 4.5:1. */
+  --text-disabled: #9a96aa;
   --text-on-pill: #1d1c25;
 
   /* —— Status colors （字色） —— */
@@ -65,11 +73,13 @@
   --status-ok-soft: rgba(34, 197, 94, 0.12);
   --status-error-soft: rgba(239, 68, 68, 0.12);
   --status-pending-soft: rgba(245, 158, 11, 0.12);
+  /* Background of the solid amber button: darker than --status-pending, so white text is readable */
+  --status-pending-fill: #b45309;
   /* Status colors for text, such as on the soft backgrounds: darker than the base colors here,
      lighter in dark mode, so the text stands out from the page in both */
-  --status-ok-strong: #16a34a;
-  --status-error-strong: #dc2626;
-  --status-pending-strong: #b45309;
+  --status-ok-strong: #027833;
+  --status-error-strong: #cf0f19;
+  --status-pending-strong: #aa4c01;
   /* Information: neither good nor bad, such as a note or a step in progress */
   --status-info: #3b82f6;
   --status-info-strong: #1d4ed8;
@@ -107,6 +117,9 @@
   --border-strong: rgba(0, 0, 0, 0.12);
   /* Dashed edge of an empty slot or an "add" button */
   --border-dashed: rgba(0, 0, 0, 0.18);
+  /* A card's border while the pointer is in it, and while the keyboard focus is in it */
+  --card-border-hover: color-mix(in oklab, var(--text-strong) 28%, transparent);
+  --card-border-focus: color-mix(in oklab, var(--color-accent) 60%, transparent);
 
   /* Gray fills: tracks, inputs, quiet buttons and their hover. Three steps like the borders:
      faint black here, faint white in dark mode. */
@@ -180,16 +193,17 @@
   /* Text levels, from the page title down to chart ticks. Components multiply them by
      --font-scale */
   --font-size-display: 24px; /* page titles */
-  --font-size-headline: 18px; /* large numbers on cards */
+  --font-size-headline: 18px; /* titles above section titles, large numbers on cards */
   --font-size-title: 15px; /* section and dialog titles */
   --font-size-body-lg: 14px; /* settings row labels, the default text size */
   --font-size-body: 13px; /* list items, tabs, body text */
   --font-size-body-sm: 12px; /* descriptions, hints, buttons */
   --font-size-caption: 11px; /* notes, ranks, other small details */
   --font-size-micro: 10px; /* badges, chart ticks */
-  /* The heading levels set their weight too, so a theme can make titles lighter or bolder */
+  /* The heading levels set their weight too, so a theme can make titles lighter or bolder. They
+     have the same weight, so only the size tells the levels apart */
   --font-weight-display: var(--font-weight-semibold);
-  --font-weight-headline: var(--font-weight-600);
+  --font-weight-headline: var(--font-weight-semibold);
   --font-weight-title: var(--font-weight-semibold);
   --font-weight-regular: 450;
   --font-weight-medium: 550;
@@ -202,12 +216,13 @@
   --font-weight-700: 700;
 
   /* —— Scale ——
-     Components multiply font sizes by --font-scale, and spacing and control heights by
-     --density. 1.1 makes the text 10% larger; 0.85 makes the layout more compact */
+     Components multiply font sizes by --font-scale, and spacing and sizes by --density.
+     1.1 makes the text 10% larger; 0.85 makes the layout more compact */
   --font-scale: 1;
   --density: 1;
 
-  /* —— Controls —— buttons, inputs and menus. Components multiply the heights by --density */
+  /* —— Controls —— buttons, inputs and menus. Components multiply the heights by
+     --size-density, falling back to --density */
   /* Only buttons come in xs: small icons in dense rows, such as a list row's remove button */
   --control-height-xs: 20px;
   --control-height-sm: 26px;
@@ -302,9 +317,9 @@
   --hover-bg: #eeedf2;
   --text-strong: #272631;
   --text-regular: #393844;
-  --text-muted: #71707e;
-  --text-faint: #7b7989;
-  --text-on-pill: #7560c8;
+  --text-muted: #696876;
+  --text-disabled: #7b7989;
+  --text-on-pill: #6f59c1;
 
   --border-subtle: #f0eff4;
   --border-default: #eae9ef;
@@ -318,6 +333,8 @@
   --color-accent: #8b7bf0;
   --color-accent-soft: rgba(139, 123, 240, 0.18);
   --accent-fill: color-mix(in oklab, var(--color-accent) 78%, black);
+  /* The dark accent fill is dark already, so hover makes it lighter */
+  --accent-fill-hover: color-mix(in oklab, var(--accent-fill) 88%, white);
 
   /* 侧栏低调深色渐变（顶部略亮），不喧宾夺主 */
   --sidebar-gradient: linear-gradient(180deg, #1b1b21 0%, #141418 100%);
@@ -376,7 +393,7 @@
   --text-strong: #dadae1;
   --text-regular: #c6c6d0;
   --text-muted: #9b9ba6;
-  --text-faint: #6c6c78;
+  --text-disabled: #6c6c78;
   --text-on-pill: #f2f2f5;
 
   /* 状态 chip 背景在深色下需要更高透明度才够可见 */
@@ -421,4 +438,18 @@
   --font-weight-semibold: 500;
   --font-weight-600: 500;
   --font-weight-700: 500;
+}
+
+/* —— Compact density: Settings → Appearance → Interface density ——
+   Spacing becomes 0.75, whatever the theme sets. Sizes keep the theme's density: <html> copies
+   it into --size-density before the rule below changes --density for everything inside <body>.
+   The setting wins over the theme, so !important beats the theme's tokens on <html>, its
+   theme.css, and a --density set on one page or part. */
+[data-density="compact"] {
+  --size-density: var(--density);
+}
+
+[data-density="compact"] body,
+[data-density="compact"] body * {
+  --density: 0.75 !important;
 }

@@ -286,6 +286,20 @@
           "desc": "深色背景，适合夜间"
         }
       },
+      "layout": {
+        "title": "布局"
+      },
+      "density": {
+        "label": "界面密度",
+        "comfortable": "舒适",
+        "compact": "紧凑"
+      },
+      "sidebar": {
+        "label": "侧边栏",
+        "default": "默认",
+        "icons": "只显示图标",
+        "text": "只显示文字"
+      },
       "custom": {
         "title": "自定义主题",
         "import": "导入主题",
@@ -336,9 +350,6 @@
         "idleLabel": "闲置阈值",
         "idleDescription": "鼠键超过这个时间无操作时视为离开。",
         "idleHint": "判断依据是系统级的鼠标 / 键盘 / 触控板事件。\n置为 0 相当于永远不触发。",
-        "screenshotPathLabel": "截图保存路径",
-        "dataPathLabel": "数据保存路径",
-        "dataPathHint": "数据库与默认截图根目录所在位置。更改后需重启应用，旧数据需手动迁移。",
         "backfillLabel": "回填历史截图",
         "backfillDescription": "把开启屏幕记忆之前的旧截图补录进文字索引，补完即可在「对话」里搜到。",
         "backfillButton": "回填并识别",
@@ -365,13 +376,22 @@
         "autoStartLabel": "开机自动启动",
         "silentStartLabel": "静默启动",
         "minimizeToTrayLabel": "关闭后最小化到右下角托盘"
+      }
+    },
+    "data": {
+      "moveScreenshotsDialog": {
+        "title": "是否迁移截图？",
+        "message": "原目录中有 {{count}} 张截图：\n{{oldPath}}\n\n之后的新截图会保存到新目录。",
+        "confirm": "迁移",
+        "cancel": "不迁移",
+        "done": "已迁移 {{moved}} 张截图。",
+        "doneWithLeft": "已迁移 {{moved}} 张截图，{{left}} 张留在旧文件夹（新文件夹里已有同名文件，或文件无法移动）。",
+        "failed": "迁移中出错了。已经搬过去的截图，重启应用后会重新显示。"
       },
       "dataRootDialog": {
         "title": "切换数据保存路径？",
         "message": "新路径：{{path}}\n\n保存后需要重启应用才会生效。\n\n旧目录的数据库与截图不会自动迁移——若想保留历史，请先手动把 {{oldPath}} 下的内容拷贝到新位置。"
-      }
-    },
-    "data": {
+      },
       "storage": {
         "title": "存储",
         "description": "截图保留时长和当前占用情况；数据库永不自动清理。",
@@ -380,6 +400,9 @@
         "retentionForever": "永久",
         "currentUsageLabel": "当前占用",
         "currentUsageDescription": "活动记录 {{db}} · 截图文字（OCR）{{mem}} · 截图 {{shots}}",
+        "screenshotPathLabel": "截图保存路径",
+        "dataPathLabel": "数据保存路径",
+        "dataPathHint": "数据库与默认截图根目录所在位置。更改后需重启应用，旧数据需手动迁移。",
         "modelsPathLabel": "AI 模型保存路径",
         "modelsPathHint": "切换路径后，旧目录里的模型不会自动迁移——要么手动拷过去，要么在新路径里重新下载。"
       },
@@ -468,7 +491,7 @@
         "reveal": "显示文件",
         "error": "导出失败：{{message}}",
         "file": {
-          "title": "Hindsight 使用统计（{{start}} ～ {{end}}）",
+          "title": "Backglance 使用统计（{{start}} ～ {{end}}）",
           "metaExportedAt": "导出时间：{{time}}",
           "metaRange": "统计范围：{{start}} ～ {{end}}",
           "metaNote": "周 / 月统计按完整自然周（周一～周日）/ 自然月计算，可能超出所选范围；应用表仅列 Top {{n}}。",
@@ -511,7 +534,7 @@
           "colDuration": "时长",
           "colSuperCategory": "大类",
           "colShare": "占比",
-          "ovTitle": "Hindsight 使用统计",
+          "ovTitle": "Backglance 使用统计",
           "ovRange": "统计范围",
           "ovDevice": "设备范围",
           "ovExported": "导出时间",
@@ -613,7 +636,8 @@
         "homepageLabel": "主页",
         "homepageLink": "访问 →",
         "repoLabel": "GitHub 仓库",
-        "repoLink": "查看 →",
+        "repoDescription": "觉得好用的话，去点个 Star，能让更多人看到它",
+        "repoStar": "去点 Star",
         "feedbackLabel": "反馈与建议",
         "feedbackLink": "提交 →"
       }
@@ -621,30 +645,30 @@
   },
   "components": {
     "gnomeExtension": {
-      "off": "Hindsight 的 GNOME 扩展没有打开。",
+      "off": "Backglance 的 GNOME 扩展没有打开。",
       "enable": "打开扩展",
       "enabling": "正在打开…",
       "needsRelogin": "请尝试注销并重新登录，以启用 GNOME 扩展。",
-      "missing": "没找到 Hindsight 的 GNOME 扩展。请尝试重新安装 Hindsight。",
+      "missing": "没找到 Backglance 的 GNOME 扩展。请尝试重新安装 Backglance。",
       "allOff": "GNOME 关掉了所有扩展。请在「扩展」或「扩展管理器」应用里，重新打开扩展总开关。",
-      "unsupported": "这个 GNOME 版本用不了 Hindsight 的扩展。请升级到 GNOME 46 或更新的版本。",
-      "failed": "Hindsight 的 GNOME 扩展出错了。请尝试注销并重新登录。",
+      "unsupported": "这个 GNOME 版本用不了 Backglance 的扩展。请升级到 GNOME 46 或更新的版本。",
+      "failed": "Backglance 的 GNOME 扩展出错了。请尝试注销并重新登录。",
       "enableFailed": "打开失败：{{msg}}"
     },
     "memoryStatus": {
       "offTitle": "屏幕记忆暂不可用",
-      "newerTitle": "需要更新 Hindsight",
+      "newerTitle": "需要更新 Backglance",
       "effect": "恢复前暂停记录屏幕文字，搜索和对话不可用，其他统计不受影响。",
       "body": {
-        "diskFullOpen": "磁盘空间不足，无法打开屏幕记忆数据。请释放空间后重启 Hindsight。",
-        "diskFullMigrate": "磁盘空间不足，屏幕记忆升级失败。请释放空间后重启 Hindsight。",
-        "busy": "屏幕记忆数据正被其他程序占用。请关闭其他 Hindsight 窗口后重启。",
-        "corrupt": "屏幕记忆数据文件已损坏，无法读取。请尝试重启 Hindsight；如仍未恢复，请附上详情反馈给我们。",
-        "ioError": "读写屏幕记忆数据时出错。请尝试重启 Hindsight；如仍未恢复，请附上详情反馈给我们。",
-        "newer": "屏幕记忆数据已由 Hindsight {{version}} 升级，当前版本无法读取，请更新至 {{version}} 或更高版本。",
-        "newerUnknown": "屏幕记忆数据已由更高版本的 Hindsight 升级，当前版本无法读取，请更新 Hindsight。"
+        "diskFullOpen": "磁盘空间不足，无法打开屏幕记忆数据。请释放空间后重启 Backglance。",
+        "diskFullMigrate": "磁盘空间不足，屏幕记忆升级失败。请释放空间后重启 Backglance。",
+        "busy": "屏幕记忆数据正被其他程序占用。请关闭其他 Backglance 窗口后重启。",
+        "corrupt": "屏幕记忆数据文件已损坏，无法读取。请尝试重启 Backglance；如仍未恢复，请附上详情反馈给我们。",
+        "ioError": "读写屏幕记忆数据时出错。请尝试重启 Backglance；如仍未恢复，请附上详情反馈给我们。",
+        "newer": "屏幕记忆数据已由 Backglance {{version}} 升级，当前版本无法读取，请更新至 {{version}} 或更高版本。",
+        "newerUnknown": "屏幕记忆数据已由更高版本的 Backglance 升级，当前版本无法读取，请更新 Backglance。"
       },
-      "restart": "重启 Hindsight",
+      "restart": "重启 Backglance",
       "restartFailed": "重启失败：{{msg}}",
       "details": "详情",
       "hideDetails": "收起",
@@ -1277,7 +1301,7 @@
         "headline": "未检测到 NVIDIA CUDA。",
         "prefix": " 本地模型在 CPU 上运行会非常慢，建议先去",
         "linkText": " NVIDIA 官网安装 CUDA Toolkit",
-        "suffix": "（≥ 12.4），重启 Hindsight 后会自动切到 GPU 加速变体。"
+        "suffix": "（≥ 12.4），重启 Backglance 后会自动切到 GPU 加速变体。"
       },
       "uninstallConfirm": "卸载本地 AI 引擎？模型文件不受影响。",
       "uninstallConfirmTitle": "卸载本地 AI 引擎？",
@@ -1767,7 +1791,8 @@
       },
       "status": {
         "generated": "生成于 {{time}}",
-        "failed": "上次生成失败"
+        "failed": "上次生成失败",
+        "filling": "正在补日报 {{index}}/{{total}} · {{date}}"
       },
       "days": {
         "aria": "这周每天的日报",
@@ -1811,10 +1836,14 @@
       "errors": {
         "noSummaryModel": "请先在模型菜单里选一个模型",
         "generationFailed": "周报生成失败",
-        "unknown": "未知错误"
+        "unknown": "未知错误",
+        "fillLeft": "有 {{count}} 天的日报没补上：{{dates}}。点开那天可以看原因。"
       },
       "confirm": {
         "continueAnyway": "继续生成",
+        "fillAndGenerate": "补全日报并生成",
+        "fillHint": "也可以先补上今天以前缺的 {{count}} 天日报，再生成周报。补日报要逐天调用模型，天数多时会等比较久。",
+        "fillNoModelTooltip": "补日报要用日报的模型，请先到日报页的模型菜单里选一个",
         "partialMissing": {
           "title": "部分日期没有日报",
           "message": "本周有 {{count}} 天缺少日报（{{dates}}）。继续生成时，缺失日期将改用应用统计代替，是否继续？"
@@ -1928,7 +1957,7 @@
       "export": {
         "frontmatterTitle": "{{dateLabel}}日报",
         "heading": "{{dateLabel}}日报 · {{date}}",
-        "intro": "由 Hindsight AI 生成 · {{summary}}",
+        "intro": "由 Backglance AI 生成 · {{summary}}",
         "segmentsCount": "共 {{count}} 段",
         "okCount": "{{count}} 已生成",
         "skipCount": "{{count}} 跳过",
@@ -2127,8 +2156,8 @@
     "install": {
       "title": "安装 “{{name}}”？",
       "trustTitle": "要信任 {{author}} 吗？",
-      "notOfficial": "{{name}} 不是 Hindsight 官方的插件，作者是 {{author}}。",
-      "notFromMarket": "{{name}} 不是从插件市场下载的，没有经过 Hindsight 审核。",
+      "notOfficial": "{{name}} 不是 Backglance 官方的插件，作者是 {{author}}。",
+      "notFromMarket": "{{name}} 不是从插件市场下载的，没有经过 Backglance 审核。",
       "leakRisk": "此插件有可能造成个人信息泄漏等后果。",
       "trustOnly": "请你仔细甄别，并只在你信任作者时安装。",
       "confirm": "信任并安装",

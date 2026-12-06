@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../readme-banner-dark.png">
-    <img src="../readme-banner.png" alt="Hindsight — 本機優先的活動日誌與 AI 復盤工具" width="100%">
+    <img src="../readme-banner.png" alt="Backglance — 本機優先的活動日誌與 AI 復盤工具" width="100%">
   </picture>
 </p>
 <p align="center">
@@ -51,7 +51,7 @@
   <video src="https://github.com/user-attachments/assets/ce2ec848-a095-4c07-afac-c1b764f4862b" controls muted autoplay loop playsinline width="800"></video>
 </p>
 <p align="center">
-  <sub><b>軟體預覽</b> · 1 分鐘看清 Hindsight 的核心互動</sub>
+  <sub><b>軟體預覽</b> · 1 分鐘看清 Backglance 的核心互動</sub>
 </p>
 
 <p align="center">
@@ -111,17 +111,17 @@
 
 ### Windows
 
-下載 `hindsight_x.y.z_x64-setup.exe`，按兩下安裝即可。
+下載 `Backglance_x.y.z_x64-setup.exe`，按兩下安裝即可。
 
 > ⚠️ 安裝檔還沒有程式碼簽章，Windows 可能會跳出「Windows 已保護你的電腦」。點選「其他資訊」→「仍要執行」即可。
 
 ### macOS
 
-下載 `hindsight_x.y.z_universal.dmg`，按兩下掛載後將 Hindsight 拖入「應用程式」即可。
+下載 `Backglance_x.y.z_universal.dmg`，按兩下掛載後將 Backglance 拖入「應用程式」即可。
 
 ### Linux
 
-下載 `hindsight_x.y.z_amd64.deb`（Ubuntu 22.04 以上、Debian 12 以上）或 `hindsight-x.y.z-1.x86_64.rpm`（Fedora）並安裝。Wayland 工作階段裡只支援 GNOME 46 – 51。
+下載 `Backglance_x.y.z_amd64.deb`（Ubuntu 22.04 以上、Debian 12 以上）或 `Backglance-x.y.z-1.x86_64.rpm`（Fedora）並安裝。Wayland 工作階段裡只支援 GNOME 46 – 51。
 
 #### Arch Linux
 
@@ -144,5 +144,5 @@ makepkg -si
 <p align="center">
   本專案基於 <a href="../../../LICENSE"><b>GPL 3.0</b></a> 開源，可依協議條款使用、修改與散布。<br/>
   舊版 MIT 授權與第三方授權的說明請見<a href="../../../CONTRIBUTING.md#license">貢獻指南</a>。<br/>
-  <sub>© 2026 Hindsight 貢獻者</sub>
+  <sub>© 2026 Backglance 貢獻者</sub>
 </p>
