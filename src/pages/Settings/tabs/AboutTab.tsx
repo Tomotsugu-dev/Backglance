@@ -25,7 +25,7 @@ import { useUpdater } from "../../../state/updater";
 import logoUrl from "../../../assets/logo.png";
 import styles from "./AboutTab.module.css";
 
-const HOMEPAGE_URL = "https://hindsight.kyosweb.com/";
+const HOMEPAGE_URL = "https://backglance.kyosweb.com/";
 const REPO_URL = "https://github.com/Tomotsugu-dev/Backglance";
 const ISSUES_URL = "https://github.com/Tomotsugu-dev/Backglance/issues";
 

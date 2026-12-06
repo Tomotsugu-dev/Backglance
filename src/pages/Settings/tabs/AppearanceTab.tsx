@@ -32,7 +32,7 @@ import { pickDescription } from "../../../utils/pickDescription";
 import { LayoutSection } from "./LayoutSection";
 import styles from "./AppearanceTab.module.css";
 
-const THEMES_URL = "https://hindsight.kyosweb.com/themes/";
+const THEMES_URL = "https://backglance.kyosweb.com/themes/";
 
 export default function AppearanceTab() {
   const { t, i18n } = useTranslation();
