@@ -31,7 +31,7 @@ export default defineConfig({
   // demo 自己的 HTML entry 在 web/demo-src/
   root: demoSrc,
 
-  // 生产部署在 hindsight.kyosweb.com/demo/，需要 base URL
+  // 生产部署在 backglance.kyosweb.com/demo/，需要 base URL
   base: "/demo/",
 
   // 把主仓库的 node_modules 暴露给 demo（demo 本身不装独立依赖）

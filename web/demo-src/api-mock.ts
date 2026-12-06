@@ -87,7 +87,7 @@ export const CHAT_ANSWER_READY_EVENT = "chat:answer-ready";
 // ────────────────────────────────────────────
 
 // 本地 PNG 图标（用户提供原图）—— 真实品牌 logo，相对 demo base path
-// 部署后 URL: https://hindsight.kyosweb.com/demo/icons/<name>.png
+// 部署后 URL: https://backglance.kyosweb.com/demo/icons/<name>.png
 const LOCAL_ICON = (name: string) => `/demo/icons/${name}.png`;
 
 const APP_ICON_URLS: Record<string, string> = {
@@ -1547,7 +1547,7 @@ const DEMO_SCREENS: {
     text: [
       "Tomotsugu-dev / Backglance",
       "Local-first desktop activity tracker — see where your hours go, with on-device AI daily summaries and optional multi-device sync",
-      "hindsight.kyosweb.com",
+      "backglance.kyosweb.com",
       "activity-tracker ai cross-platform daily-reports llm local-first screen-time time-tracker time-tracking-app",
       ".github .vscode docs packaging/arch scripts src-tauri src web .gitattributes .gitignore .nvmrc",
       "chore: show src-tauri/icons in the VS Code explorer",
