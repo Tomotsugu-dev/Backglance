@@ -1274,8 +1274,6 @@
       "progress": {
         "stageEngine": "Mecanismo de IA",
         "stageRuntime": "Runtime",
-        "downloading": "Baixando… {{size}} MB",
-        "downloadingOf": "Baixando… {{size}} / {{total}} MB",
         "verifying": "Verificando…",
         "extracting": "Extraindo…",
         "done": "✓ Concluído"

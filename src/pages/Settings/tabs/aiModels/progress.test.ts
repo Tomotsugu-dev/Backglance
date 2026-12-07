@@ -1,5 +1,27 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { progressShare } from "./progress";
+import { ProgressBar } from "./ProgressBar";
+
+function bar(downloaded: number, total: number | null): string {
+  return renderToStaticMarkup(createElement(ProgressBar, { label: "推理库", downloaded, total }));
+}
+
+// 引擎、OCR 组件和模型的下载都画这一个进度条
+describe("ProgressBar", () => {
+  it("fills by the share and shows both sizes", () => {
+    const html = bar(7_672_607, 15_345_214);
+    expect(html).toContain("width:50%");
+    expect(html).toContain("推理库 · 7.3 / 14.6");
+  });
+
+  it("slides without a total", () => {
+    const html = bar(1_048_576, null);
+    expect(html).not.toContain("width:");
+    expect(html).toContain("推理库 · 1.0 / ");
+  });
+});
 
 describe("progressShare", () => {
   // 验收 8：有总量就按已下载除以总量画，最后正好画满

@@ -20,6 +20,8 @@ import {
 import { mmprojSaveAs } from "./localFiles";
 import type { LocalModels } from "./useLocalModels";
 import { CapTags, ModelLogo } from "./modelBits";
+import { progressShare } from "./progress";
+import { ProgressBar } from "./ProgressBar";
 import legacy from "../../../AISettings/AISettings.module.css";
 import s from "./aiModels.module.css";
 
@@ -185,7 +187,11 @@ function CatalogRow({
             <CapTags caps={rec.caps} />
           </span>
           {busy && progress ? (
-            <DownloadProgress progress={progress} isMmproj={activeFile === mmproj && !!mmproj} />
+            <DownloadProgress
+              key={activeFile}
+              progress={progress}
+              isMmproj={activeFile === mmproj && !!mmproj}
+            />
           ) : paused ? (
             <span className={s.meta}>
               {t("settings.aiModels.catalog.paused", {
@@ -221,7 +227,7 @@ function CatalogRow({
   );
 }
 
-/** A bar and "Main weights · 120.0 / 3200.0 MB". Without a total the bar slides instead of filling. */
+/** The bar for one model file: "Main weights · 120.0 / 3200.0 MB". */
 function DownloadProgress({
   progress,
   isMmproj,
@@ -230,27 +236,14 @@ function DownloadProgress({
   isMmproj: boolean;
 }) {
   const { t } = useTranslation();
-  const mb = (bytes: number) => (bytes / 1024 / 1024).toFixed(1);
-  const pct = progress.total ? Math.min(100, (progress.downloaded / progress.total) * 100) : null;
   return (
-    <div className={s.progress}>
-      <div className={s.track}>
-        <div
-          className={`${s.fill} ${pct == null ? s.fillUnknown : ""}`}
-          style={pct == null ? undefined : { width: `${pct}%` }}
-        />
-      </div>
-      <span className={s.meta}>
-        {t(
-          isMmproj
-            ? "aiSettings.models.card.progressMmproj"
-            : "aiSettings.models.card.progressMain",
-        )}{" "}
-        · {mb(progress.downloaded)} /{" "}
-        {progress.total ? mb(progress.total) : t("aiSettings.models.card.progressUnknownTotal")}{" "}
-        {t("aiSettings.models.card.progressUnit")}
-      </span>
-    </div>
+    <ProgressBar
+      label={t(
+        isMmproj ? "aiSettings.models.card.progressMmproj" : "aiSettings.models.card.progressMain",
+      )}
+      downloaded={progress.downloaded}
+      total={progress.total}
+    />
   );
 }
 
@@ -259,7 +252,8 @@ function ImportButton({ models }: { models: LocalModels }) {
   const { t } = useTranslation();
   const current = models.importing.size > 0 ? Array.from(models.importing)[0] : "";
   const p = current ? models.progress[current] : undefined;
-  const pct = p && p.total ? Math.floor((p.downloaded / p.total) * 100) : null;
+  const share = p ? progressShare(p.downloaded, p.total) : null;
+  const pct = share === null ? null : Math.floor(share * 100);
   return (
     <Button
       variant="outline"
@@ -312,7 +306,9 @@ function CustomDownload({ models }: { models: LocalModels }) {
           />
         </label>
       ))}
-      {busy && progress ? <DownloadProgress progress={progress} isMmproj={mmprojBusy} /> : null}
+      {busy && progress ? (
+        <DownloadProgress key={activeFile} progress={progress} isMmproj={mmprojBusy} />
+      ) : null}
       <div className={s.actions}>
         <Button
           variant="solid"
