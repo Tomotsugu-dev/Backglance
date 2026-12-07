@@ -1,4 +1,5 @@
-// 界面边界检查：每个页面、登记过的对话框里，东西都待在框里，文字没被截掉，页面不横向滚动。
+// 界面边界检查：每个页面、登记过的对话框里，东西都待在框里，文字没被截掉，页面不横向滚动，
+// 悬停弹出的提示不被切掉。
 // 用「最宽语言」（每条文字取六种语言里最宽的）跑一遍，窗口是应用允许的最小尺寸，两种密度各一遍。
 // 页面顺着链接自动找；没有链接的入口和对话框要登记在下面，新加对话框时加一行。
 import assert from "node:assert/strict";
@@ -143,6 +144,48 @@ function findProblems({ exceptions }) {
   return problems;
 }
 
+/**
+ * 悬停页面里每个带提示的元素，返回被切掉的提示。
+ *
+ * 提示平时是透明的，①不查它。这里先把触发它的元素滚到中间、鼠标停上去，等提示弹出来，
+ * 再看它有没有超出窗口，有没有被外面会裁切、会滚动的那一层切掉（比如内容区的左边）。
+ */
+async function cutTips(page) {
+  const found = [];
+  const tips = page.locator('main [role="tooltip"]');
+  const count = await tips.count();
+  for (let i = 0; i < count; i++) {
+    const trigger = tips.nth(i).locator("xpath=..");
+    if (!(await trigger.isVisible())) continue;
+    await trigger.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await trigger.hover();
+    const problem = await tips.nth(i).evaluate(async (tip) => {
+      await Promise.all(tip.getAnimations().map((a) => a.finished));
+      if (!tip.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return null;
+      const r = tip.getBoundingClientRect();
+      const outside = (b) =>
+        [
+          r.left < b.left - 1 && `左 ${Math.round(b.left - r.left)}px`,
+          r.right > b.right + 1 && `右 ${Math.round(r.right - b.right)}px`,
+          r.top < b.top - 1 && `上 ${Math.round(b.top - r.top)}px`,
+          r.bottom > b.bottom + 1 && `下 ${Math.round(r.bottom - b.bottom)}px`,
+        ].filter(Boolean);
+      let out = outside({ left: 0, top: 0, right: innerWidth, bottom: innerHeight });
+      // 一个方向不是 visible，另一个方向也会被裁，所以整个框都查
+      for (let a = tip.parentElement; a && out.length === 0; a = a.parentElement) {
+        const s = getComputedStyle(a);
+        if (s.overflowX !== "visible" || s.overflowY !== "visible") {
+          out = outside(a.getBoundingClientRect());
+        }
+      }
+      const text = tip.textContent.trim().replace(/\s+/g, " ").slice(0, 40);
+      return out.length ? `提示被切掉：「${text}」${out.join("、")}` : null;
+    });
+    if (problem) found.push(problem);
+  }
+  return found;
+}
+
 /** 页面上能点到的站内链接。 */
 async function linksOn(page) {
   return page.$$eval('a[href^="/"]', (links) => [
@@ -170,6 +213,8 @@ test("pages and dialogs keep their content inside their boxes", async () => {
   // 问题 → 在哪些地方出现。侧栏这类每页都有的东西只报一条
   const found = new Map();
   const report = (where, problem) => found.set(problem, [...(found.get(problem) ?? []), where]);
+  // 每个页面和没有链接的入口，各是怎么点过去的
+  const pages = new Map();
   const started = Date.now();
   await withDemoSession(async (session) => {
     const opts = {
@@ -184,6 +229,7 @@ test("pages and dialogs keep their content inside their boxes", async () => {
         const check = async (where) => {
           const problems = await page.evaluate(findProblems, { exceptions: EXCEPTIONS });
           for (const p of problems) report(`${density} ${where}`, p);
+          for (const p of await cutTips(page)) report(`${density} ${where}`, p);
         };
 
         // 页面：从首页起，顺着链接一层层找
@@ -200,11 +246,13 @@ test("pages and dialogs keep their content inside their boxes", async () => {
         };
         while (queue.length) {
           const route = queue.shift();
+          pages.set(route, routes.get(route));
           await walk(page, routes.get(route));
           await check(route);
           await addLinks(routes.get(route));
           for (const entry of ENTRIES.filter((e) => e.from === route)) {
             const steps = [...routes.get(route), { click: entry.click }];
+            pages.set(entry.name, steps);
             await walk(page, steps);
             await check(entry.name);
             await addLinks(steps);
@@ -226,6 +274,19 @@ test("pages and dialogs keep their content inside their boxes", async () => {
         for (const e of errors) report(density, `页面报错：${e}`);
       });
     }
+
+    // 最宽语言里提示最容易往右超出；中文的标签最短，ⓘ 最靠左，提示最容易往左超出。
+    // 所以用中文把每个页面的提示再查一遍
+    const zh = {
+      ...(await demoOptions({ lang: "zh-CN", theme: "default", date: DATE })),
+      ...WINDOW,
+    };
+    await withDemoPage(session, zh, async ({ page }) => {
+      for (const [where, steps] of pages) {
+        await walk(page, steps);
+        for (const p of await cutTips(page)) report(`zh-CN ${where}`, p);
+      }
+    });
   });
   console.log(`用时 ${Math.round((Date.now() - started) / 1000)} 秒`);
   const list = [...found].map(([problem, where]) => `${problem}\n    在：${where.join("、")}`);

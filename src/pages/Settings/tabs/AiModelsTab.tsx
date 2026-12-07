@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Bot, Cloud, Download, Server } from "lucide-react";
 import { PageToc, type PageTocItem } from "../../../components/PageToc/PageToc";
+import { EngineParamsSection } from "../../AISettings/shared/EngineParamsSection";
 import { useAiSettings } from "../../AISettings/shared/useAiSettings";
 import { RuntimeSection } from "./aiModels/RuntimeSection";
 import { MyModelsSection } from "./aiModels/MyModelsSection";
@@ -31,10 +32,11 @@ function scrollToSection(id: string) {
 }
 
 /**
- * Settings → AI models: every model the app can use, and what they need.
+ * Settings → AI → Models: every model the app can use, and what they need.
  *
- * From top to bottom: what local models need to run, the models that can be used now, the models
- * that can be downloaded, and the form for cloud API connections.
+ * From top to bottom: what local models need to run and the engine parameters, the models that
+ * can be used now, the models that can be downloaded, and the form for cloud API connections.
+ * Which model each report uses is chosen on the report page, not here.
  */
 export default function AiModelsTab() {
   const { t } = useTranslation();
@@ -67,6 +69,7 @@ export default function AiModelsTab() {
       <div className={styles.content}>
         <div id={TOC_IDS.runtime} className={layout.anchor}>
           <RuntimeSection engine={engine} />
+          <EngineParamsSection />
         </div>
         <div id={TOC_IDS.mine} className={layout.anchor}>
           <MyModelsSection

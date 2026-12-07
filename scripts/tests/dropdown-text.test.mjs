@@ -97,16 +97,20 @@ test("dropdown menus show every option in full", async () => {
           await scan("Chat");
           await go(sidebar, labels.nav.items.aiSummary);
           await scan("AI Summary");
-          // AI settings is not in the sidebar. It opens from the button next to the AI Summary title
-          await page.getByRole("button", { name: labels.aiSettings.title, exact: true }).click();
-          for (const [key, name] of Object.entries(labels.aiSettings.tabs)) {
-            await go(tabs, name);
-            await scan(`AI settings, ${key}`);
-          }
           await go(sidebar, labels.nav.items.settings);
           for (const [key, name] of Object.entries(labels.settings.tabs)) {
             await go(tabs, name);
             await scan(`Settings, ${key}`);
+          }
+          // Settings → AI has sub-tabs. It opens on the first one, which the loop above scanned
+          await go(tabs, labels.settings.tabs.ai);
+          const subTabs = page.getByRole("navigation", {
+            name: labels.settings.tabs.ai,
+            exact: true,
+          });
+          for (const [key, name] of Object.entries(labels.settings.ai.tabs).slice(1)) {
+            await go(subTabs, name);
+            await scan(`Settings, ai, ${key}`);
           }
         });
       }

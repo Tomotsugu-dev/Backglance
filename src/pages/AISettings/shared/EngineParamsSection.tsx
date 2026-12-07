@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Pilcrow } from "lucide-react";
 import { Section } from "../../../components/FormLayout/Section";
 import { Row } from "../../../components/FormLayout/Row";
 import { SimplePicker } from "../../../components/SimplePicker/SimplePicker";
@@ -117,7 +116,7 @@ export function EngineParamsSection() {
   if (!ai || !localTarget) return null;
 
   return (
-    <Section title={t("aiSettings.summaryParams.sectionTitle")} icon={Pilcrow}>
+    <Section title={t("aiSettings.summaryParams.sectionTitle")}>
       {!ctxOnly && (
         <>
           <Row label={t("aiSettings.engineParams.batch")}>

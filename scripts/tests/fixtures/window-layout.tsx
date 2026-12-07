@@ -64,8 +64,8 @@ const Settings = routeChunks.settings.Component;
 const GeneralSettings = routeChunks.settingsGeneral.Component;
 const Summary = routeChunks.aiSummary.Component;
 const DailySummary = routeChunks.aiDaily.Component;
-const AISettings = routeChunks.aiSettings.Component;
-const Models = routeChunks.aiModels.Component;
+const AiSettings = routeChunks.settingsAi.Component;
+const AiModels = routeChunks.settingsAiModels.Component;
 const Chat = routeChunks.chat.Component;
 
 function Fixture() {
@@ -91,12 +91,12 @@ function Fixture() {
                       <Route path="/devices" element={<Devices />} />
                       <Route path="/settings" element={<Settings />}>
                         <Route index element={<GeneralSettings />} />
+                        <Route path="ai" element={<AiSettings />}>
+                          <Route index element={<AiModels />} />
+                        </Route>
                       </Route>
                       <Route path="/ai" element={<Summary />}>
                         <Route index element={<DailySummary />} />
-                      </Route>
-                      <Route path="/ai/settings" element={<AISettings />}>
-                        <Route index element={<Models />} />
                       </Route>
                       <Route path="/chat" element={<Chat />} />
                     </Route>

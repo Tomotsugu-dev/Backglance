@@ -4,20 +4,6 @@
   gap: calc(24px * var(--density));
 }
 
-.manageModelsLink {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: calc(8px * var(--density));
-  margin: 0;
-  color: var(--text-muted);
-  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
-}
-
-.manageModelsLink a {
-  color: var(--color-accent);
-}
-
 /* —— textarea —— */
 .textarea {
   width: 100%;

@@ -117,9 +117,16 @@
       "appearance": "外觀",
       "data": "資料",
       "privacy": "隱私",
-      "aiModels": "AI 模型",
+      "ai": "AI",
       "plugins": "外掛",
       "about": "關於"
+    },
+    "ai": {
+      "tabs": {
+        "models": "模型",
+        "summary": "總結",
+        "prompt": "提示詞"
+      }
     },
     "aiModels": {
       "toc": {
@@ -150,7 +157,7 @@
       },
       "mine": {
         "title": "我的模型",
-        "desc": "已經能用的模型。日報、週報用哪一個在 AI 設定 → 模型 裡選，對話用哪一個在對話輸入框裡選。",
+        "desc": "已經能用的模型。日報、週報用哪一個在 AI 總結頁上方選，對話用哪一個在對話輸入框裡選。",
         "testTip": "試一下日報、週報和對話選的模型能不能用。本機模型會先啟動引擎。",
         "testing": "正在測試…",
         "local": "本機 · {{size}} GB",
@@ -305,7 +312,7 @@
         "backfillProgress": "辨識中…剩餘 {{n}} 張",
         "backfillBackground": "已登記，背景索引中（可離開本頁）",
         "backfillDone": "完成：辨識 {{ok}} 張，跳過 {{failed}} 張",
-        "backfillRuntimeMissing": "OCR 元件需要更新（約 {{size}} MB），請前往「設定 → AI 模型」下載。",
+        "backfillRuntimeMissing": "OCR 元件需要更新（約 {{size}} MB），請前往「設定 → AI」下載。",
         "ocrConfirmTitle": "需要下載文字辨識（OCR）元件",
         "ocrConfirmResident": "約 {{size}} MB，下載完成後自動開啟常駐 OCR。",
         "ocrConfirmBackfill": "約 {{size}} MB，下載完成後自動開始回填。",
@@ -1225,11 +1232,6 @@
   },
   "aiSettings": {
     "title": "AI 設定",
-    "tabs": {
-      "models": "模型",
-      "general": "常規",
-      "prompt": "提示詞"
-    },
     "engine": {
       "sectionTitle": "本地 AI 引擎",
       "loading": "載入中…",
@@ -1310,13 +1312,6 @@
       "recommendedHint": "推薦：slots {{slots}} · ctx {{ctx}} · batch {{batch}}"
     },
     "models": {
-      "manageHint": "下載本機模型、新增雲端 API 在「設定 → AI 模型」。",
-      "manageLink": "前往",
-      "reports": {
-        "title": "日報與週報模型",
-        "description": "自動總結同步使用此設定；思考模式檔位因服務商而異。",
-        "inUse": "目前：{{model}}"
-      },
       "toolbar": {
         "sortSizeAsc": "體積 ↑",
         "sortSizeDesc": "體積 ↓",
@@ -1478,8 +1473,8 @@
       "nugetLabel": "NuGet 套件下載網址",
       "nugetHelp": "填寫 NuGet 套件基礎網址（PackageBaseAddress），用於下載 OCR 元件。",
       "errors": {
-        "rangeUnsupported": "目前下載來源不支援分段下載，請在「設定 → AI 模型 → 下載來源」改用官方來源或鏡像來源。",
-        "checksumMismatch": "下載檔案校驗失敗，請重試或在「設定 → AI 模型 → 下載來源」更換下載來源。"
+        "rangeUnsupported": "目前下載來源不支援分段下載，請在「設定 → AI → 下載來源」改用官方來源或鏡像來源。",
+        "checksumMismatch": "下載檔案校驗失敗，請重試或在「設定 → AI → 下載來源」更換下載來源。"
       }
     }
   },
@@ -1667,6 +1662,7 @@
   "aiProfiles": {
     "main": "預設分類",
     "pickerTitle": "AI 存取的分類設定",
+    "pickerThisPage": "只在這一頁有效",
     "manage": "管理設定檔…",
     "feature": {
       "daily": "日報",
@@ -1712,14 +1708,14 @@
     "errors": {
       "runBusy": "已有產生任務正在執行，請等待完成或先停止。",
       "profileGone": "所選分類設定檔已不存在，請重新選擇。",
-      "noModel": "還沒選模型。日報、週報在 AI 設定 → 模型 裡選，對話在對話輸入框裡選。沒有可選的模型時，先到 設定 → AI 模型 下載或新增。",
-      "cloudUnavailable": "選中的雲端 API 設定不完整或無法使用。請到 設定 → AI 模型 → 雲端 API 檢查 Base URL 與模型名稱。",
+      "noModel": "還沒選模型。日報、週報在 AI 總結頁上方選，對話在對話輸入框裡選。沒有可選的模型時，先到 設定 → AI 下載或新增。",
+      "cloudUnavailable": "選中的雲端 API 設定不完整或無法使用。請到 設定 → AI → 雲端 API 檢查 Base URL 與模型名稱。",
       "modelMissing": "找不到選中的本機模型檔案，可能已被刪除或移動。",
-      "engineMissing": "AI 引擎尚未下載，請前往「設定 → AI 模型」下載。",
+      "engineMissing": "AI 引擎尚未下載，請前往「設定 → AI」下載。",
       "llmEmptyReasoning": "模型思考耗盡了輸出額度，未能產生正文。請調低或關閉思考模式、調大上下文，或更換模型重試。",
-      "llmEmptyEos": "模型未輸出內容即結束，可能與目前引擎不相容。請在「AI 設定」中更換模型。",
+      "llmEmptyEos": "模型未輸出內容即結束，可能與目前引擎不相容。請在 AI 總結頁上方更換模型。",
       "llmEmptyTruncated": "模型輸出在產生正文前被截斷。請調低思考模式、調大上下文，或更換模型重試。",
-      "llmEmpty": "模型未返回內容，請重試或在「AI 設定」中更換模型。"
+      "llmEmpty": "模型未返回內容，請重試或在 AI 總結頁上方更換模型。"
     },
     "edit": {
       "action": "修改",
@@ -1922,7 +1918,7 @@
       },
       "cloudOffer": {
         "title": "改用雲端 API 生成？",
-        "message": "本機引擎尚未安裝。可改用已設定的雲端 API（{{provider}} · {{model}}）產生，應用程式名、分類與活動時間線將傳送至該服務商；也可前往「設定 → AI 模型」下載本機引擎。",
+        "message": "本機引擎尚未安裝。可改用已設定的雲端 API（{{provider}} · {{model}}）產生，應用程式名、分類與活動時間線將傳送至該服務商；也可前往「設定 → AI」下載本機引擎。",
         "confirm": "使用雲端生成"
       },
       "ocrLoading": "載入 OCR 模型中…",
@@ -2010,7 +2006,7 @@
       "running": "正在建立索引…剩餘 {{count}} 張",
       "alreadyRunning": "索引任務已在背景執行，剩餘 {{count}} 張",
       "failed": "回填失敗：{{msg}}",
-      "runtimeMissing": "OCR 元件需要更新（約 {{size}} MB），請前往「設定 → AI 模型」下載。",
+      "runtimeMissing": "OCR 元件需要更新（約 {{size}} MB），請前往「設定 → AI」下載。",
       "ocrConfirmTitle": "需要下載文字辨識（OCR）元件",
       "ocrConfirmMessage": "約 {{size}} MB，下載完成後自動開始索引。",
       "ocrConfirmAccept": "下載並開始",
@@ -2023,7 +2019,7 @@
       "collapse": "收起來源"
     },
     "model": {
-      "noToolUseModels": "已下載的本機模型均不支援工具調用，請在「設定 → AI 模型」下載帶 Tool-use 標記的模型。",
+      "noToolUseModels": "已下載的本機模型均不支援工具調用，請在「設定 → AI」下載帶 Tool-use 標記的模型。",
       "empty": "沒有可用模型：請設定雲端 API 或下載本機模型",
       "manage": "管理模型"
     },

@@ -121,7 +121,7 @@ test("main-window controls, lifecycle and fluid page widths", async (t) => {
       "/devices",
       "/settings",
       "/ai",
-      "/ai/settings",
+      "/settings/ai",
       "/chat",
     ]) {
       await page.goto(`${base}&route=${encodeURIComponent(route)}`);

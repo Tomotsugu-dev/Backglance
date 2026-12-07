@@ -1,7 +1,7 @@
 // Demo 路由懒加载定义与预加载调度（纯 web/demo-src 内部，不改主仓库 src/）。
 // 配合 AppDemo 的 hover/focus 事件委托和空闲后台预热，消除网页端首次点击侧栏 / Tab 的加载等待。
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
-import { ROUTES } from "@app/config/nav";
+import { AI_SETTINGS_REDIRECTS, ROUTES } from "@app/config/nav";
 
 type PageModule = { default: ComponentType };
 
@@ -39,10 +39,6 @@ export const routeChunks = {
   aiDaily: createPreloadable(() => import("@app/pages/AISummary/tabs/DailyTab")),
   aiWeekly: createPreloadable(() => import("@app/pages/AISummary/tabs/WeeklyTab")),
   aiMonthly: createPreloadable(() => import("@app/pages/AISummary/tabs/MonthlyTab")),
-  aiSettings: createPreloadable(() => import("@app/pages/AISettings/AISettingsPage")),
-  aiModels: createPreloadable(() => import("@app/pages/AISettings/tabs/ModelsTab")),
-  aiGeneral: createPreloadable(() => import("@app/pages/AISettings/tabs/GeneralTab")),
-  aiPrompt: createPreloadable(() => import("@app/pages/AISettings/tabs/PromptTab")),
   devices: createPreloadable(() => import("@app/pages/Devices/DevicesPage")),
   categories: createPreloadable(() => import("@app/pages/Categories/CategoriesPage")),
   categoriesList: createPreloadable(() => import("@app/pages/Categories/tabs/ListTab")),
@@ -54,7 +50,10 @@ export const routeChunks = {
   settingsData: createPreloadable(() => import("@app/pages/Settings/tabs/DataTab")),
   settingsPrivacy: createPreloadable(() => import("@app/pages/Settings/tabs/PrivacyTab")),
   settingsPlugins: createPreloadable(() => import("@app/pages/Settings/tabs/PluginsTab")),
+  settingsAi: createPreloadable(() => import("@app/pages/Settings/tabs/AiTab")),
   settingsAiModels: createPreloadable(() => import("@app/pages/Settings/tabs/AiModelsTab")),
+  settingsAiSummary: createPreloadable(() => import("@app/pages/AISettings/tabs/SummaryTab")),
+  settingsAiPrompt: createPreloadable(() => import("@app/pages/AISettings/tabs/PromptTab")),
   settingsAbout: createPreloadable(() => import("@app/pages/Settings/tabs/AboutTab")),
 } as const;
 
@@ -69,7 +68,9 @@ export function normalizeRoutePath(to: string): string {
 
 /** 路径 → 需要同时预加载的 chunk key（包含父布局页 + 对应子 Tab） */
 export function chunkKeysForPath(to: string): RouteChunkKey[] {
-  const path = normalizeRoutePath(to);
+  const clean = normalizeRoutePath(to);
+  // An old address of the AI settings loads what it leads to
+  const path = AI_SETTINGS_REDIRECTS[clean] ?? clean;
 
   switch (path) {
     case ROUTES.week:
@@ -88,13 +89,6 @@ export function chunkKeysForPath(to: string): RouteChunkKey[] {
       return ["aiSummary", "aiWeekly"];
     case `${ROUTES.aiSummary}/month`:
       return ["aiSummary", "aiMonthly"];
-    case ROUTES.aiSettings:
-    case `${ROUTES.aiSettings}/models`:
-      return ["aiSettings", "aiModels"];
-    case `${ROUTES.aiSettings}/general`:
-      return ["aiSettings", "aiGeneral"];
-    case `${ROUTES.aiSettings}/prompt`:
-      return ["aiSettings", "aiPrompt"];
     case ROUTES.devices:
       return ["devices"];
     case ROUTES.categories:
@@ -112,8 +106,12 @@ export function chunkKeysForPath(to: string): RouteChunkKey[] {
       return ["settings", "settingsData"];
     case `${ROUTES.settings}/privacy`:
       return ["settings", "settingsPrivacy"];
-    case ROUTES.settingsAiModels:
-      return ["settings", "settingsAiModels"];
+    case ROUTES.settingsAi:
+      return ["settings", "settingsAi", "settingsAiModels"];
+    case ROUTES.settingsAiSummary:
+      return ["settings", "settingsAi", "settingsAiSummary"];
+    case ROUTES.settingsAiPrompt:
+      return ["settings", "settingsAi", "settingsAiPrompt"];
     case `${ROUTES.settings}/plugins`:
       return ["settings", "settingsPlugins"];
     case `${ROUTES.settings}/about`:

@@ -4,7 +4,7 @@ import { type TabDef } from "../../components/TabNav/TabNav";
 import { PageHeader } from "../../components/PageHeader/PageHeader";
 import { IconButton } from "../../components/Button/IconButton";
 import { AiSettingsIcon } from "../../components/icons/AiSettingsIcon";
-import { AI_PROFILES_HREF } from "../../state/aiProfiles";
+import { ROUTES } from "../../config/nav";
 import styles from "./AISummaryPage.module.css";
 
 /** Tab 配置：日报 / 周报 / 月报。
@@ -18,7 +18,7 @@ const TAB_GROUPS: TabDef[][] = [
   ],
 ];
 
-/** AI 总结页外壳：标题 + 3 个 tab + 进 AI 设置的按钮 + Outlet。 */
+/** The AI summary page: the title, three tabs, the gear that opens Settings → AI, and the open tab. */
 export default function AISummaryPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -35,7 +35,7 @@ export default function AISummaryPage() {
             label={t("aiSettings.title")}
             size="lg"
             variant="soft"
-            onClick={() => navigate(AI_PROFILES_HREF)}
+            onClick={() => navigate(ROUTES.settingsAi)}
           />
         }
       />

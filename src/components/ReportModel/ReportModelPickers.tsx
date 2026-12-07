@@ -11,8 +11,10 @@ import { checkedModel, modelOptions, routeName } from "./reportModelOptions";
 const KIND_ICON = { follow: Link2, cloud: Cloud, local: HardDrive } as const;
 
 /**
- * 报告页上的两个小下拉框：用哪个模型、什么思考模式。选了马上存进设置，自动生成也用。
- * 和 AI 设置 → 模型 顶部的是同一个设置。
+ * The two small pickers on a report page: the model and the thinking mode.
+ *
+ * This is the only place to choose them. A pick is saved at once, and the automatic reports use it
+ * too.
  */
 export function ReportModelPickers({
   module,
@@ -54,7 +56,7 @@ export function ReportModelPickers({
         action={{
           label: t("chat.model.manage"),
           icon: Settings2,
-          onClick: () => void navigate(ROUTES.settingsAiModels),
+          onClick: () => void navigate(ROUTES.settingsAi),
         }}
       />
       <InlinePicker

@@ -117,9 +117,16 @@
       "appearance": "Aparência",
       "data": "Dados",
       "privacy": "Privacidade",
-      "aiModels": "Modelos de IA",
+      "ai": "IA",
       "plugins": "Plugins",
       "about": "Sobre"
+    },
+    "ai": {
+      "tabs": {
+        "models": "Modelos",
+        "summary": "Resumos",
+        "prompt": "Prompt"
+      }
     },
     "aiModels": {
       "toc": {
@@ -150,7 +157,7 @@
       },
       "mine": {
         "title": "Meus modelos",
-        "desc": "Modelos que você já pode usar. Escolha o modelo do Diário e do Semanal em Configurações de IA → Modelos, e o do Chat na caixa de mensagem do chat.",
+        "desc": "Modelos que você já pode usar. Escolha o modelo do Diário e do Semanal na página Resumo de IA, e o do Chat na caixa de mensagem do chat.",
         "testTip": "Verifica se os modelos escolhidos para Diário, Semanal e Chat funcionam. Modelos locais iniciam o mecanismo antes.",
         "testing": "Testando…",
         "local": "Neste computador · {{size}} GB",
@@ -305,7 +312,7 @@
         "backfillProgress": "Reconhecendo… faltam {{n}} quadros",
         "backfillBackground": "Registrado; a indexação continua em segundo plano (você pode sair desta página)",
         "backfillDone": "Concluído: {{ok}} reconhecidos, {{failed}} ignorados",
-        "backfillRuntimeMissing": "O componente de OCR precisa de atualização (~{{size}} MB). Baixe em Configurações → Modelos de IA.",
+        "backfillRuntimeMissing": "O componente de OCR precisa de atualização (~{{size}} MB). Baixe em Configurações → IA.",
         "ocrConfirmTitle": "Componente de reconhecimento de texto (OCR) necessário",
         "ocrConfirmResident": "~{{size}} MB. O OCR residente será ativado automaticamente após o download.",
         "ocrConfirmBackfill": "~{{size}} MB. O preenchimento começará automaticamente após o download.",
@@ -1230,11 +1237,6 @@
   },
   "aiSettings": {
     "title": "Configurações de IA",
-    "tabs": {
-      "models": "Modelos",
-      "general": "Geral",
-      "prompt": "Prompt"
-    },
     "engine": {
       "sectionTitle": "Mecanismo de IA local",
       "loading": "Carregando…",
@@ -1315,13 +1317,6 @@
       "recommendedHint": "Recomendado: slots {{slots}} · ctx {{ctx}} · lote {{batch}}"
     },
     "models": {
-      "manageHint": "Baixe modelos locais e adicione APIs na nuvem em Configurações → Modelos de IA.",
-      "manageLink": "Abrir",
-      "reports": {
-        "title": "Modelos de relatórios",
-        "description": "Também usado nos relatórios automáticos. Os níveis de raciocínio dependem do provedor.",
-        "inUse": "Em uso: {{model}}"
-      },
       "toolbar": {
         "sortSizeAsc": "Tamanho ↑",
         "sortSizeDesc": "Tamanho ↓",
@@ -1483,8 +1478,8 @@
       "nugetLabel": "URL de download de pacotes NuGet",
       "nugetHelp": "Informe o endereço base dos pacotes NuGet (PackageBaseAddress) para o componente de OCR.",
       "errors": {
-        "rangeUnsupported": "Esta fonte de download não suporta downloads parciais. Mude para Oficial ou Espelhos em Configurações → Modelos de IA → Fontes de download.",
-        "checksumMismatch": "Falha na verificação do arquivo baixado. Tente novamente ou troque a fonte em Configurações → Modelos de IA → Fontes de download."
+        "rangeUnsupported": "Esta fonte de download não suporta downloads parciais. Mude para Oficial ou Espelhos em Configurações → IA → Fontes de download.",
+        "checksumMismatch": "Falha na verificação do arquivo baixado. Tente novamente ou troque a fonte em Configurações → IA → Fontes de download."
       }
     }
   },
@@ -1672,6 +1667,7 @@
   "aiProfiles": {
     "main": "Categorias padrão",
     "pickerTitle": "Acesso da IA por categoria",
+    "pickerThisPage": "Só nesta página",
     "manage": "Gerenciar perfis…",
     "feature": {
       "daily": "Resumo diário",
@@ -1717,14 +1713,14 @@
     "errors": {
       "runBusy": "Outra tarefa de geração de IA já está em execução. Aguarde concluir ou interrompa-a primeiro.",
       "profileGone": "O perfil selecionado não existe mais. Selecione outro.",
-      "noModel": "Nenhum modelo escolhido. Escolha o modelo do Diário e do Semanal em Configurações de IA → Modelos, e o do Chat na caixa de mensagem do chat. Se não houver modelo para escolher, adicione um em Ajustes → Modelos de IA.",
-      "cloudUnavailable": "A API na nuvem escolhida está incompleta ou indisponível. Verifique a Base URL e o modelo em Ajustes → Modelos de IA → API na nuvem.",
+      "noModel": "Nenhum modelo escolhido. Escolha o modelo do Diário e do Semanal no topo da página Resumo de IA, e o do Chat na caixa de mensagem do chat. Se não houver modelo para escolher, adicione um em Configurações → IA.",
+      "cloudUnavailable": "A API na nuvem escolhida está incompleta ou indisponível. Verifique a Base URL e o modelo em Configurações → IA → API na nuvem.",
       "modelMissing": "O arquivo do modelo local selecionado não foi encontrado. Ele pode ter sido excluído ou movido.",
-      "engineMissing": "O motor de IA não está instalado. Baixe-o em Configurações → Modelos de IA.",
+      "engineMissing": "O motor de IA não está instalado. Baixe-o em Configurações → IA.",
       "llmEmptyReasoning": "O modelo esgotou o limite de saída durante o raciocínio. Reduza ou desative o modo de raciocínio, aumente o contexto ou troque de modelo.",
-      "llmEmptyEos": "O modelo parou sem gerar saída. Tente trocar de modelo nos Ajustes de IA.",
+      "llmEmptyEos": "O modelo parou sem gerar saída. Tente trocar de modelo no topo da página Resumo de IA.",
       "llmEmptyTruncated": "A saída do modelo foi truncada antes de gerar texto útil. Reduza o raciocínio, aumente o contexto ou troque de modelo.",
-      "llmEmpty": "O modelo não retornou conteúdo. Tente novamente ou troque de modelo nos Ajustes de IA."
+      "llmEmpty": "O modelo não retornou conteúdo. Tente novamente ou troque de modelo no topo da página Resumo de IA."
     },
     "edit": {
       "action": "Editar",
@@ -1927,7 +1923,7 @@
       },
       "cloudOffer": {
         "title": "Gerar com sua API na nuvem?",
-        "message": "O motor local não está instalado. Use a API na nuvem configurada ({{provider}} · {{model}}) — nomes de apps, categorias e linha do tempo serão enviados ao provedor — ou baixe o motor local em Configurações → Modelos de IA.",
+        "message": "O motor local não está instalado. Use a API na nuvem configurada ({{provider}} · {{model}}) — nomes de apps, categorias e linha do tempo serão enviados ao provedor — ou baixe o motor local em Configurações → IA.",
         "confirm": "Usar API na nuvem"
       },
       "ocrLoading": "Carregando modelo OCR…",
@@ -2015,7 +2011,7 @@
       "running": "Construindo índice… {{count}} restantes",
       "alreadyRunning": "A indexação está em execução em segundo plano, {{count}} restantes",
       "failed": "Falha na indexação: {{msg}}",
-      "runtimeMissing": "O componente de OCR precisa de atualização (~{{size}} MB). Baixe em Configurações → Modelos de IA.",
+      "runtimeMissing": "O componente de OCR precisa de atualização (~{{size}} MB). Baixe em Configurações → IA.",
       "ocrConfirmTitle": "Componente de reconhecimento de texto (OCR) necessário",
       "ocrConfirmMessage": "~{{size}} MB. A indexação começará automaticamente após o download.",
       "ocrConfirmAccept": "Baixar e iniciar",
@@ -2028,7 +2024,7 @@
       "collapse": "Recolher fontes"
     },
     "model": {
-      "noToolUseModels": "Nenhum dos modelos locais baixados suporta Tool-use. Baixe um com o selo Tool-use em Configurações → Modelos de IA.",
+      "noToolUseModels": "Nenhum dos modelos locais baixados suporta Tool-use. Baixe um com o selo Tool-use em Configurações → IA.",
       "empty": "Nenhum modelo disponível: configure uma API na nuvem ou baixe um modelo local",
       "manage": "Gerenciar modelos"
     },

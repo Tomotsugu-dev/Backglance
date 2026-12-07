@@ -10,7 +10,7 @@ const TABS: TabDef[] = [
   { to: "appearance", labelKey: "settings.tabs.appearance" },
   { to: "data", labelKey: "settings.tabs.data" },
   { to: "privacy", labelKey: "settings.tabs.privacy" },
-  { to: "models", labelKey: "settings.tabs.aiModels" },
+  { to: "ai", labelKey: "settings.tabs.ai" },
   { to: "plugins", labelKey: "settings.tabs.plugins" },
   { to: "about", labelKey: "settings.tabs.about" },
 ];

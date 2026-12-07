@@ -156,7 +156,7 @@ function ModelPicker() {
       action={{
         label: t("chat.model.manage"),
         icon: Settings2,
-        onClick: () => void navigate(ROUTES.settingsAiModels),
+        onClick: () => void navigate(ROUTES.settingsAi),
       }}
     />
   );

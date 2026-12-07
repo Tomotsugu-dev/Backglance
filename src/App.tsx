@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect } from "react";
 import { Routes, Route, Navigate, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { AppLayout } from "./layouts/AppLayout";
-import { ROUTES } from "./config/nav";
+import { AI_SETTINGS_REDIRECTS, ROUTES } from "./config/nav";
 import { useSettings } from "./state/settings";
 import { api, type PromptLanguage } from "./api/hindsight";
 import { isDefaultSegments, retranslateDefaultSegments } from "./utils/defaultSegments";
@@ -22,9 +22,7 @@ const WeeklyTab = lazy(() => import("./pages/AISummary/tabs/WeeklyTab"));
 const MonthlyTab = lazy(() => import("./pages/AISummary/tabs/MonthlyTab"));
 const ChatPage = lazy(() => import("./pages/Chat/ChatPage"));
 const SearchPage = lazy(() => import("./pages/Search/SearchPage"));
-const AISettingsPage = lazy(() => import("./pages/AISettings/AISettingsPage"));
-const ModelsTab = lazy(() => import("./pages/AISettings/tabs/ModelsTab"));
-const AiGeneralTab = lazy(() => import("./pages/AISettings/tabs/GeneralTab"));
+const AiSummaryTab = lazy(() => import("./pages/AISettings/tabs/SummaryTab"));
 const PromptTab = lazy(() => import("./pages/AISettings/tabs/PromptTab"));
 const Devices = lazy(() => import("./pages/Devices/DevicesPage"));
 const CategoriesPage = lazy(() => import("./pages/Categories/CategoriesPage"));
@@ -38,6 +36,7 @@ const DataTab = lazy(() => import("./pages/Settings/tabs/DataTab"));
 const PrivacyTab = lazy(() => import("./pages/Settings/tabs/PrivacyTab"));
 const AboutTab = lazy(() => import("./pages/Settings/tabs/AboutTab"));
 const PluginsTab = lazy(() => import("./pages/Settings/tabs/PluginsTab"));
+const AiTab = lazy(() => import("./pages/Settings/tabs/AiTab"));
 const AiModelsTab = lazy(() => import("./pages/Settings/tabs/AiModelsTab"));
 const PluginPage = lazy(() => import("./pages/Plugin/PluginPage"));
 
@@ -140,14 +139,10 @@ function App() {
             {/* 旧地址重定向:调试页已删除 */}
             <Route path="debug" element={<Navigate to={ROUTES.aiSummary} replace />} />
           </Route>
-          <Route path={ROUTES.aiSettings} element={<AISettingsPage />}>
-            <Route index element={<Navigate to="models" replace />} />
-            <Route path="models" element={<ModelsTab />} />
-            <Route path="general" element={<AiGeneralTab />} />
-            <Route path="prompt" element={<PromptTab />} />
-            {/* Cloud API connections moved to Settings → AI models; old links still land there */}
-            <Route path="external" element={<Navigate to={ROUTES.settingsAiModels} replace />} />
-          </Route>
+          {/* The AI settings moved into Settings → AI; old links still land on their sub-tab */}
+          {Object.entries(AI_SETTINGS_REDIRECTS).map(([from, to]) => (
+            <Route key={from} path={from} element={<Navigate to={to} replace />} />
+          ))}
           <Route path={ROUTES.devices} element={<Devices />} />
           <Route path={ROUTES.categories} element={<CategoriesPage />}>
             <Route index element={<ListTab />} />
@@ -164,9 +159,11 @@ function App() {
             <Route path="appearance" element={<AppearanceTab />} />
             <Route path="data" element={<DataTab />} />
             <Route path="privacy" element={<PrivacyTab />} />
-            <Route path="models" element={<AiModelsTab />} />
-            {/* The tab was called AI engine and lived at /settings/engine */}
-            <Route path="engine" element={<Navigate to={ROUTES.settingsAiModels} replace />} />
+            <Route path="ai" element={<AiTab />}>
+              <Route index element={<AiModelsTab />} />
+              <Route path="summary" element={<AiSummaryTab />} />
+              <Route path="prompt" element={<PromptTab />} />
+            </Route>
             <Route path="plugins" element={<PluginsTab />} />
             <Route path="about" element={<AboutTab />} />
           </Route>

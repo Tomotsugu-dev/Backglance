@@ -117,9 +117,16 @@
       "appearance": "Appearance",
       "data": "Data",
       "privacy": "Privacy",
-      "aiModels": "AI Models",
+      "ai": "AI",
       "plugins": "Plugins",
       "about": "About"
+    },
+    "ai": {
+      "tabs": {
+        "models": "Models",
+        "summary": "Summaries",
+        "prompt": "Prompt"
+      }
     },
     "aiModels": {
       "toc": {
@@ -150,7 +157,7 @@
       },
       "mine": {
         "title": "My models",
-        "desc": "Models you can use now. Choose the model for Daily and Weekly in AI Settings → Models, and for Chat in the chat box.",
+        "desc": "Models you can use now. Choose the model for Daily and Weekly on the AI Summary page, and for Chat in the chat box.",
         "testTip": "Check that the models chosen for Daily, Weekly and Chat work. Local models start the engine first.",
         "testing": "Testing…",
         "local": "On this computer · {{size}} GB",
@@ -305,7 +312,7 @@
         "backfillProgress": "Recognizing… {{n}} frames left",
         "backfillBackground": "Registered; indexing continues in the background (you can leave this page)",
         "backfillDone": "Done: {{ok}} recognized, {{failed}} skipped",
-        "backfillRuntimeMissing": "OCR component update required (~{{size}} MB). Download it in Settings → AI Models.",
+        "backfillRuntimeMissing": "OCR component update required (~{{size}} MB). Download it in Settings → AI.",
         "ocrConfirmTitle": "Text recognition (OCR) component required",
         "ocrConfirmResident": "~{{size}} MB. Resident OCR turns on automatically once downloaded.",
         "ocrConfirmBackfill": "~{{size}} MB. Backfill starts automatically once downloaded.",
@@ -1230,11 +1237,6 @@
   },
   "aiSettings": {
     "title": "AI Settings",
-    "tabs": {
-      "models": "Models",
-      "general": "General",
-      "prompt": "Prompt"
-    },
     "engine": {
       "sectionTitle": "Local AI engine",
       "loading": "Loading…",
@@ -1315,13 +1317,6 @@
       "recommendedHint": "Recommended: slots {{slots}} · ctx {{ctx}} · batch {{batch}}"
     },
     "models": {
-      "manageHint": "Download local models and add cloud APIs in Settings → AI Models.",
-      "manageLink": "Open",
-      "reports": {
-        "title": "Report models",
-        "description": "Also used for scheduled reports. Available thinking levels depend on the provider.",
-        "inUse": "Current: {{model}}"
-      },
       "toolbar": {
         "sortSizeAsc": "Size ↑",
         "sortSizeDesc": "Size ↓",
@@ -1483,8 +1478,8 @@
       "nugetLabel": "NuGet package download URL",
       "nugetHelp": "Enter the NuGet package base address (PackageBaseAddress) for the OCR component.",
       "errors": {
-        "rangeUnsupported": "This download source doesn't support partial downloads. Switch to Official or Mirrors in Settings → AI Models → Download sources.",
-        "checksumMismatch": "Downloaded file failed verification. Try again, or switch sources in Settings → AI Models → Download sources."
+        "rangeUnsupported": "This download source doesn't support partial downloads. Switch to Official or Mirrors in Settings → AI → Download sources.",
+        "checksumMismatch": "Downloaded file failed verification. Try again, or switch sources in Settings → AI → Download sources."
       }
     }
   },
@@ -1672,6 +1667,7 @@
   "aiProfiles": {
     "main": "Default categories",
     "pickerTitle": "AI category access",
+    "pickerThisPage": "This page only",
     "manage": "Manage profiles…",
     "feature": {
       "daily": "Daily report",
@@ -1717,14 +1713,14 @@
     "errors": {
       "runBusy": "Another AI generation task is already running. Wait for it to finish or stop it first.",
       "profileGone": "The selected profile no longer exists. Please choose another.",
-      "noModel": "No model is chosen. Choose the model for Daily and Weekly in AI Settings → Models, and for Chat in the chat box. If there is no model to choose, add one in Settings → AI Models.",
-      "cloudUnavailable": "The chosen cloud API is incomplete or unavailable. Check its Base URL and model in Settings → AI Models → Cloud API.",
+      "noModel": "No model is chosen. Choose the model for Daily and Weekly at the top of the AI Summary page, and for Chat in the chat box. If there is no model to choose, add one in Settings → AI.",
+      "cloudUnavailable": "The chosen cloud API is incomplete or unavailable. Check its Base URL and model in Settings → AI → Cloud API.",
       "modelMissing": "The selected local model file could not be found. It may have been deleted or moved.",
-      "engineMissing": "AI engine not installed. Download it in Settings → AI Models.",
+      "engineMissing": "AI engine not installed. Download it in Settings → AI.",
       "llmEmptyReasoning": "The model exhausted its output limit while thinking. Lower or disable thinking mode, increase context length, or switch models.",
-      "llmEmptyEos": "The model stopped without producing output. Try switching to another model in AI Settings.",
+      "llmEmptyEos": "The model stopped without producing output. Try switching to another model at the top of the AI Summary page.",
       "llmEmptyTruncated": "Model output was truncated before generating usable text. Lower thinking mode, increase context length, or switch models.",
-      "llmEmpty": "The model returned no content. Retry or switch models in AI Settings."
+      "llmEmpty": "The model returned no content. Retry or switch models at the top of the AI Summary page."
     },
     "edit": {
       "action": "Edit",
@@ -1927,7 +1923,7 @@
       },
       "cloudOffer": {
         "title": "Generate with your cloud API instead?",
-        "message": "Local engine is not installed. Switch to your configured cloud API ({{provider}} · {{model}}) — app names, categories, and activity timelines will be sent to that provider — or download the local engine in Settings → AI Models.",
+        "message": "Local engine is not installed. Switch to your configured cloud API ({{provider}} · {{model}}) — app names, categories, and activity timelines will be sent to that provider — or download the local engine in Settings → AI.",
         "confirm": "Use cloud API"
       },
       "ocrLoading": "Loading OCR model…",
@@ -2015,7 +2011,7 @@
       "running": "Building index… {{count}} remaining",
       "alreadyRunning": "Indexing is running in the background, {{count}} remaining",
       "failed": "Backfill failed: {{msg}}",
-      "runtimeMissing": "OCR component update required (~{{size}} MB). Download it in Settings → AI Models.",
+      "runtimeMissing": "OCR component update required (~{{size}} MB). Download it in Settings → AI.",
       "ocrConfirmTitle": "Text recognition (OCR) component required",
       "ocrConfirmMessage": "~{{size}} MB. Indexing starts automatically once downloaded.",
       "ocrConfirmAccept": "Download & start",
@@ -2028,7 +2024,7 @@
       "collapse": "Collapse sources"
     },
     "model": {
-      "noToolUseModels": "None of your downloaded local models support tool calling. Download one with the Tool-use badge in Settings → AI Models.",
+      "noToolUseModels": "None of your downloaded local models support tool calling. Download one with the Tool-use badge in Settings → AI.",
       "empty": "No models available: configure a cloud API or download a local model",
       "manage": "Manage models"
     },
