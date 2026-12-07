@@ -72,7 +72,7 @@ pub async fn download_binary(
 }
 
 /// 下载文字识别(OCR)组件——onnxruntime 运行时,与 llama.cpp 完全独立。
-/// 屏幕记忆的 OCR 专用;Windows 上是 DirectML 构建(~40MB),macOS 走系统
+/// 屏幕记忆的 OCR 专用;Windows 上是 DirectML 构建,macOS 走系统
 /// Vision 用不到本命令(前端 OCR 卡直接不显示下载入口)。
 /// 已装且版本匹配时幂等快速返回(force 强制重下,修复损坏安装用)。
 /// 进度复用 [`ENGINE_DOWNLOAD_PROGRESS_EVENT`],stage="runtime"。

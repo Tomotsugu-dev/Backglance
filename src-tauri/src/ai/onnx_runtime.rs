@@ -1,55 +1,44 @@
-//! ONNX Runtime 动态库的下载、安装、状态管理。
+//! ONNX Runtime 动态库的下载、安装和状态。
 //!
-//! OCR（`ai/ocr.rs`）用 ort + load-dynamic 在运行期 dlopen `libonnxruntime.{dylib,dll,so}`，
-//! Hindsight 不静态链接、也不打进 release 包（dylib ~30MB 跟 llama.cpp binary 体积接近，
-//! 让用户**用到**才下，跟 [`super::binary`] 同款 lazy-fetch 模式）。
+//! OCR 用 ort 的 load-dynamic 在运行时加载这个库。它不打进安装包，用户要用 OCR 时才下载。
+//! 库文件都取自 NuGet 包，只下载包里要的那几个文件的压缩数据，见 [`artifacts`]。
 //!
-//! 安装目录：`<data_root>/ai/runtime/libonnxruntime.{dylib,dll,so}`
-//! 跟 `<data_root>/ai/bin/` 同级 ——`ai/` 下"binary（llama.cpp）" + "runtime（ort）"分两个子目录。
-//!
-//! 下载源分平台：macOS/Linux 用 GitHub 官方 CPU 构建；**Windows 用 NuGet 的
-//! DirectML 构建**（onnxruntime.dll + DirectML.dll 双件落同目录），让
-//! `ai/mod.rs` 注册的 DML EP 真正生效——OCR 推理跑 GPU（任意 DX12 显卡含核显），
-//! 不再烧 CPU。见 [`artifacts`]。
-//!
-//! 不做：断点续传、镜像 fallback、并发分片下载——都是 v2 优化项（跟 binary.rs 一致）。
+//! 安装目录：`<data_root>/ai/runtime/`，和放 llama.cpp 的 `<data_root>/ai/bin/` 同级。
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use flate2::read::DeflateDecoder;
 use serde::Serialize;
 
 use crate::ai::binary::DownloadPhase;
+use crate::ai::download_sources::DownloadSources;
 use crate::ai::platform::{self, Platform};
+use crate::download::{self, Part};
 use crate::error::{Error, Result};
 
 const RUNTIME_SUBDIR: &str = "ai/runtime";
 
-/// 当前 PIN 的 onnxruntime 版本——升级时改这一处 + 同步 sha256 表（如启用校验）。
+/// 安装目录里记版本号的文件。
+const VERSION_FILE: &str = ".onnxruntime-version";
+
+/// 当前 PIN 的 onnxruntime 版本。升级时，[`artifacts`] 清单里的地址、位置、大小、sha256 都要重查。
 pub const PINNED_VERSION: &str = "1.22.0";
 
-/// Windows 用 DirectML 构建（NuGet 发布），这是与 ORT 1.22.0 配套的
-/// Microsoft.AI.DirectML 版本（来源：该 nupkg 的 nuspec 依赖声明）。
-/// 升级 PINNED_VERSION 时必须重查 nuspec 同步此值。
-const DIRECTML_VERSION: &str = "1.15.4";
-
-/// 进度节流，跟 binary.rs 对齐。
-const EMIT_INTERVAL: Duration = Duration::from_millis(120);
-
-/// onnxruntime 包 ~30MB，给 10 分钟超时（国内慢网兜底）。
+/// 每个请求最多 10 分钟。最大的一段约 10 MB，网速 30 KB/s 也下得完。
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// 给前端展示推理库安装状态。跟 [`super::binary::EngineBinaryStatus`] 平行。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeStatus {
-    /// dylib 文件是否已落到磁盘
+    /// 清单里的文件是否都在安装目录里
     pub installed: bool,
     /// 已安装版本（来自版本标记文件）；不存在 = `None`
     pub installed_version: Option<String>,
     /// Hindsight 当前 PIN 的 onnxruntime 版本
     pub current_pin: String,
-    /// 估算下载体积（字节）
+    /// 要下载的字节数
     pub estimated_bytes: u64,
 }
 
@@ -59,7 +48,7 @@ pub fn status() -> Result<RuntimeStatus> {
         installed: is_installed()?,
         installed_version: read_installed_version().ok(),
         current_pin: PINNED_VERSION.to_string(),
-        estimated_bytes: estimated_bytes(),
+        estimated_bytes: packed_total(artifacts(platform::detect())),
     })
 }
 
@@ -92,105 +81,31 @@ pub fn init_dylib_path() {
     }
 }
 
-/// dylib 文件是否已落盘。Windows 上还要求 DirectML.dll 同目录就位——
-/// 旧版 CPU 构建的安装（无 DirectML.dll）因此自然判定为未安装，
-/// 引导用户重下一次（~40MB）即完成到 GPU 构建的迁移。
+/// 清单里的文件是不是都在安装目录里。
+///
+/// Windows 上旧版装的是 CPU 构建，没有 DirectML.dll，所以算没装，重下一次就换成 DirectML 构建。
 pub fn is_installed() -> Result<bool> {
-    let ok = dylib_path()?.exists()
-        && (!cfg!(target_os = "windows") || install_root()?.join("DirectML.dll").exists());
-    Ok(ok)
+    Ok(is_installed_in(
+        &install_root()?,
+        artifacts(platform::detect()),
+    ))
 }
 
-/// 下载 → 解压 → 提取 dylib → 标版本。失败时清理临时文件。
+/// 下载并安装当前平台的 ONNX Runtime。
 ///
-/// `progress` 回调阶段语义跟 [`super::binary::download`] 一致：
-/// - `Downloading`: 已下字节累计 + content_length（节流 ~120ms）
-/// - `Verifying` / `Extracting` / `Done`: 单点信号
-pub async fn download<F>(
-    sources: &crate::ai::download_sources::DownloadSources,
-    mut progress: F,
-) -> Result<()>
+/// `progress` 的阶段和 [`super::binary::download`] 一样，只是没有 `Verifying`：
+/// sha256 在下载时就核对了。
+pub async fn download<F>(sources: &DownloadSources, progress: F) -> Result<()>
 where
     F: FnMut(DownloadPhase, u64, Option<u64>) + Send,
 {
-    let mut arts = artifacts(platform::detect())?;
-    for artifact in &mut arts {
-        artifact.url = sources.url(&artifact.url)?;
-    }
-
-    let dir = install_root()?;
-    std::fs::create_dir_all(&dir).map_err(|e| Error::EngineBinary {
-        stage: "mkdir",
-        details: format!("path={} err={e}", dir.display()),
-    })?;
-
-    // ── HEAD 各工件拿总大小（前端进度条用）───────
-    let client = reqwest::Client::builder()
-        .timeout(DOWNLOAD_TIMEOUT)
-        .build()?;
-    let mut sizes: Vec<Option<u64>> = Vec::with_capacity(arts.len());
-    for a in &arts {
-        let size = match client.head(&a.url).send().await {
-            Ok(resp) => resp.content_length(),
-            Err(_) => None,
-        };
-        sizes.push(size);
-    }
-    // 任一工件 HEAD 失败就报未知总量（进度条转不确定态），不影响下载
-    let grand_total: Option<u64> = sizes
-        .iter()
-        .copied()
-        .collect::<Option<Vec<u64>>>()
-        .map(|v| v.iter().sum());
-    progress(DownloadPhase::Downloading, 0, grand_total);
-
-    // ── 逐工件:下载 → 提取 → 清临时 ─────────────
-    let mut done_bytes: u64 = 0;
-    for a in &arts {
-        let temp_archive = dir.join(format!("{}.partial", a.dest));
-
-        let base = done_bytes;
-        let mut sub = |phase: DownloadPhase, bytes: u64, _total: Option<u64>| {
-            if matches!(phase, DownloadPhase::Downloading) {
-                progress(DownloadPhase::Downloading, base + bytes, grand_total);
-            }
-        };
-        if let Err(e) = stream_download_with(&client, &a.url, &temp_archive, &mut sub).await {
-            let _ = std::fs::remove_file(&temp_archive);
-            return Err(e);
-        }
-        done_bytes += std::fs::metadata(&temp_archive)
-            .map(|m| m.len())
-            .unwrap_or(0);
-
-        // ── 校验（可选，v1 跟 binary.rs 一致跳过）───
-        progress(DownloadPhase::Verifying, done_bytes, grand_total);
-        log::info!(
-            "onnxruntime 组件 sha256 未录入（version={PINNED_VERSION} dest={}），跳过校验",
-            a.dest
-        );
-
-        // ── 解压 + 提取 ──────────────────────────
-        progress(DownloadPhase::Extracting, done_bytes, grand_total);
-        let archive_clone = temp_archive.clone();
-        let target = dir.join(a.dest);
-        let spec = a.spec;
-        let res = tokio::task::spawn_blocking(move || extract_one(&archive_clone, spec, &target))
-            .await
-            .map_err(|e| Error::EngineBinary {
-                stage: "extract",
-                details: format!("join: {e}"),
-            })?;
-        if let Err(e) = res {
-            let _ = std::fs::remove_file(&temp_archive);
-            return Err(e);
-        }
-        let _ = std::fs::remove_file(&temp_archive);
-    }
-
-    write_installed_version(PINNED_VERSION)?;
-    progress(DownloadPhase::Done, 0, None);
-    Ok(())
+    install(
+        &install_root()?,
+        artifacts(platform::detect()),
+        sources,
+        progress,
+    )
+    .await
 }
 
 /// 删除推理库安装目录。`commands::ai_binary::delete_binary` 同步调一下，
@@ -214,21 +129,188 @@ pub async fn delete() -> Result<()> {
 //  内部辅助
 // ─────────────────────────────────────────────────────────
 
-/// 平台 → onnxruntime release asset 文件名。GitHub release URL 用这个拼。
-/// Windows 分支仅为穷举保留——实际下载走 [`artifacts`] 的 NuGet DML 路径。
-fn asset_name(p: Platform) -> Result<&'static str> {
-    Ok(match p {
-        Platform::MacOSArm64Metal => "onnxruntime-osx-arm64-1.22.0.tgz",
-        Platform::MacOSX64 => "onnxruntime-osx-x86_64-1.22.0.tgz",
-        Platform::WindowsX64Cpu | Platform::WindowsX64Cuda12 | Platform::WindowsX64Cuda13 => {
-            "onnxruntime-win-x64-1.22.0.zip"
-        }
-        Platform::LinuxX64Cpu => "onnxruntime-linux-x64-1.22.0.tgz",
-    })
+/// 组件里的一个文件：在哪个 NuGet 包的哪一段，装成什么名字。
+///
+/// 位置和大小是从包的 zip 目录里读出来的。NuGet 包发布后不能再改，所以可以写死。
+/// 这几个文件在包里都用 deflate 压缩。
+struct Artifact {
+    /// NuGet 包的官方地址，换镜像交给 [`DownloadSources::url`]
+    package: &'static str,
+    /// 压缩数据在包里的位置
+    offset: u64,
+    /// 压缩数据的字节数，也就是要下载的字节数
+    packed_size: u64,
+    /// 压缩数据的 sha256
+    sha256: &'static str,
+    /// 装进安装目录用的文件名
+    dest: &'static str,
 }
 
-/// ort load-dynamic 默认搜索的 dylib 文件名——把解压出来的版本化文件
-/// （`libonnxruntime.1.22.0.dylib` 等）重命名成这个，避免还要再设 ORT_DYLIB_PATH。
+const ORT_PACKAGE: &str = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.22.0/microsoft.ml.onnxruntime.1.22.0.nupkg";
+const ORT_DIRECTML_PACKAGE: &str = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.22.0/microsoft.ml.onnxruntime.directml.1.22.0.nupkg";
+/// ORT_DIRECTML_PACKAGE 依赖的 DirectML 版本，见它的 nuspec。
+const DIRECTML_PACKAGE: &str = "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg";
+
+/// Windows 用 DirectML 构建，OCR 才能用显卡。DirectML.dll 要和 onnxruntime.dll 放在
+/// 同一个目录：onnxruntime.dll 加载它时先找自己所在的目录。
+const WINDOWS_X64: &[Artifact] = &[
+    // runtimes/win-x64/native/onnxruntime.dll
+    Artifact {
+        package: ORT_DIRECTML_PACKAGE,
+        offset: 6_420_478,
+        packed_size: 6_012_473,
+        sha256: "561ae9b2618dba12f2d493c16039b3c36e6ca2c690ffe106c3ccd03489aeee45",
+        dest: "onnxruntime.dll",
+    },
+    // bin/x64-win/DirectML.dll。包里还有 xbox 版和 Debug 版，要的是这个
+    Artifact {
+        package: DIRECTML_PACKAGE,
+        offset: 142_873_434,
+        packed_size: 9_332_741,
+        sha256: "d0c0798ed5a3cfb114b590c99ca3c1062a45da1517b2bf5aab1dff9d60691bdd",
+        dest: "DirectML.dll",
+    },
+];
+
+const LINUX_X64: &[Artifact] = &[
+    // runtimes/linux-x64/native/libonnxruntime.so
+    Artifact {
+        package: ORT_PACKAGE,
+        offset: 79_669_155,
+        packed_size: 7_640_849,
+        sha256: "d052b38a3c6dd5cf45a1e78e2a10c8dded1be07fd52801ca702ab01f576b5e51",
+        dest: "libonnxruntime.so",
+    },
+];
+
+const MACOS_ARM64: &[Artifact] = &[
+    // runtimes/osx-arm64/native/libonnxruntime.dylib
+    Artifact {
+        package: ORT_PACKAGE,
+        offset: 87_311_850,
+        packed_size: 9_345_582,
+        sha256: "68facd11a749d7e95994fab07641cc4329f5f623573158a5662931bd98cfe380",
+        dest: "libonnxruntime.dylib",
+    },
+];
+
+const MACOS_X64: &[Artifact] = &[
+    // runtimes/osx-x64/native/libonnxruntime.dylib
+    Artifact {
+        package: ORT_PACKAGE,
+        offset: 96_657_506,
+        packed_size: 10_890_575,
+        sha256: "3301f125246da6042c633a478b05e1399255fff3222bb8b56ea0c88f04f517f3",
+        dest: "libonnxruntime.dylib",
+    },
+];
+
+/// 平台要装的文件。
+fn artifacts(p: Platform) -> &'static [Artifact] {
+    match p {
+        Platform::WindowsX64Cpu | Platform::WindowsX64Cuda12 | Platform::WindowsX64Cuda13 => {
+            WINDOWS_X64
+        }
+        Platform::LinuxX64Cpu => LINUX_X64,
+        Platform::MacOSArm64Metal => MACOS_ARM64,
+        Platform::MacOSX64 => MACOS_X64,
+    }
+}
+
+/// 要下载的字节数。
+fn packed_total(artifacts: &[Artifact]) -> u64 {
+    artifacts.iter().map(|a| a.packed_size).sum()
+}
+
+/// `dir` 里有没有 `artifacts` 的全部文件。
+fn is_installed_in(dir: &Path, artifacts: &[Artifact]) -> bool {
+    artifacts.iter().all(|a| dir.join(a.dest).exists())
+}
+
+/// 把 `artifacts` 装进 `dir`：全部下载、核对完才写文件，版本号最后写。
+///
+/// 下载或解压出错时，`dir` 里已装的文件不变。
+async fn install<F>(
+    dir: &Path,
+    artifacts: &[Artifact],
+    sources: &DownloadSources,
+    mut progress: F,
+) -> Result<()>
+where
+    F: FnMut(DownloadPhase, u64, Option<u64>),
+{
+    let total = packed_total(artifacts);
+    progress(DownloadPhase::Downloading, 0, Some(total));
+
+    // 1. 下载。出错时磁盘上什么都还没写
+    let client = reqwest::Client::builder()
+        .timeout(DOWNLOAD_TIMEOUT)
+        .build()?;
+    let mut packed = Vec::with_capacity(artifacts.len());
+    let mut done = 0;
+    for a in artifacts {
+        let part = Part::Range {
+            offset: a.offset,
+            len: a.packed_size,
+        };
+        let url = sources.url(a.package)?;
+        packed.push(
+            download::fetch(&client, &url, part, a.sha256, |n| {
+                progress(DownloadPhase::Downloading, done + n, Some(total))
+            })
+            .await?,
+        );
+        done += a.packed_size;
+    }
+
+    // 2. 解压，换上新文件。出错时删掉剩下的 .partial
+    progress(DownloadPhase::Extracting, total, Some(total));
+    std::fs::create_dir_all(dir)?;
+    let placed = place(dir, artifacts, packed).await;
+    if placed.is_err() {
+        for a in artifacts {
+            let _ = std::fs::remove_file(partial_path(dir, a));
+        }
+    }
+    placed?;
+
+    // 3. 版本号最后写：有它才算装完
+    std::fs::write(dir.join(VERSION_FILE), PINNED_VERSION)?;
+    progress(DownloadPhase::Done, 0, None);
+    Ok(())
+}
+
+/// 把压缩数据解压成 `<dest>.partial`，全部写完再逐个改名成 `dest`。
+async fn place(dir: &Path, artifacts: &[Artifact], packed: Vec<Vec<u8>>) -> Result<()> {
+    let jobs: Vec<(PathBuf, Vec<u8>)> = artifacts
+        .iter()
+        .map(|a| partial_path(dir, a))
+        .zip(packed)
+        .collect();
+    // 解压几十 MB 要占住 CPU 一阵，放到跑阻塞任务的线程上
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        for (path, bytes) in jobs {
+            let mut file = std::fs::File::create(&path)?;
+            std::io::copy(&mut DeflateDecoder::new(bytes.as_slice()), &mut file)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(std::io::Error::other)??;
+
+    // 先删版本号：改名中途失败时，下次会重装
+    let _ = std::fs::remove_file(dir.join(VERSION_FILE));
+    for a in artifacts {
+        std::fs::rename(partial_path(dir, a), dir.join(a.dest))?;
+    }
+    Ok(())
+}
+
+fn partial_path(dir: &Path, a: &Artifact) -> PathBuf {
+    dir.join(format!("{}.partial", a.dest))
+}
+
+/// 库文件在安装目录里的名字，要和清单里库文件的 `dest` 一致。
 fn default_dylib_name() -> &'static str {
     if cfg!(target_os = "windows") {
         "onnxruntime.dll"
@@ -239,288 +321,279 @@ fn default_dylib_name() -> &'static str {
     }
 }
 
-/// 展示用下载体积量级——Windows 双包(ORT-DML ~18MB + DirectML ~18MB)约 40MB,
-/// 其它平台单包约 30MB。
-fn estimated_bytes() -> u64 {
-    if cfg!(target_os = "windows") {
-        40 * 1024 * 1024
-    } else {
-        30 * 1024 * 1024
-    }
-}
-
-fn release_url(asset: &str) -> String {
-    format!("https://github.com/microsoft/onnxruntime/releases/download/v{PINNED_VERSION}/{asset}")
-}
-
-/// 一次运行时安装要落盘的单个工件。
-struct Artifact {
-    url: String,
-    /// 归档内怎么找目标文件
-    spec: ExtractSpec,
-    /// install_root 下的落地文件名
-    dest: &'static str,
-}
-
-/// 归档内条目匹配规则。
-#[derive(Clone, Copy)]
-enum ExtractSpec {
-    /// onnxruntime 官方 tarball 里的版本化 dylib(模糊匹配,见 [`dylib_entry_matches`])
-    OnnxDylib,
-    /// NuGet 包(zip)内的精确相对路径(小写比较)
-    Exact(&'static str),
-}
-
-/// 平台 → 工件清单。
-///
-/// - macOS / Linux:GitHub 官方 CPU 构建单件(macOS 的 OCR 默认走 Vision,
-///   此运行时只服务 Paddle 回退与其它 ONNX 用途);
-/// - Windows:NuGet 的 **DirectML 构建** + 配套 DirectML.dll 双件——
-///   `ai/mod.rs` 注册的 DML EP 只有在 dll 带 DML 时才真正生效,否则静默回退 CPU。
-///   两个 DLL 落同一目录:libloading 以 LOAD_WITH_ALTERED_SEARCH_PATH 打开
-///   onnxruntime.dll,其延迟加载的 DirectML.dll 优先在同目录解析。
-///   目前只发 x64 安装包,故硬编码 win-x64;将来出 arm64 包时此处按架构分支。
-fn artifacts(p: Platform) -> Result<Vec<Artifact>> {
-    if cfg!(target_os = "windows") {
-        return Ok(vec![
-            Artifact {
-                url: format!(
-                    "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/{PINNED_VERSION}/microsoft.ml.onnxruntime.directml.{PINNED_VERSION}.nupkg"
-                ),
-                spec: ExtractSpec::Exact("runtimes/win-x64/native/onnxruntime.dll"),
-                dest: "onnxruntime.dll",
-            },
-            Artifact {
-                url: format!(
-                    "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/{DIRECTML_VERSION}/microsoft.ai.directml.{DIRECTML_VERSION}.nupkg"
-                ),
-                // 注意精确到 x64-win:包里还有 xbox 变体和 Debug 版
-                spec: ExtractSpec::Exact("bin/x64-win/directml.dll"),
-                dest: "DirectML.dll",
-            },
-        ]);
-    }
-    Ok(vec![Artifact {
-        url: release_url(asset_name(p)?),
-        spec: ExtractSpec::OnnxDylib,
-        dest: default_dylib_name(),
-    }])
-}
-
-/// 按 spec 从归档提取目标文件。NuGet 包一定是 zip;官方发布在
-/// macOS/Linux 上是 tar.gz(Windows 官方 zip 路径已不再使用)。
-fn extract_one(archive: &Path, spec: ExtractSpec, target: &Path) -> Result<()> {
-    match spec {
-        ExtractSpec::Exact(entry) => extract_from_zip(archive, target, &|name: &str| {
-            let lower = name.to_lowercase();
-            lower == entry || lower.ends_with(&format!("/{entry}"))
-        }),
-        ExtractSpec::OnnxDylib => extract_from_tar_gz(archive, target, &dylib_entry_matches),
-    }
-}
-
 fn install_root() -> Result<PathBuf> {
     Ok(crate::storage::db_path_dir()?.join(RUNTIME_SUBDIR))
 }
 
-fn version_file() -> Result<PathBuf> {
-    Ok(install_root()?.join(".onnxruntime-version"))
-}
-
 fn read_installed_version() -> Result<String> {
-    let f = version_file()?;
-    let s = std::fs::read_to_string(&f).map_err(Error::from)?;
+    let s = std::fs::read_to_string(install_root()?.join(VERSION_FILE))?;
     Ok(s.trim().to_string())
-}
-
-fn write_installed_version(version: &str) -> Result<()> {
-    let f = version_file()?;
-    std::fs::write(&f, version).map_err(Error::from)?;
-    Ok(())
-}
-
-async fn stream_download_with<F>(
-    client: &reqwest::Client,
-    url: &str,
-    dest: &Path,
-    progress: &mut F,
-) -> Result<()>
-where
-    F: FnMut(DownloadPhase, u64, Option<u64>) + Send,
-{
-    use futures_util::StreamExt;
-    use tokio::io::AsyncWriteExt;
-
-    let resp = client.get(url).send().await?;
-    if !resp.status().is_success() {
-        return Err(Error::EngineBinary {
-            stage: "download",
-            details: format!("HTTP {} {}", resp.status(), url),
-        });
-    }
-    let total = resp.content_length();
-    let mut file = tokio::fs::File::create(dest)
-        .await
-        .map_err(|e| Error::EngineBinary {
-            stage: "download",
-            details: format!(
-                "File::create 失败: path={} err={e}（kind={:?}）",
-                dest.display(),
-                e.kind()
-            ),
-        })?;
-    let mut stream = resp.bytes_stream();
-    let mut downloaded: u64 = 0;
-    let mut last_emit = std::time::Instant::now();
-    progress(DownloadPhase::Downloading, 0, total);
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        file.write_all(&chunk).await.map_err(Error::from)?;
-        downloaded += chunk.len() as u64;
-        let now = std::time::Instant::now();
-        let is_complete = total.map(|t| downloaded >= t).unwrap_or(false);
-        if is_complete || now.duration_since(last_emit) >= EMIT_INTERVAL {
-            progress(DownloadPhase::Downloading, downloaded, total);
-            last_emit = now;
-        }
-    }
-    file.flush().await.map_err(Error::from)?;
-    Ok(())
-}
-
-/// 从 archive 里**只**提取 dylib 文件，写到 `dest_dir/<default_name>`。
-///
-/// onnxruntime tarball 长这样：
-///   onnxruntime-osx-arm64-1.22.0/
-///     lib/libonnxruntime.1.22.0.dylib   ← 我们要的
-///     lib/libonnxruntime.dylib          ← 软链接（可能存在）
-///     include/...
-///     LICENSE
-/// 我们只挑那个 versioned 文件名（dlopen 真正打开的实体文件），重命名为
-/// `default_dylib_name()`。其它内容（headers、licenses）不留——节省 ~10MB 磁盘。
-fn extract_from_zip(archive: &Path, target: &Path, matches: &dyn Fn(&str) -> bool) -> Result<()> {
-    if target.exists() {
-        let _ = std::fs::remove_file(target);
-    }
-    let file = std::fs::File::open(archive).map_err(Error::from)?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|e| Error::EngineBinary {
-        stage: "extract",
-        details: format!("zip open: {e}"),
-    })?;
-    for i in 0..zip.len() {
-        let mut entry = zip.by_index(i).map_err(|e| Error::EngineBinary {
-            stage: "extract",
-            details: format!("zip entry {i}: {e}"),
-        })?;
-        if entry.is_dir() {
-            continue;
-        }
-        let name = entry.name().to_string();
-        if matches(&name) {
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(Error::from)?;
-            }
-            let mut outfile = std::fs::File::create(target).map_err(Error::from)?;
-            std::io::copy(&mut entry, &mut outfile).map_err(Error::from)?;
-            return Ok(());
-        }
-    }
-    Err(Error::EngineBinary {
-        stage: "extract",
-        details: format!(
-            "zip 里没找到 onnxruntime dylib（target={}）",
-            target.display()
-        ),
-    })
-}
-
-fn extract_from_tar_gz(
-    archive: &Path,
-    target: &Path,
-    matches: &dyn Fn(&str) -> bool,
-) -> Result<()> {
-    if target.exists() {
-        let _ = std::fs::remove_file(target);
-    }
-    let file = std::fs::File::open(archive).map_err(Error::from)?;
-    let gz = flate2::read::GzDecoder::new(file);
-    let mut tar = tar::Archive::new(gz);
-    for entry in tar.entries().map_err(Error::from)? {
-        let mut entry = entry.map_err(Error::from)?;
-        // tar 包里软链接也算一种 entry——对应 macOS / Linux tarball 里
-        // `libonnxruntime.dylib` → `libonnxruntime.1.22.0.dylib`。
-        // 只挑真实文件（version 化的那个），跳过 symlinks，避免拷出来还是断链。
-        if !entry.header().entry_type().is_file() {
-            continue;
-        }
-        let path_buf = entry.path().map_err(Error::from)?.to_path_buf();
-        let name = path_buf.to_string_lossy().to_string();
-        if matches(&name) {
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(Error::from)?;
-            }
-            let mut outfile = std::fs::File::create(target).map_err(Error::from)?;
-            std::io::copy(&mut entry, &mut outfile).map_err(Error::from)?;
-            return Ok(());
-        }
-    }
-    Err(Error::EngineBinary {
-        stage: "extract",
-        details: format!(
-            "tar.gz 里没找到 onnxruntime dylib（target={}）",
-            target.display()
-        ),
-    })
-}
-
-/// archive 内部条目相对路径是不是真正的 onnxruntime dylib。
-/// 只挑 lib/ 下的 versioned 文件（带 1.22.0 那个），跳过 symlink target。
-fn dylib_entry_matches(entry_name: &str) -> bool {
-    let lower = entry_name.to_lowercase();
-    if cfg!(target_os = "windows") {
-        // Windows ZIP: lib/onnxruntime.dll
-        lower.ends_with("/lib/onnxruntime.dll") || lower.ends_with("\\lib\\onnxruntime.dll")
-    } else if cfg!(target_os = "macos") {
-        // macOS tarball: lib/libonnxruntime.1.22.0.dylib
-        lower.contains("/lib/libonnxruntime.")
-            && lower.ends_with(".dylib")
-            && !lower.ends_with("/libonnxruntime.dylib")
-    } else {
-        // Linux tarball: lib/libonnxruntime.so.1.22.0
-        lower.contains("/lib/libonnxruntime.so.") && !lower.ends_with("/libonnxruntime.so")
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::io::{Cursor, Write};
 
-    /// nupkg 提取冒烟:用真实下载的 NuGet 包验证 Exact 匹配路径与提取逻辑。
-    /// 跑法:
-    /// `ORT_DML_NUPKG=<路径> DIRECTML_NUPKG=<路径> cargo test --lib nupkg_extract -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn nupkg_extract_smoke() {
-        let tmp = std::env::temp_dir().join("hindsight-nupkg-extract-test");
-        let _ = std::fs::create_dir_all(&tmp);
-        let cases = [
-            (
-                "ORT_DML_NUPKG",
-                "runtimes/win-x64/native/onnxruntime.dll",
-                "onnxruntime.dll",
-            ),
-            ("DIRECTML_NUPKG", "bin/x64-win/directml.dll", "DirectML.dll"),
-        ];
-        for (env, entry, dest) in cases {
-            let Some(p) = std::env::var_os(env) else {
-                eprintln!("未设 {env},跳过");
-                continue;
-            };
-            let target = tmp.join(dest);
-            extract_one(Path::new(&p), ExtractSpec::Exact(entry), &target).expect("提取失败");
-            let len = std::fs::metadata(&target).expect("目标不存在").len();
-            eprintln!("{dest}: {len} bytes");
-            assert!(len > 1_000_000, "{dest} 太小,匹配到了错误条目?");
+    use sha2::{Digest, Sha256};
+    use zip::write::SimpleFileOptions;
+    use zip::CompressionMethod;
+
+    use super::*;
+    use crate::download::fake::{FakeServer, RangeSupport};
+
+    const ALL_PLATFORMS: [Platform; 6] = [
+        Platform::WindowsX64Cpu,
+        Platform::WindowsX64Cuda12,
+        Platform::WindowsX64Cuda13,
+        Platform::LinuxX64Cpu,
+        Platform::MacOSArm64Metal,
+        Platform::MacOSX64,
+    ];
+
+    /// 一个测试一个空文件夹，测完删掉。
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "hindsight-onnx-runtime-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
         }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// 文件夹里的文件名，排好序。
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// 清单的字段是 `&'static str`，测试里拼出来的地址和哈希要放到静态内存里。
+    fn leak(s: String) -> &'static str {
+        Box::leak(s.into_boxed_str())
+    }
+
+    fn sha256_of(bytes: &[u8]) -> &'static str {
+        leak(format!("{:x}", Sha256::digest(bytes)))
+    }
+
+    /// 随机字节，种子不同内容不同。
+    fn noise(seed: u64, len: usize) -> Vec<u8> {
+        use rand::{RngCore, SeedableRng};
+        let mut bytes = vec![0; len];
+        rand::rngs::StdRng::seed_from_u64(seed).fill_bytes(&mut bytes);
+        bytes
+    }
+
+    /// 造一个包：`file` 用 deflate 压进去，前后各放 100 KB 不相干的数据。
+    /// 返回包，和装 `file` 用的清单条目。条目的 `package` 要等服务器起来以后再填。
+    fn package(file: &[u8], dest: &'static str) -> (Vec<u8>, Artifact) {
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        writer.start_file("before.bin", stored).unwrap();
+        writer.write_all(&noise(1, 100_000)).unwrap();
+        writer.start_file("native/wanted", deflated).unwrap();
+        writer.write_all(file).unwrap();
+        writer.start_file("after.bin", stored).unwrap();
+        writer.write_all(&noise(2, 100_000)).unwrap();
+        let zip = writer.finish().unwrap().into_inner();
+
+        let (offset, packed_size) = {
+            let mut archive = zip::ZipArchive::new(Cursor::new(&zip)).unwrap();
+            let wanted = archive.by_name("native/wanted").unwrap();
+            (wanted.data_start(), wanted.compressed_size())
+        };
+        let packed = &zip[offset as usize..(offset + packed_size) as usize];
+        let artifact = Artifact {
+            package: "",
+            offset,
+            packed_size,
+            sha256: sha256_of(packed),
+            dest,
+        };
+        (zip, artifact)
+    }
+
+    /// 放着两个包的假服务器，装两个包里文件的清单，和这两个文件的内容。
+    /// 服务器上还有 `broken.nupkg`：16 个字节，不是合法的 deflate 数据。
+    async fn fixture() -> (FakeServer, Vec<Artifact>, [Vec<u8>; 2]) {
+        let files = [noise(10, 300_000), noise(11, 200_000)];
+        let (first, mut a) = package(&files[0], "onnxruntime.dll");
+        let (second, mut b) = package(&files[1], "DirectML.dll");
+        let server = FakeServer::start(
+            vec![
+                ("first.nupkg", first),
+                ("second.nupkg", second),
+                ("broken.nupkg", vec![0xFF; 16]),
+            ],
+            RangeSupport::Followed,
+        )
+        .await;
+        a.package = leak(server.url("first.nupkg"));
+        b.package = leak(server.url("second.nupkg"));
+        (server, vec![a, b], files)
+    }
+
+    /// 用官方源把 `artifacts` 装进 `dir`，不看进度。
+    async fn install_to(dir: &Path, artifacts: &[Artifact]) -> Result<()> {
+        install(dir, artifacts, &DownloadSources::default(), |_, _, _| {}).await
+    }
+
+    /// 在 `dir` 里放一份旧的安装：只有 onnxruntime.dll，版本 1.21.0。
+    fn old_install(dir: &Path) {
+        std::fs::write(dir.join("onnxruntime.dll"), b"old dll").unwrap();
+        std::fs::write(dir.join(VERSION_FILE), "1.21.0").unwrap();
+    }
+
+    /// `dir` 里还是 [`old_install`] 放的那些，没有多出别的文件。
+    fn assert_old_install(dir: &Path) {
+        assert_eq!(names(dir), [".onnxruntime-version", "onnxruntime.dll"]);
+        assert_eq!(
+            std::fs::read(dir.join("onnxruntime.dll")).unwrap(),
+            b"old dll"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(VERSION_FILE)).unwrap(),
+            "1.21.0"
+        );
+    }
+
+    // 验收 2：所有文件都从 NuGet 取，不访问 GitHub。
+    #[test]
+    fn every_artifact_comes_from_nuget() {
+        for p in ALL_PLATFORMS {
+            for a in artifacts(p) {
+                assert!(
+                    a.package
+                        .starts_with("https://api.nuget.org/v3-flatcontainer/"),
+                    "{}",
+                    a.package
+                );
+            }
+        }
+    }
+
+    // 验收 10、11：Windows 下载不超过 16 MiB，Linux 不超过 8 MiB。
+    #[test]
+    fn downloads_stay_under_the_limits() {
+        assert!(packed_total(artifacts(Platform::WindowsX64Cpu)) <= 16 << 20);
+        assert!(packed_total(artifacts(Platform::LinuxX64Cpu)) <= 8 << 20);
+    }
+
+    // `dylib_path` 指的文件要在清单里，不然装好了也找不到库。
+    #[test]
+    fn the_library_is_one_of_the_artifacts() {
+        assert!(artifacts(platform::detect())
+            .iter()
+            .any(|a| a.dest == default_dylib_name()));
+    }
+
+    // 验收 9：已经装好 1.22.0 的 Windows 用户不用重下。旧版只有 onnxruntime.dll，算没装。
+    #[test]
+    fn an_install_with_every_file_needs_no_download() {
+        let dir = TempDir::new();
+
+        std::fs::write(dir.0.join("onnxruntime.dll"), b"dll").unwrap();
+        assert!(!is_installed_in(&dir.0, WINDOWS_X64));
+
+        std::fs::write(dir.0.join("DirectML.dll"), b"dll").unwrap();
+        assert!(is_installed_in(&dir.0, WINDOWS_X64));
+    }
+
+    // 验收 1：只下载两个文件的压缩数据。装好的文件和原件逐字节相同，最后写版本号。
+    #[tokio::test]
+    async fn installs_only_the_packed_parts() {
+        let (server, artifacts, files) = fixture().await;
+        let dir = TempDir::new();
+
+        install_to(&dir.0, &artifacts).await.unwrap();
+
+        assert_eq!(
+            names(&dir.0),
+            [".onnxruntime-version", "DirectML.dll", "onnxruntime.dll"]
+        );
+        assert_eq!(
+            std::fs::read(dir.0.join("onnxruntime.dll")).unwrap(),
+            files[0]
+        );
+        assert_eq!(std::fs::read(dir.0.join("DirectML.dll")).unwrap(), files[1]);
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join(VERSION_FILE)).unwrap(),
+            PINNED_VERSION
+        );
+        assert_eq!(server.sent() as u64, packed_total(&artifacts));
+    }
+
+    // 验收 8：进度第一次就带总量，每次的总量都一样，下载的最后一次正好走到总量。
+    #[tokio::test]
+    async fn progress_has_the_total_from_the_start() {
+        let (_server, artifacts, _) = fixture().await;
+        let dir = TempDir::new();
+        let mut seen = Vec::new();
+
+        install(
+            &dir.0,
+            &artifacts,
+            &DownloadSources::default(),
+            |phase, done, total| seen.push((phase, done, total)),
+        )
+        .await
+        .unwrap();
+
+        let total = Some(packed_total(&artifacts));
+        let downloading: Vec<_> = seen
+            .iter()
+            .filter(|(phase, _, _)| matches!(phase, DownloadPhase::Downloading))
+            .collect();
+        assert_eq!(downloading[0].1, 0, "{seen:?}");
+        assert!(downloading.iter().all(|(_, _, t)| *t == total), "{seen:?}");
+        assert_eq!(Some(downloading.last().unwrap().1), total, "{seen:?}");
+        assert!(matches!(seen.last(), Some((DownloadPhase::Done, _, _))));
+    }
+
+    // 验收 5：一个文件下载的内容不对：报错，已装的文件和版本号都不变。
+    #[tokio::test]
+    async fn a_bad_download_leaves_the_install_as_it_was() {
+        let (_server, mut artifacts, _) = fixture().await;
+        artifacts[1].sha256 = sha256_of(b"something else");
+        let dir = TempDir::new();
+        old_install(&dir.0);
+
+        let err = install_to(&dir.0, &artifacts).await.unwrap_err();
+
+        assert!(err.to_string().starts_with("[CHECKSUM_MISMATCH]"), "{err}");
+        assert_old_install(&dir.0);
+    }
+
+    // 验收 5：下载对了但解不开：报错，已装的文件和版本号都不变，也不留 .partial。
+    #[tokio::test]
+    async fn a_file_that_cannot_be_unpacked_leaves_the_install_as_it_was() {
+        let (server, mut artifacts, _) = fixture().await;
+        artifacts[1] = Artifact {
+            package: leak(server.url("broken.nupkg")),
+            offset: 0,
+            packed_size: 16,
+            sha256: sha256_of(&[0xFF; 16]),
+            dest: "DirectML.dll",
+        };
+        let dir = TempDir::new();
+        old_install(&dir.0);
+
+        install_to(&dir.0, &artifacts).await.unwrap_err();
+
+        assert_old_install(&dir.0);
     }
 }
