@@ -1072,9 +1072,10 @@ export const mockEngineStatus: EngineStatus = {
   },
   embeddingRuntime: {
     installed: true,
-    installedVersion: "1.20.1",
-    currentPin: "1.20.1",
-    estimatedBytes: 28 * 1024 * 1024,
+    installedVersion: "1.22.0",
+    currentPin: "1.22.0",
+    // 和后端 Windows 清单的下载大小一致
+    estimatedBytes: 15_345_214,
   },
   protectionDegraded: null,
   systemVram: { totalGb: 12, source: "discrete" },

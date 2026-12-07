@@ -305,10 +305,10 @@
         "backfillProgress": "Reconociendo… quedan {{n}} fotogramas",
         "backfillBackground": "Registrado; la indexación continúa en segundo plano (puedes salir de esta página)",
         "backfillDone": "Completado: {{ok}} reconocidos, {{failed}} omitidos",
-        "backfillRuntimeMissing": "El componente de reconocimiento de texto (OCR) necesita actualizarse (~40 MB): ve a Ajustes → Modelos de IA y pulsa el botón de descarga.",
+        "backfillRuntimeMissing": "El componente de OCR necesita actualizarse (~{{size}} MB). Descárgalo en Ajustes → Modelos de IA.",
         "ocrConfirmTitle": "Se necesita el componente de reconocimiento de texto (OCR)",
-        "ocrConfirmResident": "Activar la indexación de texto requiere descargar el componente de reconocimiento (~40 MB). Se activa automáticamente cuando termine la descarga.",
-        "ocrConfirmBackfill": "El relleno requiere descargar el componente de reconocimiento (~40 MB). Comienza automáticamente cuando termine la descarga.",
+        "ocrConfirmResident": "~{{size}} MB. El OCR residente se activará automáticamente al terminar la descarga.",
+        "ocrConfirmBackfill": "~{{size}} MB. El relleno comenzará automáticamente al terminar la descarga.",
         "ocrConfirmAccept": "Descargar y continuar",
         "ocrDownloading": "Descargando el componente de reconocimiento de texto… {{mb}} MB"
       },
@@ -1471,7 +1471,7 @@
         "mirror": "Espejos",
         "custom": "Espejos personalizados"
       },
-      "officialDescription": "Descargar directamente desde Hugging Face y GitHub.",
+      "officialDescription": "Descargar directamente desde Hugging Face, GitHub y NuGet.",
       "mirrorDescription": "La opción predefinida usa espejos de terceros: HF-Mirror, GH-Proxy y NuGet de Huawei Cloud.",
       "huggingfaceLabel": "URL del espejo de Hugging Face",
       "huggingfaceHelp": "Introduce la URL base del espejo, como https://hf-mirror.com.",
@@ -1482,7 +1482,11 @@
       "saveFailed": "No se pudieron guardar las fuentes de descarga. Inténtalo de nuevo.",
       "invalidUrl": "Introduce una dirección HTTP o HTTPS sin datos de inicio de sesión, parámetros ni fragmentos.",
       "nugetLabel": "URL de descarga de paquetes NuGet",
-      "nugetHelp": "Introduce la dirección base de paquetes NuGet (PackageBaseAddress) para los componentes de OCR de Windows."
+      "nugetHelp": "Introduce la dirección base de paquetes NuGet (PackageBaseAddress) para el componente de OCR.",
+      "errors": {
+        "rangeUnsupported": "Esta fuente de descarga no admite descargas parciales. Cambia a Oficial o Espejos en Ajustes → Modelos de IA → Fuentes de descarga.",
+        "checksumMismatch": "Falló la verificación del archivo descargado. Inténtalo de nuevo o cambia de fuente en Ajustes → Modelos de IA → Fuentes de descarga."
+      }
     }
   },
   "devices": {
@@ -2012,9 +2016,9 @@
       "running": "Construyendo el índice… quedan {{count}}",
       "alreadyRunning": "La indexación está en marcha en segundo plano, quedan {{count}}",
       "failed": "Falló la indexación: {{msg}}",
-      "runtimeMissing": "El componente de reconocimiento de texto (OCR) necesita actualizarse (~40 MB): ve a Ajustes → Modelos de IA y pulsa el botón de descarga.",
+      "runtimeMissing": "El componente de OCR necesita actualizarse (~{{size}} MB). Descárgalo en Ajustes → Modelos de IA.",
       "ocrConfirmTitle": "Se necesita el componente de reconocimiento de texto (OCR)",
-      "ocrConfirmMessage": "Construir el índice de texto requiere descargar el componente de reconocimiento (~40 MB). La indexación empieza automáticamente cuando termine la descarga.",
+      "ocrConfirmMessage": "~{{size}} MB. La indexación empezará automáticamente al terminar la descarga.",
       "ocrConfirmAccept": "Descargar e iniciar",
       "downloadingOcr": "Descargando el componente de reconocimiento de texto… {{mb}} MB",
       "stoppedNotice": "Lote detenido; el reconocimiento residente se reanuda en aproximadamente un minuto",

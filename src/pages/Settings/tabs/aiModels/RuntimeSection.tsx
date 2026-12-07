@@ -335,7 +335,7 @@ function OcrRow({ status, refresh }: RowProps) {
       await refresh();
       setTimeout(() => setProgress(null), 800);
     } catch (e) {
-      setError(message(e));
+      setError(localizeAiError(message(e)));
       setProgress(null);
     } finally {
       setBusy(false);
