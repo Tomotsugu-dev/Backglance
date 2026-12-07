@@ -243,10 +243,10 @@ pub(crate) struct PaddleEngine {
 
 impl PaddleEngine {
     /// 从 [`model_dir`] 加载两个会话 + 字典。onnxruntime 动态库缺失时返回
-    /// [`Error::EmbeddingRuntimeMissing`](统一的下载引导链路)。
+    /// [`Error::OnnxRuntimeMissing`](统一的下载引导链路)。
     fn load_with_threads(threads: usize) -> Result<Self> {
-        if !crate::ai::embedding_runtime::is_installed().unwrap_or(false) {
-            return Err(Error::EmbeddingRuntimeMissing);
+        if !crate::ai::onnx_runtime::is_installed().unwrap_or(false) {
+            return Err(Error::OnnxRuntimeMissing);
         }
         let dir = model_dir();
         let dict: Vec<String> = std::fs::read_to_string(dir.join("dict.txt"))
@@ -910,7 +910,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_inference_smoke() {
-        let dylib = crate::ai::embedding_runtime::dylib_path().unwrap();
+        let dylib = crate::ai::onnx_runtime::dylib_path().unwrap();
         std::env::set_var("ORT_DYLIB_PATH", &dylib);
         let img_path = std::env::var("OCR_TEST_IMG").expect("设 OCR_TEST_IMG 指向测试图");
         let img = image::open(&img_path).unwrap();
@@ -983,7 +983,7 @@ mod tests {
         use ort::value::TensorRef;
         std::env::set_var(
             "ORT_DYLIB_PATH",
-            crate::ai::embedding_runtime::dylib_path().unwrap(),
+            crate::ai::onnx_runtime::dylib_path().unwrap(),
         );
         let dir = model_dir();
 
@@ -1055,7 +1055,7 @@ mod tests {
     fn speedup_regression_proof() {
         std::env::set_var(
             "ORT_DYLIB_PATH",
-            crate::ai::embedding_runtime::dylib_path().unwrap(),
+            crate::ai::onnx_runtime::dylib_path().unwrap(),
         );
         let img_path = std::env::var_os("OCR_BENCH_IMG")
             .map(std::path::PathBuf::from)
@@ -1190,7 +1190,7 @@ mod tests {
     fn det_side_quality_ab() {
         std::env::set_var(
             "ORT_DYLIB_PATH",
-            crate::ai::embedding_runtime::dylib_path().unwrap(),
+            crate::ai::onnx_runtime::dylib_path().unwrap(),
         );
         // 最近 N 张截图(按修改时间倒序)
         let shots = crate::storage::db_path_dir().unwrap().join("screenshots");
@@ -1592,7 +1592,7 @@ mod tests {
     fn ocr_frame_e2e_bench() {
         std::env::set_var(
             "ORT_DYLIB_PATH",
-            crate::ai::embedding_runtime::dylib_path().unwrap(),
+            crate::ai::onnx_runtime::dylib_path().unwrap(),
         );
         // 找一张真实截图
         let img_path = std::env::var_os("OCR_BENCH_IMG")

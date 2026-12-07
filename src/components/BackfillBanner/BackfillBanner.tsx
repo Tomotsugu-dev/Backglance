@@ -10,7 +10,8 @@ import {
 } from "../../api/hindsight";
 import { Button } from "../Button/Button";
 import { ConfirmDialog } from "../ConfirmDialog/ConfirmDialog";
-import { ocrRuntimeReady } from "../../lib/ocrRuntime";
+import { checkOcrRuntime, ocrSizeParam } from "../../lib/ocrRuntime";
+import { localizeAiError } from "../../lib/aiErrors";
 import { logError } from "../../lib/logger";
 import { useSettings } from "../../state/settings";
 import styles from "./BackfillBanner.module.css";
@@ -45,6 +46,7 @@ export default function BackfillBanner({ stats, onRefresh }: BackfillBannerProps
   const [errMsg, setErrMsg] = useState("");
   // OCR 组件缺失时的下载确认弹窗与进度(MB)
   const [ocrConfirm, setOcrConfirm] = useState(false);
+  const [ocrSizeMb, setOcrSizeMb] = useState<number | null>(null);
   const [dlMb, setDlMb] = useState(0);
   // 点过停止(防连点):停止是异步生效的(循环帧间感知,~1s),按住 disabled
   // 直到本轮 digest resolve 收尾
@@ -90,7 +92,9 @@ export default function BackfillBanner({ stats, onRefresh }: BackfillBannerProps
 
   /** 点「立即回填」:先确保 OCR 组件就绪,缺则弹确认(下载完自动继续回填)。 */
   const run = async () => {
-    if (!(await ocrRuntimeReady())) {
+    const { ready, sizeMb } = await checkOcrRuntime();
+    if (!ready) {
+      setOcrSizeMb(sizeMb);
       setOcrConfirm(true);
       return;
     }
@@ -111,7 +115,7 @@ export default function BackfillBanner({ stats, onRefresh }: BackfillBannerProps
       await api.downloadOcrRuntime();
     } catch (e) {
       logError("chat.backfill.ocrDownload", e);
-      setErrMsg(String(e));
+      setErrMsg(localizeAiError(String(e)));
       setPhase("failed");
       return;
     } finally {
@@ -140,7 +144,8 @@ export default function BackfillBanner({ stats, onRefresh }: BackfillBannerProps
         onRefresh();
       } else if (msg.includes("embedding runtime missing")) {
         // 文字识别运行时缺失/过旧(如 CPU→DirectML 迁移):指路而非裸报错
-        setErrMsg(t("chat.backfill.runtimeMissing"));
+        const { sizeMb } = await checkOcrRuntime();
+        setErrMsg(t("chat.backfill.runtimeMissing", ocrSizeParam(sizeMb)));
         setPhase("failed");
       } else {
         logError("chat.backfill", e);
@@ -205,7 +210,7 @@ export default function BackfillBanner({ stats, onRefresh }: BackfillBannerProps
       <ConfirmDialog
         open={ocrConfirm}
         title={t("chat.backfill.ocrConfirmTitle")}
-        message={t("chat.backfill.ocrConfirmMessage")}
+        message={t("chat.backfill.ocrConfirmMessage", ocrSizeParam(ocrSizeMb))}
         confirmLabel={t("chat.backfill.ocrConfirmAccept")}
         variant="primary"
         onConfirm={() => void downloadThenRun()}

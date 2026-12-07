@@ -305,10 +305,10 @@
         "backfillProgress": "识别中…剩余 {{n}} 张",
         "backfillBackground": "已登记，后台索引中（可离开本页）",
         "backfillDone": "完成：识别 {{ok}} 张，跳过 {{failed}} 张",
-        "backfillRuntimeMissing": "文字识别（OCR）组件需要更新（约 40MB）：请到 设置 → AI 模型 页点下载按钮。",
+        "backfillRuntimeMissing": "OCR 组件需要更新（约 {{size}} MB），请前往「设置 → AI 模型」下载。",
         "ocrConfirmTitle": "需要下载文字识别（OCR）组件",
-        "ocrConfirmResident": "开启文字索引需要下载文字识别组件（约 40MB），下载完成后自动开启。",
-        "ocrConfirmBackfill": "回填需要下载文字识别组件（约 40MB），下载完成后自动开始回填。",
+        "ocrConfirmResident": "约 {{size}} MB，下载完成后自动开启常驻 OCR。",
+        "ocrConfirmBackfill": "约 {{size}} MB，下载完成后自动开始回填。",
         "ocrConfirmAccept": "下载并继续",
         "ocrDownloading": "正在下载文字识别组件… {{mb}} MB"
       },
@@ -1267,7 +1267,6 @@
       "progress": {
         "stageEngine": "AI 引擎",
         "stageRuntime": "推理库",
-        "downloading": "下载中… {{size}} MB",
         "verifying": "校验中…",
         "extracting": "解压中…",
         "done": "✓ 完成"
@@ -1466,7 +1465,7 @@
         "mirror": "镜像源",
         "custom": "自定义镜像"
       },
-      "officialDescription": "直接从 Hugging Face 和 GitHub 下载。",
+      "officialDescription": "直接从 Hugging Face、GitHub 和 NuGet 下载。",
       "mirrorDescription": "预设使用第三方提供的 HF-Mirror、GH-Proxy 和华为云 NuGet 镜像。",
       "huggingfaceLabel": "Hugging Face 镜像地址",
       "huggingfaceHelp": "填写镜像站的基础地址，例如 https://hf-mirror.com。",
@@ -1477,7 +1476,11 @@
       "saveFailed": "下载源保存失败，请重试。",
       "invalidUrl": "请输入有效的 HTTP 或 HTTPS 地址，不要包含登录信息、查询参数或片段。",
       "nugetLabel": "NuGet 包下载地址",
-      "nugetHelp": "填写 NuGet 的包下载基础地址（PackageBaseAddress），用于 Windows OCR 组件。"
+      "nugetHelp": "填写 NuGet 包基础地址（PackageBaseAddress），用于下载 OCR 组件。",
+      "errors": {
+        "rangeUnsupported": "当前下载源不支持分段下载，请在「设置 → AI 模型 → 下载源」改用官方源或镜像源。",
+        "checksumMismatch": "下载文件校验失败，请重试或在「设置 → AI 模型 → 下载源」更换下载源。"
+      }
     }
   },
   "devices": {
@@ -2007,9 +2010,9 @@
       "running": "正在建立索引…剩余 {{count}} 张",
       "alreadyRunning": "索引任务已在后台运行，剩余 {{count}} 张",
       "failed": "回填失败：{{msg}}",
-      "runtimeMissing": "文字识别（OCR）组件需要更新（约 40MB）：请到 设置 → AI 模型 页点下载按钮。",
+      "runtimeMissing": "OCR 组件需要更新（约 {{size}} MB），请前往「设置 → AI 模型」下载。",
       "ocrConfirmTitle": "需要下载文字识别（OCR）组件",
-      "ocrConfirmMessage": "建立文字索引需要下载文字识别组件（约 40MB），下载完成后自动开始索引。",
+      "ocrConfirmMessage": "约 {{size}} MB，下载完成后自动开始索引。",
       "ocrConfirmAccept": "下载并开始",
       "downloadingOcr": "正在下载文字识别组件… {{mb}} MB",
       "stoppedNotice": "本批已停止，常驻识别约 1 分钟后继续",

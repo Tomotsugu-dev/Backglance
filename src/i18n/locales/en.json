@@ -305,10 +305,10 @@
         "backfillProgress": "Recognizing… {{n}} frames left",
         "backfillBackground": "Registered; indexing continues in the background (you can leave this page)",
         "backfillDone": "Done: {{ok}} recognized, {{failed}} skipped",
-        "backfillRuntimeMissing": "The text recognition (OCR) component needs an update (~40MB): go to Settings → AI Models and click the download button.",
+        "backfillRuntimeMissing": "OCR component update required (~{{size}} MB). Download it in Settings → AI Models.",
         "ocrConfirmTitle": "Text recognition (OCR) component required",
-        "ocrConfirmResident": "Enabling text indexing requires downloading the text recognition component (~40MB). It turns on automatically once the download finishes.",
-        "ocrConfirmBackfill": "Backfilling requires downloading the text recognition component (~40MB). Backfill starts automatically once the download finishes.",
+        "ocrConfirmResident": "~{{size}} MB. Resident OCR turns on automatically once downloaded.",
+        "ocrConfirmBackfill": "~{{size}} MB. Backfill starts automatically once downloaded.",
         "ocrConfirmAccept": "Download & continue",
         "ocrDownloading": "Downloading text recognition component… {{mb}} MB"
       },
@@ -1274,7 +1274,6 @@
       "progress": {
         "stageEngine": "AI engine",
         "stageRuntime": "Runtime",
-        "downloading": "Downloading… {{size}} MB",
         "verifying": "Verifying…",
         "extracting": "Extracting…",
         "done": "✓ Done"
@@ -1471,7 +1470,7 @@
         "mirror": "Mirrors",
         "custom": "Custom mirrors"
       },
-      "officialDescription": "Download directly from Hugging Face and GitHub.",
+      "officialDescription": "Download directly from Hugging Face, GitHub and NuGet.",
       "mirrorDescription": "The preset uses third-party HF-Mirror, GH-Proxy and Huawei Cloud NuGet mirrors.",
       "huggingfaceLabel": "Hugging Face mirror URL",
       "huggingfaceHelp": "Enter the mirror base URL, such as https://hf-mirror.com.",
@@ -1482,7 +1481,11 @@
       "saveFailed": "Could not save download sources. Please try again.",
       "invalidUrl": "Enter an HTTP or HTTPS address without login details, query parameters or a fragment.",
       "nugetLabel": "NuGet package download URL",
-      "nugetHelp": "Enter the NuGet package base address (PackageBaseAddress) for Windows OCR components."
+      "nugetHelp": "Enter the NuGet package base address (PackageBaseAddress) for the OCR component.",
+      "errors": {
+        "rangeUnsupported": "This download source doesn't support partial downloads. Switch to Official or Mirrors in Settings → AI Models → Download sources.",
+        "checksumMismatch": "Downloaded file failed verification. Try again, or switch sources in Settings → AI Models → Download sources."
+      }
     }
   },
   "devices": {
@@ -2012,9 +2015,9 @@
       "running": "Building index… {{count}} remaining",
       "alreadyRunning": "Indexing is running in the background, {{count}} remaining",
       "failed": "Backfill failed: {{msg}}",
-      "runtimeMissing": "The text recognition (OCR) component needs an update (~40MB): go to Settings → AI Models and click the download button.",
+      "runtimeMissing": "OCR component update required (~{{size}} MB). Download it in Settings → AI Models.",
       "ocrConfirmTitle": "Text recognition (OCR) component required",
-      "ocrConfirmMessage": "Building the text index requires downloading the text recognition component (~40MB). Indexing starts automatically once the download finishes.",
+      "ocrConfirmMessage": "~{{size}} MB. Indexing starts automatically once downloaded.",
       "ocrConfirmAccept": "Download & start",
       "downloadingOcr": "Downloading text recognition component… {{mb}} MB",
       "stoppedNotice": "Batch stopped; resident recognition resumes in about a minute",

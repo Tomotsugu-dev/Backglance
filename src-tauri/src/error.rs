@@ -172,8 +172,9 @@ pub enum Error {
 
     /// onnxruntime 动态库未安装——OCR 引擎首次加载时 dlopen 失败的"明确分类"错误。
     /// caller 应把这条往上抛到前端，前端弹框引导用户先下载推理库。
+    /// 前端靠这句文字认出它，改文字要同步改前端。
     #[error("embedding runtime missing")]
-    EmbeddingRuntimeMissing,
+    OnnxRuntimeMissing,
 
     /// 本机引擎被别的任务占着，这次要的模型或参数又不一样。
     #[error("[AI_RUN_BUSY] the local engine is in use by another task")]
@@ -216,6 +217,21 @@ pub enum Error {
     /// emit "cancelled" 进度、不给该段写 error 行，让下次生成自然重跑。
     #[error("summary cancelled")]
     SummaryCancelled,
+
+    // ───────────── Downloads ─────────────
+    /// The server cannot send part of a file: it answered 200, not 206.
+    #[error("[RANGE_UNSUPPORTED] {0} does not support downloading part of a file")]
+    RangeUnsupported(String),
+
+    /// The downloaded bytes do not match the expected sha256. They were damaged or changed.
+    #[error(
+        "[CHECKSUM_MISMATCH] {url}: expected sha256 {expected}, the received bytes have sha256 {received}"
+    )]
+    ChecksumMismatch {
+        url: String,
+        expected: String,
+        received: String,
+    },
 
     // ───────────── Plugins ─────────────
     /// manifest.json is not valid JSON or breaks a rule.
@@ -476,7 +492,7 @@ mod tests {
         let timeout = Error::OAuthTimeout.to_string();
         let scope = Error::DriveScopeInsufficient.to_string();
         let cancelled = Error::SummaryCancelled.to_string();
-        let runtime_missing = Error::EmbeddingRuntimeMissing.to_string();
+        let runtime_missing = Error::OnnxRuntimeMissing.to_string();
 
         let all = [
             &not_signed_in,

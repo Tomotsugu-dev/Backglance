@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -31,6 +31,7 @@ import { humanAccelLabel } from "../../../AISettings/shared/engineParams";
 import { localizeAiError } from "../../../../lib/aiErrors";
 import { logError, logWarn } from "../../../../lib/logger";
 import type { EngineStatusState } from "./useEngineStatus";
+import { ProgressBar } from "./ProgressBar";
 import legacy from "../../../AISettings/AISettings.module.css";
 import s from "./aiModels.module.css";
 
@@ -335,7 +336,7 @@ function OcrRow({ status, refresh }: RowProps) {
       await refresh();
       setTimeout(() => setProgress(null), 800);
     } catch (e) {
-      setError(message(e));
+      setError(localizeAiError(message(e)));
       setProgress(null);
     } finally {
       setBusy(false);
@@ -568,26 +569,13 @@ function DownloadSourceRow() {
 /** The engine or component download: a bar while bytes come in, then one line for checking and unpacking. */
 function EngineProgress({ progress }: { progress: EngineDownloadProgress }) {
   const { t } = useTranslation();
-  // 只涨不跌：事件偶尔乱序，数字往回跳很难看
-  const maxMbRef = useRef(0);
-  const currentMb = Math.round(progress.downloaded / 1024 / 1024);
-  if (currentMb > maxMbRef.current) maxMbRef.current = currentMb;
   const stage = t(
     progress.stage === "runtime"
       ? "aiSettings.engine.progress.stageRuntime"
       : "aiSettings.engine.progress.stageEngine",
   );
   if (progress.phase === "downloading") {
-    return (
-      <div className={s.progress}>
-        <div className={s.track}>
-          <div className={`${s.fill} ${s.fillUnknown}`} />
-        </div>
-        <span className={s.meta}>
-          {stage} · {t("aiSettings.engine.progress.downloading", { size: maxMbRef.current })}
-        </span>
-      </div>
-    );
+    return <ProgressBar label={stage} downloaded={progress.downloaded} total={progress.total} />;
   }
   const label =
     progress.phase === "verifying"

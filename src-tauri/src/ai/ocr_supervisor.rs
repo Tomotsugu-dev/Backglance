@@ -70,9 +70,8 @@ type SpawnFn = Arc<dyn Fn(bool, Arc<LogRing>) -> Result<Link> + Send + Sync>;
 pub(crate) struct Link {
     tx: BoxWrite,
     rx: CappedReader,
-    /// 只为 Drop 而持有:`kill_on_drop` 让"丢弃 Link"本身就是杀进程。
-    /// 没有任何代码路径需要读它——这正是设计(不存在能忘记调的 kill)。
-    #[allow(dead_code)]
+    /// `kill_on_drop` 让"丢弃 Link"本身就是杀进程,但不等它退出。
+    /// 要等进程退出的只有 [`OcrSupervisor::stop_worker`]。
     child: Option<tokio::process::Child>,
     fast: bool,
     pid: Option<u32>,
@@ -86,6 +85,12 @@ pub(crate) struct Link {
 struct Inner {
     link: Option<Link>,
     next_id: u64,
+}
+
+/// [`OcrSupervisor::stop_worker`] 返回的守卫：拿着识别的锁，丢掉时放开。
+#[must_use = "守卫一丢掉，worker 就可能被重新拉起"]
+pub struct WorkerStopGuard<'a> {
+    _lock: tokio::sync::MutexGuard<'a, Inner>,
 }
 
 pub struct OcrSupervisor {
@@ -272,6 +277,20 @@ impl OcrSupervisor {
         }
     }
 
+    /// 停掉 worker 并等它退出。返回的守卫活着时，不会拉起新的 worker。
+    ///
+    /// 删除、替换 OCR 组件的文件前调用：Windows 不让删正在被进程加载的 dll。
+    /// 正在识别的那一帧先做完；守卫丢掉之前，新的识别请求排队等。
+    pub async fn stop_worker(&self) -> WorkerStopGuard<'_> {
+        let mut inner = self.inner.lock().await;
+        if let Some(mut child) = inner.link.take().and_then(|link| link.child) {
+            // kill_on_drop 只发出结束信号就返回，这里要等进程真正退出
+            let _ = child.start_kill(); // 已经退出时会报错，不影响后面等它
+            let _ = child.wait().await;
+        }
+        WorkerStopGuard { _lock: inner }
+    }
+
     /// 空闲回收:持 Weak,监管器没了自己退;拿不到锁(在忙)就跳过本轮。
     ///
     /// 返回 `None` = 不在 tokio 运行时上下文(启动布线错误)。**降级而非 panic**:
@@ -368,7 +387,7 @@ impl OcrSupervisor {
                     }
                     MsgKind::Fatal { code, msg } => {
                         return Err(match code {
-                            ErrCode::RuntimeMissing => Error::EmbeddingRuntimeMissing,
+                            ErrCode::RuntimeMissing => Error::OnnxRuntimeMissing,
                             _ => Error::OcrInfra(format!("worker 启动失败: {msg}")),
                         });
                     }
@@ -616,6 +635,27 @@ mod tests {
 
     use super::super::ocr_proto::ReqOp;
 
+    // 守卫活着时，新的识别请求一直等着；守卫丢掉后，请求拉起一个新的 worker。
+    #[tokio::test]
+    async fn stop_worker_holds_off_new_workers() {
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let s = sup(echo_spawn(Arc::clone(&spawns)));
+        s.recognize(Path::new("/x/1.jpg")).await.unwrap();
+
+        let stopped = s.stop_worker().await;
+        let waiting = tokio::spawn({
+            let s = Arc::clone(&s);
+            async move { s.recognize(Path::new("/x/2.jpg")).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!waiting.is_finished(), "守卫活着时，识别请求要等");
+
+        drop(stopped);
+        let lines = waiting.await.unwrap().unwrap();
+        assert_eq!(lines[0].text, "识别行");
+        assert_eq!(spawns.load(Ordering::SeqCst), 2, "拉起了新的 worker");
+    }
+
     #[tokio::test]
     async fn warm_reuse_spawns_once() {
         let spawns = Arc::new(AtomicUsize::new(0));
@@ -801,7 +841,7 @@ mod tests {
         }));
         let err = s.recognize(Path::new("/x/a.jpg")).await.unwrap_err();
         assert!(
-            matches!(err, Error::EmbeddingRuntimeMissing),
+            matches!(err, Error::OnnxRuntimeMissing),
             "runtime 缺失保持原有类型,设置页的引导 UI 靠它识别: {err}"
         );
     }

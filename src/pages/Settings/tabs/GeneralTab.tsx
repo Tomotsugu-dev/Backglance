@@ -14,7 +14,8 @@ import { listen } from "@tauri-apps/api/event";
 import { useSettings } from "../../../state/settings";
 import { useLocale, LOCALE_OPTIONS } from "../../../i18n/useLocale";
 import { api, ENGINE_DOWNLOAD_EVENT, type EngineDownloadProgress } from "../../../api/hindsight";
-import { ocrRuntimeReady } from "../../../lib/ocrRuntime";
+import { checkOcrRuntime, ocrSizeParam } from "../../../lib/ocrRuntime";
+import { localizeAiError } from "../../../lib/aiErrors";
 import { logError } from "../../../lib/logger";
 import styles from "./GeneralTab.module.css";
 import { INTERVAL_MAX_SECS, INTERVAL_MIN_SECS, INTERVAL_STOPS } from "./captureInterval";
@@ -30,6 +31,8 @@ export default function GeneralTab() {
   const [backfillMsg, setBackfillMsg] = useState("");
   // OCR 组件缺失时的就地引导:记住用户原本要做的动作,确认下载后自动继续
   const [ocrConfirm, setOcrConfirm] = useState<null | "resident" | "backfill">(null);
+  // 引导里显示的下载大小,打开引导时从后端取
+  const [ocrSizeMb, setOcrSizeMb] = useState<number | null>(null);
 
   useEffect(() => {
     setIsMacOS(platform() === "macos");
@@ -56,7 +59,7 @@ export default function GeneralTab() {
       await api.downloadOcrRuntime();
     } catch (e) {
       logError("general.ocrDownload", e);
-      setBackfillMsg(String(e));
+      setBackfillMsg(localizeAiError(String(e)));
       return;
     } finally {
       unlisten();
@@ -76,15 +79,21 @@ export default function GeneralTab() {
       update({ memoryOcrResident: false });
       return;
     }
-    void ocrRuntimeReady().then((ready) => {
-      if (ready) update({ memoryOcrResident: true });
-      else setOcrConfirm("resident");
+    void checkOcrRuntime().then(({ ready, sizeMb }) => {
+      if (ready) {
+        update({ memoryOcrResident: true });
+      } else {
+        setOcrSizeMb(sizeMb);
+        setOcrConfirm("resident");
+      }
     });
   };
 
   /** 立即回填按钮:同样先确保组件就绪。 */
   const onBackfillClick = async () => {
-    if (!(await ocrRuntimeReady())) {
+    const { ready, sizeMb } = await checkOcrRuntime();
+    if (!ready) {
+      setOcrSizeMb(sizeMb);
       setOcrConfirm("backfill");
       return;
     }
@@ -124,7 +133,8 @@ export default function GeneralTab() {
         setBackfillMsg(t("settings.general.capture.backfillBackground"));
       } else if (String(e).includes("embedding runtime missing")) {
         // 文字识别运行时缺失/过旧(如 CPU→DirectML 迁移):指路而非裸报错
-        setBackfillMsg(t("settings.general.capture.backfillRuntimeMissing"));
+        const { sizeMb } = await checkOcrRuntime();
+        setBackfillMsg(t("settings.general.capture.backfillRuntimeMissing", ocrSizeParam(sizeMb)));
       } else {
         logError("general.backfill", e);
         setBackfillMsg(String(e));
@@ -275,14 +285,14 @@ export default function GeneralTab() {
         </Row>
       </Section>
 
-      {/* OCR 组件缺失引导:确认即下载(~40MB),完成后自动继续原动作 */}
+      {/* OCR 组件缺失引导:确认即下载,完成后自动继续原动作 */}
       <ConfirmDialog
         open={ocrConfirm !== null}
         title={t("settings.general.capture.ocrConfirmTitle")}
         message={
           ocrConfirm === "resident"
-            ? t("settings.general.capture.ocrConfirmResident")
-            : t("settings.general.capture.ocrConfirmBackfill")
+            ? t("settings.general.capture.ocrConfirmResident", ocrSizeParam(ocrSizeMb))
+            : t("settings.general.capture.ocrConfirmBackfill", ocrSizeParam(ocrSizeMb))
         }
         confirmLabel={t("settings.general.capture.ocrConfirmAccept")}
         cancelLabel={t("common.cancel")}

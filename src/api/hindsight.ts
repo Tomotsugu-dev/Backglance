@@ -1000,8 +1000,8 @@ export const api = {
    *  进度通过 listen(ENGINE_DOWNLOAD_EVENT, ...) 拿，stage="engine"。 */
   downloadBinary: (force = false) => invoke<void>("download_binary", { force }),
   deleteBinary: () => invoke<void>("delete_binary"),
-  /** 下载文字识别（OCR）组件——onnxruntime 运行时，屏幕记忆专用（~40MB，
-   *  Windows DirectML 构建）。已装且版本匹配时幂等快速返回；force 强制重下。
+  /** 下载文字识别（OCR）组件——onnxruntime 运行时，屏幕记忆专用（Windows 是
+   *  DirectML 构建）。已装且版本匹配时幂等快速返回；force 强制重下。
    *  进度同 ENGINE_DOWNLOAD_EVENT，stage="runtime"。macOS 走系统 Vision 用不到。 */
   downloadOcrRuntime: (force = false) => invoke<void>("download_ocr_runtime", { force }),
   deleteOcrRuntime: () => invoke<void>("delete_ocr_runtime"),
