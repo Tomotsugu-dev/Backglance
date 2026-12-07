@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NAV_ITEMS, ROUTES } from "@app/config/nav";
+import { AI_SETTINGS_REDIRECTS, NAV_ITEMS, ROUTES } from "@app/config/nav";
 import { chunkKeysForPath, normalizeRoutePath } from "./routeChunks";
 
 describe("demo routeChunks", () => {
@@ -29,6 +29,31 @@ describe("demo routeChunks", () => {
     expect(chunkKeysForPath(ROUTES.apps)).toEqual(["categories", "apps"]);
     expect(chunkKeysForPath(ROUTES.settings)).toEqual(["settings", "settingsGeneral"]);
     expect(chunkKeysForPath(`${ROUTES.settings}/plugins`)).toEqual(["settings", "settingsPlugins"]);
+  });
+
+  // 设置 → AI 下面还有一层子标签：页面、AI 标签、打开的子标签三块都要预加载
+  it("preloads the settings page, the AI tab and the open sub-tab", () => {
+    expect(chunkKeysForPath(ROUTES.settingsAi)).toEqual([
+      "settings",
+      "settingsAi",
+      "settingsAiModels",
+    ]);
+    expect(chunkKeysForPath(ROUTES.settingsAiSummary)).toEqual([
+      "settings",
+      "settingsAi",
+      "settingsAiSummary",
+    ]);
+    expect(chunkKeysForPath(ROUTES.settingsAiPrompt)).toEqual([
+      "settings",
+      "settingsAi",
+      "settingsAiPrompt",
+    ]);
+  });
+
+  it("preloads for an old AI settings address what it leads to", () => {
+    for (const [from, to] of Object.entries(AI_SETTINGS_REDIRECTS)) {
+      expect(chunkKeysForPath(from), from).toEqual(chunkKeysForPath(to));
+    }
   });
 
   it("未知路径返回空列表", () => {

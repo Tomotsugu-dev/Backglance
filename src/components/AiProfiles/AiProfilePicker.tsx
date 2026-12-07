@@ -13,7 +13,10 @@ interface Props {
 /** 下拉框里「默认分类」的值；配置 id 都以 p_ 开头，不会撞 */
 const MAIN = "";
 
-/** 报告页工具栏上的「AI 能看到的数据」下拉框：默认分类和各套配置。配置在 AI 设置 → 常规 里改。 */
+/**
+ * The picker of the data the AI sees, on the report toolbar: the default categories and each
+ * profile. The pick holds on this page only; the profiles are edited in Settings → AI → Summaries.
+ */
 export function AiProfilePicker({ state, disabled, size = "lg" }: Props) {
   const { t } = useTranslation();
   const options = [
@@ -29,7 +32,7 @@ export function AiProfilePicker({ state, disabled, size = "lg" }: Props) {
       disabled={disabled}
       icon={ListFilter}
       size={size}
-      title={t("aiProfiles.pickerTitle")}
+      title={`${t("aiProfiles.pickerTitle")} · ${t("aiProfiles.pickerThisPage")}`}
     />
   );
 }

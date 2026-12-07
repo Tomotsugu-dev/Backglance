@@ -117,9 +117,16 @@
       "appearance": "外观",
       "data": "数据",
       "privacy": "隐私",
-      "aiModels": "AI 模型",
+      "ai": "AI",
       "plugins": "插件",
       "about": "关于"
+    },
+    "ai": {
+      "tabs": {
+        "models": "模型",
+        "summary": "总结",
+        "prompt": "提示词"
+      }
     },
     "aiModels": {
       "toc": {
@@ -150,7 +157,7 @@
       },
       "mine": {
         "title": "我的模型",
-        "desc": "已经能用的模型。日报、周报用哪个在 AI 设置 → 模型 里选，对话用哪个在对话输入框里选。",
+        "desc": "已经能用的模型。日报、周报用哪个在 AI 总结页上方选，对话用哪个在对话输入框里选。",
         "testTip": "试一下日报、周报和对话选的模型能不能用。本地模型会先启动引擎。",
         "testing": "正在测试…",
         "local": "本机 · {{size}} GB",
@@ -305,7 +312,7 @@
         "backfillProgress": "识别中…剩余 {{n}} 张",
         "backfillBackground": "已登记，后台索引中（可离开本页）",
         "backfillDone": "完成：识别 {{ok}} 张，跳过 {{failed}} 张",
-        "backfillRuntimeMissing": "OCR 组件需要更新（约 {{size}} MB），请前往「设置 → AI 模型」下载。",
+        "backfillRuntimeMissing": "OCR 组件需要更新（约 {{size}} MB），请前往「设置 → AI」下载。",
         "ocrConfirmTitle": "需要下载文字识别（OCR）组件",
         "ocrConfirmResident": "约 {{size}} MB，下载完成后自动开启常驻 OCR。",
         "ocrConfirmBackfill": "约 {{size}} MB，下载完成后自动开始回填。",
@@ -1225,11 +1232,6 @@
   },
   "aiSettings": {
     "title": "AI 设置",
-    "tabs": {
-      "models": "模型",
-      "general": "常规",
-      "prompt": "提示词"
-    },
     "engine": {
       "sectionTitle": "本地 AI 引擎",
       "loading": "加载中…",
@@ -1310,13 +1312,6 @@
       "recommendedHint": "推荐：slots {{slots}} · ctx {{ctx}} · batch {{batch}}"
     },
     "models": {
-      "manageHint": "下载本地模型、添加云端 API 在「设置 → AI 模型」。",
-      "manageLink": "前往",
-      "reports": {
-        "title": "日报与周报模型",
-        "description": "自动总结同步使用此配置；思考模式档位因服务商而异。",
-        "inUse": "当前：{{model}}"
-      },
       "toolbar": {
         "sortSizeAsc": "体积 ↑",
         "sortSizeDesc": "体积 ↓",
@@ -1478,8 +1473,8 @@
       "nugetLabel": "NuGet 包下载地址",
       "nugetHelp": "填写 NuGet 包基础地址（PackageBaseAddress），用于下载 OCR 组件。",
       "errors": {
-        "rangeUnsupported": "当前下载源不支持分段下载，请在「设置 → AI 模型 → 下载源」改用官方源或镜像源。",
-        "checksumMismatch": "下载文件校验失败，请重试或在「设置 → AI 模型 → 下载源」更换下载源。"
+        "rangeUnsupported": "当前下载源不支持分段下载，请在「设置 → AI → 下载源」改用官方源或镜像源。",
+        "checksumMismatch": "下载文件校验失败，请重试或在「设置 → AI → 下载源」更换下载源。"
       }
     }
   },
@@ -1667,6 +1662,7 @@
   "aiProfiles": {
     "main": "默认分类",
     "pickerTitle": "AI 访问的分类配置",
+    "pickerThisPage": "只在这一页有效",
     "manage": "管理配置…",
     "feature": {
       "daily": "日报",
@@ -1712,14 +1708,14 @@
     "errors": {
       "runBusy": "已有生成任务正在运行，请等待完成或先停止。",
       "profileGone": "所选分类配置已不存在，请重新选择。",
-      "noModel": "还没选模型。日报、周报在 AI 设置 → 模型 里选，对话在对话输入框里选。没有可选的模型时，先到 设置 → AI 模型 下载或添加。",
-      "cloudUnavailable": "选中的云端 API 配置不完整或不可用。请到 设置 → AI 模型 → 云端 API 检查 Base URL 和模型名称。",
+      "noModel": "还没选模型。日报、周报在 AI 总结页上方选，对话在对话输入框里选。没有可选的模型时，先到 设置 → AI 下载或添加。",
+      "cloudUnavailable": "选中的云端 API 配置不完整或不可用。请到 设置 → AI → 云端 API 检查 Base URL 和模型名称。",
       "modelMissing": "找不到选中的本地模型文件，可能已被删除或移动。",
-      "engineMissing": "AI 引擎尚未下载，请前往「设置 → AI 模型」下载。",
+      "engineMissing": "AI 引擎尚未下载，请前往「设置 → AI」下载。",
       "llmEmptyReasoning": "模型思考耗尽了输出额度，未能生成正文。请调低或关闭思考模式、调大上下文，或更换模型重试。",
-      "llmEmptyEos": "模型未输出内容即结束，可能与当前引擎不兼容。请在「AI 设置」中更换模型。",
+      "llmEmptyEos": "模型未输出内容即结束，可能与当前引擎不兼容。请在 AI 总结页上方更换模型。",
       "llmEmptyTruncated": "模型输出在生成正文前被截断。请调低思考模式、调大上下文，或更换模型重试。",
-      "llmEmpty": "模型未返回内容，请重试或在「AI 设置」中更换模型。"
+      "llmEmpty": "模型未返回内容，请重试或在 AI 总结页上方更换模型。"
     },
     "edit": {
       "action": "修改",
@@ -1922,7 +1918,7 @@
       },
       "cloudOffer": {
         "title": "改用云端 API 生成？",
-        "message": "本地引擎尚未安装。可改用已配置的云端 API（{{provider}} · {{model}}）生成，应用名、分类和活动时间线将发送至该服务商；也可前往「设置 → AI 模型」下载本地引擎。",
+        "message": "本地引擎尚未安装。可改用已配置的云端 API（{{provider}} · {{model}}）生成，应用名、分类和活动时间线将发送至该服务商；也可前往「设置 → AI」下载本地引擎。",
         "confirm": "使用云端生成"
       },
       "ocrLoading": "加载 OCR 模型中…",
@@ -2010,7 +2006,7 @@
       "running": "正在建立索引…剩余 {{count}} 张",
       "alreadyRunning": "索引任务已在后台运行，剩余 {{count}} 张",
       "failed": "回填失败：{{msg}}",
-      "runtimeMissing": "OCR 组件需要更新（约 {{size}} MB），请前往「设置 → AI 模型」下载。",
+      "runtimeMissing": "OCR 组件需要更新（约 {{size}} MB），请前往「设置 → AI」下载。",
       "ocrConfirmTitle": "需要下载文字识别（OCR）组件",
       "ocrConfirmMessage": "约 {{size}} MB，下载完成后自动开始索引。",
       "ocrConfirmAccept": "下载并开始",
@@ -2023,7 +2019,7 @@
       "collapse": "收起来源"
     },
     "model": {
-      "noToolUseModels": "已下载的本地模型均不支持工具调用，请在「设置 → AI 模型」下载带 Tool-use 标记的模型。",
+      "noToolUseModels": "已下载的本地模型均不支持工具调用，请在「设置 → AI」下载带 Tool-use 标记的模型。",
       "empty": "没有可用模型：请配置云端 API 或下载本地模型",
       "manage": "管理模型"
     },

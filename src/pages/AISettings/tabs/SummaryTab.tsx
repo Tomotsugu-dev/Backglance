@@ -19,10 +19,10 @@ import {
 import styles from "../AISettings.module.css";
 
 /**
- * AI 设置 → 常规 tab：AI 能看到哪些分类、什么时候自动跑、按哪些时段汇总。
- * 跟"怎么写总结"（PromptTab）分开。
+ * Settings → AI → Summaries: the categories the AI sees, when the summaries run on their own, and
+ * the time segments of the daily report. How the summaries are written is in PromptTab.
  */
-export default function GeneralTab() {
+export default function SummaryTab() {
   const { t } = useTranslation();
   const { ai, updateAi } = useAiSettings();
   // 定时补识别是顶层 settings 字段(屏幕记忆域),不走 ai 子配置

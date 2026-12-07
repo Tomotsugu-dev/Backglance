@@ -66,14 +66,7 @@ export function checkedModel(m: ReportModelState, module: ReportModule): string 
   return m.route.local === "" ? null : `${LOCAL_VALUE_PREFIX}${m.route.local}`;
 }
 
-/** 实际在用的模型，带「本地」「云端」；周报跟日报时就是日报的模型。 */
-export function routeLabel(m: ReportModelState, t: TFunction): string {
-  if (m.route.cloud) return t("chat.badge.cloud", { model: profileLabel(m.route.cloud) });
-  if (m.route.local) return t("chat.badge.local", { model: shortModelName(m.route.local) });
-  return t("chat.badge.none");
-}
-
-/** 同上，只有模型名，给放不下的地方用（本地、云端靠图标分） */
+/** 实际在用的模型名；周报跟日报时就是日报的模型。本地、云端靠旁边的图标分 */
 export function routeName(route: ReportRoute, t: TFunction): string {
   if (route.cloud) return route.cloud.model.trim() || profileLabel(route.cloud);
   if (route.local) return shortModelName(route.local);

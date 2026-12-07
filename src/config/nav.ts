@@ -11,6 +11,7 @@ export const ROUTES = {
   history: "/history",
   chat: "/chat",
   aiSummary: "/ai",
+  /** The old AI settings page; it is now Settings → AI. Kept only for redirects */
   aiSettings: "/ai/settings",
   devices: "/devices",
   categories: "/categories",
@@ -21,9 +22,29 @@ export const ROUTES = {
   plugin: "/plugins",
   /** The plugin market and installed plugins */
   settingsPlugins: "/settings/plugins",
-  /** The local engine, local models and cloud API connections */
-  settingsAiModels: "/settings/models",
+  /** Settings → AI → Models: the models of the reports, local models, cloud API connections and
+   *  the local engine */
+  settingsAi: "/settings/ai",
+  /** Settings → AI → Summaries: the categories the AI sees, the schedules and the time segments */
+  settingsAiSummary: "/settings/ai/summary",
+  /** Settings → AI → Prompt */
+  settingsAiPrompt: "/settings/ai/prompt",
 } as const;
+
+/**
+ * Old addresses of the AI settings, and where each one is now.
+ *
+ * The AI settings page and the AI models tab of Settings became Settings → AI.
+ */
+export const AI_SETTINGS_REDIRECTS: Readonly<Record<string, string>> = {
+  [ROUTES.aiSettings]: ROUTES.settingsAi,
+  [`${ROUTES.aiSettings}/models`]: ROUTES.settingsAi,
+  [`${ROUTES.aiSettings}/external`]: ROUTES.settingsAi,
+  [`${ROUTES.aiSettings}/general`]: ROUTES.settingsAiSummary,
+  [`${ROUTES.aiSettings}/prompt`]: ROUTES.settingsAiPrompt,
+  [`${ROUTES.settings}/models`]: ROUTES.settingsAi,
+  [`${ROUTES.settings}/engine`]: ROUTES.settingsAi,
+};
 
 // 注：label 已改为 labelKey（i18n 翻译键），渲染时由组件通过 t() 解析
 export const NAV_ITEMS: NavItem[] = [

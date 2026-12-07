@@ -15,7 +15,7 @@ import { SuperCategoriesProvider } from "@app/state/superCategories";
 import { DeviceFilterProvider } from "@app/state/deviceFilter";
 import { Sidebar } from "@app/components/Sidebar/Sidebar";
 import { MemoryStatusNotice } from "@app/components/MemoryStatusNotice/MemoryStatusNotice";
-import { ROUTES } from "@app/config/nav";
+import { AI_SETTINGS_REDIRECTS, ROUTES } from "@app/config/nav";
 import TodayPage from "@app/pages/Today/TodayPage";
 
 import "@app/i18n";
@@ -45,10 +45,6 @@ const ChatPage = routeChunks.chat.Component;
 const HistoryPage = routeChunks.history.Component;
 const HistoryStatsTab = routeChunks.historyStats.Component;
 const SearchPage = routeChunks.search.Component;
-const AISettingsPage = routeChunks.aiSettings.Component;
-const ModelsTab = routeChunks.aiModels.Component;
-const AiGeneralTab = routeChunks.aiGeneral.Component;
-const PromptTab = routeChunks.aiPrompt.Component;
 const DevicesPage = routeChunks.devices.Component;
 const CategoriesPage = routeChunks.categories.Component;
 const ListTab = routeChunks.categoriesList.Component;
@@ -60,7 +56,10 @@ const AppearanceTab = routeChunks.settingsAppearance.Component;
 const DataTab = routeChunks.settingsData.Component;
 const PrivacyTab = routeChunks.settingsPrivacy.Component;
 const PluginsTab = routeChunks.settingsPlugins.Component;
+const AiTab = routeChunks.settingsAi.Component;
 const AiModelsTab = routeChunks.settingsAiModels.Component;
+const AiSummaryTab = routeChunks.settingsAiSummary.Component;
+const PromptTab = routeChunks.settingsAiPrompt.Component;
 const AboutTab = routeChunks.settingsAbout.Component;
 
 /** 通过容器事件委托捕获任意站内 <Link>/<NavLink> 的 hover/focus，无需改动主仓库组件即可预加载 */
@@ -121,13 +120,9 @@ function DemoLayout() {
               <Route path="search" element={<Navigate to={`${ROUTES.history}/search`} replace />} />
               <Route path="debug" element={<Navigate to={ROUTES.aiSummary} replace />} />
             </Route>
-            <Route path={ROUTES.aiSettings} element={<AISettingsPage />}>
-              <Route index element={<Navigate to="models" replace />} />
-              <Route path="models" element={<ModelsTab />} />
-              <Route path="general" element={<AiGeneralTab />} />
-              <Route path="prompt" element={<PromptTab />} />
-              <Route path="external" element={<Navigate to={ROUTES.settingsAiModels} replace />} />
-            </Route>
+            {Object.entries(AI_SETTINGS_REDIRECTS).map(([from, to]) => (
+              <Route key={from} path={from} element={<Navigate to={to} replace />} />
+            ))}
             <Route path={ROUTES.devices} element={<DevicesPage />} />
             <Route path={ROUTES.categories} element={<CategoriesPage />}>
               <Route index element={<ListTab />} />
@@ -144,8 +139,11 @@ function DemoLayout() {
               <Route path="appearance" element={<AppearanceTab />} />
               <Route path="data" element={<DataTab />} />
               <Route path="privacy" element={<PrivacyTab />} />
-              <Route path="models" element={<AiModelsTab />} />
-              <Route path="engine" element={<Navigate to={ROUTES.settingsAiModels} replace />} />
+              <Route path="ai" element={<AiTab />}>
+                <Route index element={<AiModelsTab />} />
+                <Route path="summary" element={<AiSummaryTab />} />
+                <Route path="prompt" element={<PromptTab />} />
+              </Route>
               <Route path="plugins" element={<PluginsTab />} />
               <Route path="about" element={<AboutTab />} />
             </Route>

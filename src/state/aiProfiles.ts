@@ -17,8 +17,9 @@ import type {
 import { ROUTES } from "../config/nav";
 import { useSettings } from "./settings";
 
-/** Opens the profiles in AI settings. The card is outlined for a moment when a link opens it. */
-export const AI_PROFILES_HREF = `${ROUTES.aiSettings}/general?focus=profiles`;
+/** Opens the profiles in Settings → AI → Summaries. The card is outlined for a moment when a link
+ *  opens it. */
+export const AI_PROFILES_HREF = `${ROUTES.settingsAiSummary}?focus=profiles`;
 
 export interface AiProfilesState {
   /** [id, profile], sorted by name */
