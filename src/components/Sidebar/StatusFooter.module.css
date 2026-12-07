@@ -139,14 +139,6 @@
   color: var(--status-error);
 }
 
-.cloud {
-  flex-shrink: 0;
-  opacity: 0.7;
-  transition:
-    color 220ms var(--ease-out),
-    opacity 220ms var(--ease-out);
-}
-
 .pauseIcon {
   flex-shrink: 0;
 }
@@ -167,36 +159,10 @@
     transform 280ms var(--ease-out);
 }
 
-/* —— 语言行：双层 swap 切换（结构同 captureRow，但用默认配色，不染红） —— */
-
-.langRow {
-  position: relative;
-  overflow: hidden;
-}
-
-/* 目标语言面（hover 时显示）：默认藏在下方 */
-.langFaceTarget {
-  transform: translateY(100%);
-  opacity: 0;
-  filter: blur(2px);
-}
-
-/* hover：当前语言滑出顶部，目标语言从底部滑入 */
-.langRow:hover .faceDefault {
-  transform: translateY(-100%);
-  opacity: 0;
-  filter: blur(2px);
-}
-.langRow:hover .langFaceTarget {
-  transform: translateY(0);
-  opacity: 1;
-  filter: blur(0);
-}
-
-/* 按下反馈 */
-.langRow:active {
-  transform: scale(0.985);
-  transition: transform var(--duration-fast) var(--ease-out);
+/* The language row keeps the hover look while its menu is open */
+.languageRow[aria-expanded="true"] {
+  background: var(--hover-bg);
+  color: var(--text-strong);
 }
 
 /* 系统级"减少动效"用户偏好 — 直接关闭过渡 */

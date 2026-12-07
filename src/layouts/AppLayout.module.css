@@ -98,14 +98,14 @@
   -webkit-mask-image: linear-gradient(to top, #000 0%, transparent 100%);
 }
 
-/* 侧栏宿主：固定宽度 */
+/* The sidebar host: as wide as the sidebar. It does not cut off what leaves it: with icons only,
+   the language menu is wider than the sidebar and goes over the page */
 .sidebarHost {
   position: absolute;
   top: 0;
   left: 0;
   bottom: 0;
   width: var(--sb-current-width);
-  overflow: hidden;
   z-index: var(--z-chrome-sidebar);
   filter: drop-shadow(8px 0 18px rgba(var(--shadow-rgb), calc(0.06 * var(--shadow-strength))));
 }

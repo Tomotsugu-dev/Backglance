@@ -19,14 +19,38 @@ beforeAll(async () => {
   });
 });
 
-// 语言按钮的提示也是它的名字（按钮里的字对读屏隐藏），要用界面的语言说
+// 语言按钮只有一个地球图标，名字要用界面的语言说；读屏还读出现在是哪种语言
 it("names the language button in the page language", () => {
   const html = renderToStaticMarkup(
     <I18nextProvider i18n={i18n}>
       <StatusFooter />
     </I18nextProvider>,
   );
-  expect(html).toContain('title="切换到「繁體中文」"');
+  expect(html).toContain('title="语言"');
+  expect(html).toContain('aria-label="语言: 简体中文"');
+});
+
+// 按钮上写着当前的语言；别的语言要点开菜单才看得到
+it("shows only the current language until the menu opens", () => {
+  const html = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <StatusFooter />
+    </I18nextProvider>,
+  );
+  const texts = html.replace(/<[^>]*>/g, " ");
+  expect(texts).toContain("简体中文");
+  expect(texts).not.toContain("繁體中文");
+});
+
+// 语言自己占一行，在采集状态上面：两样不挤在一行，侧栏不用为它变宽
+it("puts the language row above the capture row", () => {
+  const html = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <StatusFooter />
+    </I18nextProvider>,
+  );
+  expect(html.indexOf("简体中文")).toBeGreaterThan(-1);
+  expect(html.indexOf("简体中文")).toBeLessThan(html.indexOf("采集中"));
 });
 
 // 只显示图标时状态文字藏起来了，鼠标停在状态点上要能看到

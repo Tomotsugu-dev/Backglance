@@ -80,7 +80,7 @@
       "resume": "Retomar a sincronização"
     },
     "language": {
-      "switchTo": "Mudar para {{language}}"
+      "label": "Idioma"
     }
   },
   "windowControls": {
