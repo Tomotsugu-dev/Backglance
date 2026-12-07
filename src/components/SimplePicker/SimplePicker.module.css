@@ -203,3 +203,45 @@
   color: var(--color-accent);
   flex-shrink: 0;
 }
+
+/* —— variant="plain" and variant="icon" ——
+   These only place the icon, the label and the arrow. The size, the spacing and the colors come
+   from the caller's class. */
+.plainTrigger {
+  display: flex;
+  align-items: center;
+}
+
+.iconTrigger {
+  justify-content: center;
+}
+
+.plainIcon {
+  flex-shrink: 0;
+  width: calc(14px * var(--font-scale));
+  height: calc(14px * var(--font-scale));
+}
+
+.plainLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Points both ways: the menu opens up or down, wherever there is room */
+.plainChev {
+  flex-shrink: 0;
+  width: calc(12px * var(--font-scale));
+  height: calc(12px * var(--font-scale));
+  opacity: 0.6;
+}
+
+/* The button gives the menu no width: the menu is as wide as its longest option, and at least as
+   wide as the button */
+.menu[data-fit="options"] {
+  right: auto;
+  width: max-content;
+  min-width: 100%;
+}
