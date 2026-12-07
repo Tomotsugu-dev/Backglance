@@ -12,7 +12,7 @@ Backglance permite cambiar el idioma y el tema de la interfaz, elegir si se inic
 
 ## Idioma de la interfaz
 
-Admite 简体中文, 繁體中文, English, 日本語, Português y Español. Cambia el idioma en «Ajustes → General» o usa el botón de idioma de la parte inferior de la barra lateral para alternarlos. El cambio es inmediato.
+Admite 简体中文, 繁體中文, English, 日本語, Português y Español. Cambia el idioma en «Ajustes → General» o haz clic en el botón de idioma de la parte inferior de la barra lateral y elige un idioma en el menú. El cambio es inmediato.
 
 Al cambiar el idioma de la interfaz, también cambia el idioma de los prompts de los resúmenes de IA.
 
