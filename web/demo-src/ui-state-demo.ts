@@ -1,6 +1,7 @@
 // The demo has no database, so it keeps the UI state in the browser's localStorage (ADR-0020).
 // main-demo.tsx imports this file before any page, so the values are there when a page module
 // reads them as it loads.
+import { markPluginsSeen } from "@app/state/pluginsSeen";
 import { initUiState } from "@app/state/uiState";
 
 const PREFIX = "hindsight.";
@@ -31,3 +32,7 @@ export function saveDemoUiState(key: string, value: string | null): void {
 }
 
 initUiState(readDemoUiState(), saveDemoUiState);
+
+// The 「新」 badge on 设置 leads a user who updated to the plugin market. A visitor has no earlier
+// version, so the demo starts as if they had opened it.
+markPluginsSeen();
