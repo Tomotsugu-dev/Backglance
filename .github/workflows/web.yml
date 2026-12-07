@@ -2,7 +2,7 @@
 # and publishes dist-web/ as the Cloudflare Worker `hindsight`, which serves
 # static assets only (configured in web/wrangler.jsonc).
 #
-# - A push to main deploys production, served at hindsight.kyosweb.com.
+# - A push to main deploys production, served at backglance.kyosweb.com.
 # - A pull request from a branch of this repo uploads a preview version at
 #   <branch>-hindsight.<account subdomain>.workers.dev without touching
 #   production. Without the API token (pull requests from forks never get

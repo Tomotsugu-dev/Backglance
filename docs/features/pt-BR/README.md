@@ -5,7 +5,7 @@
 <h1 align="center">Guia completo de recursos do Backglance</h1>
 
 <p align="center">
-  <a href="https://hindsight.kyosweb.com">Site oficial</a> ·
+  <a href="https://backglance.kyosweb.com">Site oficial</a> ·
   <a href="https://github.com/Tomotsugu-dev/Backglance/releases/latest">Download</a> ·
   <a href="https://github.com/Tomotsugu-dev/Backglance">GitHub</a>
 </p>

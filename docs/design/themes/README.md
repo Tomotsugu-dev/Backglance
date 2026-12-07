@@ -13,7 +13,7 @@ A theme changes how Backglance looks. It is a folder with two files:
 
 In Backglance, open **Settings → Appearance → Custom themes**.
 
-- **Get themes**: opens the [theme website](https://hindsight.kyosweb.com/themes/) in your browser. Download a theme there and unzip it, then import it.
+- **Get themes**: opens the [theme website](https://backglance.kyosweb.com/themes/) in your browser. Download a theme there and unzip it, then import it.
 - **Import theme**: pick the theme's `theme.json`. If the same folder has a `theme.css`, it is imported too. A theme with the same id is replaced.
 - **Open themes folder**: copy the theme's folder into it. The folder name must be the theme's id.
 
@@ -139,4 +139,4 @@ The public variables and the `data-part` names are a promise: Backglance keeps t
 
 ## Share a theme
 
-To list your theme on the [theme website](https://hindsight.kyosweb.com/themes/), see [Themes](https://github.com/Tomotsugu-dev/backglance-plugins/blob/main/CONTRIBUTING.md#themes) in the backglance-plugins repository.
+To list your theme on the [theme website](https://backglance.kyosweb.com/themes/), see [Themes](https://github.com/Tomotsugu-dev/backglance-plugins/blob/main/CONTRIBUTING.md#themes) in the backglance-plugins repository.

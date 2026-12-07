@@ -15,8 +15,13 @@
     // /en/index.html 以 /en/ 提供，/en 自动跳到 /en/
     "html_handling": "auto-trailing-slash"
   },
-  // 正式域名。Cloudflare 自动维护 DNS 记录和证书
-  "routes": [{ "pattern": "hindsight.kyosweb.com", "custom_domain": true }],
+  // 正式域名。Cloudflare 自动维护 DNS 记录和证书。
+  // hindsight.kyosweb.com 是改名前的域名：挂在这里是为了保留它的 DNS 记录和证书，
+  // 访问它的请求由控制台里的跳转规则 301 到新域名（见 README 的「旧域名」）
+  "routes": [
+    { "pattern": "backglance.kyosweb.com", "custom_domain": true },
+    { "pattern": "hindsight.kyosweb.com", "custom_domain": true }
+  ],
   // hindsight.<账号子域>.workers.dev，用于验证和 PR 预览
   "workers_dev": true,
   "preview_urls": true

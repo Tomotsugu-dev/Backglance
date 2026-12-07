@@ -1,6 +1,6 @@
 # Backglance 官网
 
-`hindsight.kyosweb.com` 的全部内容：各语言 landing page、可交互的 web demo（`/demo/`）和功能文档站（`/docs/`）。
+`backglance.kyosweb.com` 的全部内容：各语言 landing page、可交互的 web demo（`/demo/`）和功能文档站（`/docs/`）。
 整站都是静态文件，发布在 Cloudflare Workers 静态资源上，从全球边缘节点直接响应，没有源站。
 
 ## 文件
@@ -53,7 +53,7 @@ npx wrangler dev --config web/wrangler.jsonc   # 按线上规则（_headers、40
 
 `.github/workflows/web.yml` 自动完成：
 
-- push 到 `main`：构建并发布到 `hindsight.kyosweb.com`，约 1–2 分钟生效。
+- push 到 `main`：构建并发布到 `backglance.kyosweb.com`，约 1–2 分钟生效。
 - 本仓库分支的 PR：上传预览版本，地址是 `<分支名>-hindsight.<账号子域>.workers.dev`，不影响线上。
 
 需要的仓库 secrets（Settings → Secrets and variables → Actions）：
@@ -71,6 +71,32 @@ npx wrangler deploy --config web/wrangler.jsonc
 ```
 
 回滚：Cloudflare 控制台 → Workers & Pages → hindsight → Deployments，选旧版本 Rollback；或 `npx wrangler rollback --config web/wrangler.jsonc`。
+
+### 旧域名
+
+`hindsight.kyosweb.com` 是改名前的域名。已经装好的旧版本 app（关于页的官网链接、外观页的「获取主题」）和别处贴出去的链接还在用它，所以不能停。
+
+- 它仍挂在这个 Worker 上（`wrangler.jsonc` 的 `routes`），Cloudflare 因此保留它的 DNS 记录和证书。
+- 访问它的请求由一条跳转规则 301 到 `backglance.kyosweb.com` 的同一路径，参数也带上。
+
+跳转规则不在仓库里，在 Cloudflare 控制台：`kyosweb.com` → Rules → Overview → Create rule → Redirect Rule。
+
+| 项 | 值 |
+|---|---|
+| When incoming requests match | Wildcard pattern |
+| Request URL | `http*://hindsight.kyosweb.com/*` |
+| Target URL | `https://backglance.kyosweb.com/${2}` |
+| Status code | 301 |
+
+`${2}` 是第二个 `*` 匹配到的部分，也就是路径和参数。
+
+验证：
+
+```bash
+curl -sI "https://hindsight.kyosweb.com/themes/?x=1" | grep -i "^HTTP\|^location"
+# HTTP/2 301
+# location: https://backglance.kyosweb.com/themes/?x=1
+```
 
 ## 修改清单
 
