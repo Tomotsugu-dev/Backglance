@@ -96,11 +96,13 @@
   display: block;
 }
 
+/* Opens to the right from just left of the icon. The icon follows a label at the left of the row:
+   a tip centered on it went past the left edge of the page, which cuts it off */
 .infoTip {
   position: absolute;
-  left: 50%;
+  left: -8px;
   bottom: calc(100% + 8px * var(--density));
-  transform: translateX(-50%) translateY(4px);
+  transform: translateY(4px);
   z-index: 10;
   width: max-content;
   max-width: 280px;
@@ -123,11 +125,12 @@
   text-align: left;
 }
 
+/* Points at the middle of the 18px icon */
 .infoTip::after {
   content: "";
   position: absolute;
   top: 100%;
-  left: 50%;
+  left: 17px;
   transform: translateX(-50%);
   border: 5px solid transparent;
   border-top-color: var(--surface-tooltip);
@@ -136,7 +139,7 @@
 .infoWrap:hover .infoTip,
 .infoWrap:focus-visible .infoTip {
   opacity: 1;
-  transform: translateX(-50%) translateY(0);
+  transform: translateY(0);
 }
 
 .description {
