@@ -218,6 +218,21 @@ pub enum Error {
     #[error("summary cancelled")]
     SummaryCancelled,
 
+    // ───────────── Downloads ─────────────
+    /// The server cannot send part of a file: it answered 200, not 206.
+    #[error("[RANGE_UNSUPPORTED] {0} does not support downloading part of a file")]
+    RangeUnsupported(String),
+
+    /// The downloaded bytes do not match the expected sha256. They were damaged or changed.
+    #[error(
+        "[CHECKSUM_MISMATCH] {url}: expected sha256 {expected}, the received bytes have sha256 {received}"
+    )]
+    ChecksumMismatch {
+        url: String,
+        expected: String,
+        received: String,
+    },
+
     // ───────────── Plugins ─────────────
     /// manifest.json is not valid JSON or breaks a rule.
     #[error("plugin manifest: {0}")]

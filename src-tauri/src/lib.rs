@@ -4,6 +4,7 @@ mod bootstrap;
 mod capture;
 mod commands;
 mod device;
+mod download;
 mod error;
 mod icons;
 mod island;
