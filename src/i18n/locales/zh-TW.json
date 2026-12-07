@@ -1268,6 +1268,7 @@
         "stageEngine": "AI 引擎",
         "stageRuntime": "推理庫",
         "downloading": "下載中… {{size}} MB",
+        "downloadingOf": "下載中… {{size}} / {{total}} MB",
         "verifying": "校驗中…",
         "extracting": "解壓中…",
         "done": "✓ 完成"

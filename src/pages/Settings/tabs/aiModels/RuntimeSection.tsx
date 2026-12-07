@@ -31,6 +31,7 @@ import { humanAccelLabel } from "../../../AISettings/shared/engineParams";
 import { localizeAiError } from "../../../../lib/aiErrors";
 import { logError, logWarn } from "../../../../lib/logger";
 import type { EngineStatusState } from "./useEngineStatus";
+import { progressShare } from "./progress";
 import legacy from "../../../AISettings/AISettings.module.css";
 import s from "./aiModels.module.css";
 
@@ -568,23 +569,34 @@ function DownloadSourceRow() {
 /** The engine or component download: a bar while bytes come in, then one line for checking and unpacking. */
 function EngineProgress({ progress }: { progress: EngineDownloadProgress }) {
   const { t } = useTranslation();
-  // 只涨不跌：事件偶尔乱序，数字往回跳很难看
-  const maxMbRef = useRef(0);
-  const currentMb = Math.round(progress.downloaded / 1024 / 1024);
-  if (currentMb > maxMbRef.current) maxMbRef.current = currentMb;
+  // 只涨不跌：事件偶尔乱序，数字和进度条往回跳很难看
+  const maxRef = useRef(0);
+  if (progress.downloaded > maxRef.current) maxRef.current = progress.downloaded;
   const stage = t(
     progress.stage === "runtime"
       ? "aiSettings.engine.progress.stageRuntime"
       : "aiSettings.engine.progress.stageEngine",
   );
   if (progress.phase === "downloading") {
+    const share = progressShare(maxRef.current, progress.total);
+    const size = Math.round(maxRef.current / 1024 / 1024);
     return (
       <div className={s.progress}>
         <div className={s.track}>
-          <div className={`${s.fill} ${s.fillUnknown}`} />
+          {share === null ? (
+            <div className={`${s.fill} ${s.fillUnknown}`} />
+          ) : (
+            <div className={s.fill} style={{ width: `${share * 100}%` }} />
+          )}
         </div>
         <span className={s.meta}>
-          {stage} · {t("aiSettings.engine.progress.downloading", { size: maxMbRef.current })}
+          {stage} ·{" "}
+          {share === null
+            ? t("aiSettings.engine.progress.downloading", { size })
+            : t("aiSettings.engine.progress.downloadingOf", {
+                size,
+                total: Math.round((progress.total ?? 0) / 1024 / 1024),
+              })}
         </span>
       </div>
     );

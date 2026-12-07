@@ -1270,6 +1270,7 @@
         "stageEngine": "AI エンジン",
         "stageRuntime": "ランタイム",
         "downloading": "ダウンロード中… {{size}} MB",
+        "downloadingOf": "ダウンロード中… {{size}} / {{total}} MB",
         "verifying": "検証中…",
         "extracting": "展開中…",
         "done": "✓ 完了"

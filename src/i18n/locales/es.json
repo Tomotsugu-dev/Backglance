@@ -1275,6 +1275,7 @@
         "stageEngine": "Motor de IA",
         "stageRuntime": "Runtime",
         "downloading": "Descargando… {{size}} MB",
+        "downloadingOf": "Descargando… {{size}} / {{total}} MB",
         "verifying": "Verificando…",
         "extracting": "Extrayendo…",
         "done": "✓ Completado"

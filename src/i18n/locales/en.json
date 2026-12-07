@@ -1275,6 +1275,7 @@
         "stageEngine": "AI engine",
         "stageRuntime": "Runtime",
         "downloading": "Downloading… {{size}} MB",
+        "downloadingOf": "Downloading… {{size}} / {{total}} MB",
         "verifying": "Verifying…",
         "extracting": "Extracting…",
         "done": "✓ Done"
