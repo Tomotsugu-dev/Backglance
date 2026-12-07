@@ -25,6 +25,7 @@
     "test:dropdown-text-browser": "node --test scripts/tests/dropdown-text.test.mjs",
     "test:layout-browser": "node --test scripts/tests/layout.test.mjs",
     "test:language-menu-browser": "node --test scripts/tests/sidebar-language-menu.test.mjs",
+    "test:settings-ai-browser": "node --test scripts/tests/settings-ai.test.mjs",
     "test:watch": "vitest",
     "preview": "vite preview",
     "build:demo": "vite build --config web/vite.config.ts",

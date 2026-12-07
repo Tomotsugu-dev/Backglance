@@ -230,20 +230,24 @@ async function openAiSummary(page, shot, labels) {
 }
 
 /**
- * 「AI 设置」页：侧栏里没有它，从「AI 总结」标题行的齿轮进去，落在「常规」。
- * shot.tab 为 general 时等「时段」那一行出来，其他标签再点过去。
+ * 「设置 → AI」：跟用户一样从「AI 总结」标题行的齿轮进去，落在「模型」子标签。
+ * shot.tab 为 summary、prompt 时再点到那个子标签；summary 时等「时段」那一行出来。
  */
 async function openAiSettings(page, shot, labels) {
   await disableAnimations(page);
   await page.getByRole("link", { name: labels.nav.items.aiSummary, exact: true }).click();
   await page.getByRole("button", { name: labels.aiSettings.title, exact: true }).click();
   await page
-    .getByRole("heading", { level: 1, name: labels.aiSettings.title, exact: true })
+    .getByRole("heading", { level: 1, name: labels.settings.pageTitle, exact: true })
     .waitFor();
-  if (shot.tab === "general") {
+  if (shot.tab && shot.tab !== "models") {
+    await page
+      .getByRole("navigation", { name: labels.settings.tabs.ai, exact: true })
+      .getByRole("link", { name: labels.settings.ai.tabs[shot.tab], exact: true })
+      .click();
+  }
+  if (shot.tab === "summary") {
     await page.getByText(labels.aiSettings.segments.rowLabel, { exact: true }).waitFor();
-  } else if (shot.tab) {
-    await page.getByRole("link", { name: labels.aiSettings.tabs[shot.tab], exact: true }).click();
   }
 }
 

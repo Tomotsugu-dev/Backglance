@@ -80,12 +80,12 @@ const SHOTS = [
   { doc: "ai-summary-and-chat", file: "daily-report", page: "aiSummary", ready: "HourlyChart" },
   // 「对话」：问一个问题，回答和来源出来后截图。
   { doc: "ai-summary-and-chat", file: "chat", page: "chat", questions: CHAT_QUESTIONS },
-  // 「AI 设置 → 常规」：只要时段划分，定时计划不要。滚到底，裁掉侧栏。
+  // 「设置 → AI → 总结」：只要时段划分，定时计划不要。滚到底，裁掉侧栏。
   {
     doc: "ai-configuration",
     file: "summary-settings",
     page: "aiSettings",
-    tab: "general",
+    tab: "summary",
     scrollToEnd: true,
     sections: ["aiSettings.segments.sectionTitle"],
   },
