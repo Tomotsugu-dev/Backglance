@@ -95,6 +95,8 @@ pub fn is_installed() -> Result<bool> {
 ///
 /// `progress` 的阶段和 [`super::binary::download`] 一样，只是没有 `Verifying`：
 /// sha256 在下载时就核对了。
+///
+/// 调用方要先停掉识别进程，理由同 [`delete`]：新文件要盖掉旧的 dll。
 pub async fn download<F>(sources: &DownloadSources, progress: F) -> Result<()>
 where
     F: FnMut(DownloadPhase, u64, Option<u64>) + Send,
@@ -108,15 +110,13 @@ where
     .await
 }
 
-/// 删除推理库安装目录。`commands::ai_binary::delete_binary` 同步调一下，
-/// 让"删 AI 引擎"按钮真的把 binary + runtime 一起清掉。
+/// 删除推理库安装目录。
+///
+/// 调用方要先停掉识别进程（[`crate::ai::ocr_supervisor::OcrSupervisor::stop_worker`]）：
+/// Windows 不让删正在被加载的 dll。
 pub async fn delete() -> Result<()> {
     let dir = install_root()?;
     if dir.exists() {
-        // 简单 remove_dir_all——dylib 不会被任何子进程锁住（ort 在主进程
-        // 用过就 dlopen 了，但 macOS / Linux unlink 已 mmap 文件无碍；
-        // Windows 上若主进程已 dlopen 会拒绝 unlink，那时让用户重启 app
-        // 后再删——这是 v1 简化策略）。
         std::fs::remove_dir_all(&dir).map_err(|e| Error::EngineBinary {
             stage: "cleanup",
             details: format!("remove_dir_all 失败: path={} err={e}", dir.display()),

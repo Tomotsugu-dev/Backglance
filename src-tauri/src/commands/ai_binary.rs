@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::ai::binary::{self, DownloadPhase};
 use crate::ai::engine::EngineSupervisor;
-use crate::ai::onnx_runtime;
+use crate::ai::{ocr_supervisor, onnx_runtime};
 
 /// 进度事件 payload。前端 listen 这条事件名拿到。
 #[derive(Debug, Clone, Serialize)]
@@ -97,6 +97,8 @@ pub async fn download_ocr_runtime(
         .await
         .map_err(String::from)?;
     let app_for_runtime = app.clone();
+    // 识别进程加载着旧文件，Windows 上不停掉它就换不了
+    let _stopped = ocr_supervisor::global().stop_worker().await;
     onnx_runtime::download(&cfg.download_sources, move |phase, downloaded, total| {
         emit_progress(&app_for_runtime, phase, downloaded, total, "runtime");
     })
@@ -104,10 +106,10 @@ pub async fn download_ocr_runtime(
     .map_err(Into::into)
 }
 
-/// 删除文字识别(OCR)组件。删除失败仅报错——可能因为 ort 已 dlopen 了 dll
-/// 而 Windows 拒 unlink,那时提示用户重启 app 后再删。
+/// 删除文字识别(OCR)组件。先停掉识别进程:Windows 不让删正在被加载的 dll。
 #[tauri::command]
 pub async fn delete_ocr_runtime() -> Result<(), String> {
+    let _stopped = ocr_supervisor::global().stop_worker().await;
     onnx_runtime::delete().await.map_err(String::from)
 }
 
