@@ -12,7 +12,7 @@ Change the interface language and theme, choose whether Backglance launches on s
 
 ## Interface Language
 
-Supports 简体中文, 繁體中文, English, 日本語, Português, and Español. Change the language in “Settings → General”, or cycle through languages with the button at the bottom of the sidebar. Changes take effect immediately.
+Supports 简体中文, 繁體中文, English, 日本語, Português, and Español. Change the language in “Settings → General”, or click the language button at the bottom of the sidebar and pick a language from the menu. Changes take effect immediately.
 
 Changing the interface language also changes the prompt language used for AI summaries.
 

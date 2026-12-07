@@ -52,13 +52,14 @@
   -webkit-mask-image: linear-gradient(to top, #000 0%, transparent 100%);
 }
 
+/* Like AppLayout, it does not cut off what leaves it: with icons only, the language menu is wider
+   than the sidebar and goes over the page */
 .sidebarHost {
   position: absolute;
   top: 0;
   left: 0;
   bottom: 0;
   width: var(--sb-current-width);
-  overflow: hidden;
   z-index: 4;
   filter: drop-shadow(8px 0 18px rgba(20, 20, 40, 0.06));
 }

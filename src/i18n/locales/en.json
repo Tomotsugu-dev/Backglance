@@ -80,7 +80,7 @@
       "resume": "Resume sync"
     },
     "language": {
-      "switchTo": "Switch to {{language}}"
+      "label": "Language"
     }
   },
   "windowControls": {

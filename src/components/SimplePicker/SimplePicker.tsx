@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState } from "react";
-import { Check, ChevronDown, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, ChevronsUpDown, type LucideIcon } from "lucide-react";
 import { usePicker } from "../../hooks/usePicker";
 import type { ControlSize } from "../Button/Button";
 import { menuSize, placeMenu, type MenuPlacement } from "./menuPlacement";
@@ -24,16 +24,25 @@ interface SimplePickerProps<T extends string> {
   /** Other texts the button is also wide enough for. Pickers in one section pass each other's
    * labels, so they are as wide as each other */
   widthLabels?: string[];
+  /** "select" is a box with the current option. "plain" shows `icon`, the current option and an
+   * arrow, and "icon" only `icon`: those two take their look from `className`, and need `icon`
+   * and `title` */
+  variant?: "select" | "plain" | "icon";
+  /** With "plain" or "icon": the look of the button */
+  className?: string;
 }
 
 /**
- * 通用下拉选择器，跟 DevicePicker 视觉完全一致（去掉了 tile / 设备图标）。
- * 用 string-typed value 做精确匹配，泛型 T 让调用方拿到 onChange 的精确类型。
+ * A dropdown that picks one of `options`. It looks like DevicePicker without the device tile.
  *
- * 展开/外点关闭/Esc 关闭抽到 [usePicker] hook。
+ * The values are strings and are compared exactly. `T` gives `onChange` the exact type.
+ * [usePicker] opens the menu, and closes it on a click outside or on Esc.
  *
- * The button carries `data-part="select"` and `data-size`, and the menu `data-part="menu"`, for
- * themes.
+ * With "plain" and "icon", the menu is as wide as its longest option and at least as wide as the
+ * button, and it lines up with the left side of the button.
+ *
+ * The select box carries `data-part="select"` and `data-size`, and the menu `data-part="menu"`,
+ * for themes. The other buttons carry no part: they take the look of the place they are in.
  */
 export function SimplePicker<T extends string>({
   value,
@@ -44,10 +53,13 @@ export function SimplePicker<T extends string>({
   size = "sm",
   title,
   widthLabels = [],
+  variant = "select",
+  className,
 }: SimplePickerProps<T>) {
   const { open, wrapRef, toggle, close } = usePicker();
   const current = options.find((o) => o.value === value);
   const [placement, setPlacement] = useState<MenuPlacement | null>(null);
+  const select = variant === "select";
 
   // 打开时按 trigger 在视口里的位置 + 估算菜单高度，决定向哪边展开、最多多高。
   // 避免靠底的 picker（如 AiModelsTab 的 ctxSize）或选项很多的 picker（如插件版本）
@@ -73,28 +85,51 @@ export function SimplePicker<T extends string>({
     <div className={styles.wrap} ref={wrapRef}>
       <button
         type="button"
-        className={`${styles.trigger} ${open ? styles.triggerOpen : ""}`}
+        className={
+          select
+            ? `${styles.trigger} ${open ? styles.triggerOpen : ""}`
+            : `${styles.plainTrigger} ${variant === "icon" ? styles.iconTrigger : ""} ${
+                className ?? ""
+              }`
+        }
         onClick={() => !disabled && toggle()}
         disabled={disabled}
         aria-haspopup="menu"
         aria-expanded={open}
         title={title}
         aria-label={title ? `${title}: ${current?.label ?? ""}` : undefined}
-        data-part="select"
-        data-size={size}
+        data-part={select ? "select" : undefined}
+        data-size={select ? size : undefined}
       >
-        {Icon ? <Icon strokeWidth={2} className={styles.icon} aria-hidden /> : null}
-        {/* 用 grid 让所有候选 label 占同一格，trigger 宽度跟着最宽的 label 走，
-            切换不抖。隐藏的 measure span 只撑宽，可见的 label 居中显示。 */}
-        <span className={styles.labelStack}>
-          <span className={styles.label}>{current?.label ?? ""}</span>
-          {[...new Set([...options.map((opt) => opt.label), ...widthLabels])].map((label) => (
-            <span key={label} className={styles.labelMeasure} aria-hidden>
-              {label}
+        {select ? (
+          <>
+            {Icon ? <Icon strokeWidth={2} className={styles.icon} aria-hidden /> : null}
+            {/* 用 grid 让所有候选 label 占同一格，trigger 宽度跟着最宽的 label 走，
+                切换不抖。隐藏的 measure span 只撑宽，可见的 label 居中显示。 */}
+            <span className={styles.labelStack}>
+              <span className={styles.label}>{current?.label ?? ""}</span>
+              {[...new Set([...options.map((opt) => opt.label), ...widthLabels])].map((label) => (
+                <span key={label} className={styles.labelMeasure} aria-hidden>
+                  {label}
+                </span>
+              ))}
             </span>
-          ))}
-        </span>
-        <ChevronDown strokeWidth={2} className={`${styles.chev} ${open ? styles.chevOpen : ""}`} />
+            <ChevronDown
+              strokeWidth={2}
+              className={`${styles.chev} ${open ? styles.chevOpen : ""}`}
+            />
+          </>
+        ) : (
+          <>
+            {Icon && <Icon strokeWidth={1.75} className={styles.plainIcon} aria-hidden />}
+            {variant === "plain" && (
+              <>
+                <span className={styles.plainLabel}>{current?.label ?? ""}</span>
+                <ChevronsUpDown strokeWidth={2} className={styles.plainChev} aria-hidden />
+              </>
+            )}
+          </>
+        )}
       </button>
 
       {open && (
@@ -102,6 +137,7 @@ export function SimplePicker<T extends string>({
           className={styles.menu}
           data-part="menu"
           data-direction={placement?.direction ?? "down"}
+          data-fit={select ? undefined : "options"}
           style={{ maxHeight: placement?.maxHeight }}
         >
           {options.map((opt) => (

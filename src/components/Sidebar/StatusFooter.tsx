@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowRightLeft, Coffee, Globe, Pause } from "lucide-react";
+import { Coffee, Globe, Pause } from "lucide-react";
 import { useSettings } from "../../state/settings";
 import { useLocale, LOCALE_OPTIONS } from "../../i18n/useLocale";
+import { SimplePicker } from "../SimplePicker/SimplePicker";
 import styles from "./StatusFooter.module.css";
 
 type CaptureStatus = "ok" | "idle" | "error";
@@ -66,16 +67,20 @@ export function StatusFooter({
     ? t(CAPTURE_TEXT_KEY[captureStatus])
     : t("sidebar.capture.resting");
 
-  // 当前与下一种语言（cycle 顺序按 LOCALE_OPTIONS 数组）
-  const currentIdx = Math.max(
-    0,
-    LOCALE_OPTIONS.findIndex((o) => o.value === locale),
-  );
-  const currentOption = LOCALE_OPTIONS[currentIdx];
-  const nextOption = LOCALE_OPTIONS[(currentIdx + 1) % LOCALE_OPTIONS.length];
-
   return (
     <div className={styles.footer}>
+      {/* With icons only, the button shows only the globe, and the menu is wider than the
+          sidebar: it goes over the page */}
+      <SimplePicker
+        variant={iconsOnly ? "icon" : "plain"}
+        icon={Globe}
+        className={`${styles.row} ${styles.languageRow}`}
+        title={t("sidebar.language.label")}
+        value={locale}
+        options={LOCALE_OPTIONS}
+        onChange={setLocale}
+      />
+
       <button
         className={`${styles.row} ${styles.captureRow} ${
           !inWorkHours ? styles.captureRowResting : ""
@@ -112,29 +117,6 @@ export function StatusFooter({
           <span className={`${styles.face} ${styles.faceHover}`}>
             <Pause size={12} strokeWidth={2} className={styles.pauseIcon} />
             <span className={styles.text}>{t("sidebar.capture.stop")}</span>
-          </span>
-        </span>
-      </button>
-
-      {/* 语言切换：点击循环到下一种语言（zh-CN → en → ja → zh-CN）；
-          hover 时上下 swap 显示目标语言名 */}
-      <button
-        className={`${styles.row} ${styles.langRow}`}
-        type="button"
-        onClick={() => setLocale(nextOption.value)}
-        title={t("sidebar.language.switchTo", { language: nextOption.label })}
-      >
-        <span className={styles.swap} aria-hidden>
-          {/* 当前语言态 */}
-          <span className={`${styles.face} ${styles.faceDefault}`}>
-            <Globe size={14} strokeWidth={1.75} className={styles.cloud} />
-            <span className={styles.text}>{currentOption.label}</span>
-          </span>
-
-          {/* hover 态：目标语言（cycle 中下一种） */}
-          <span className={`${styles.face} ${styles.langFaceTarget}`}>
-            <ArrowRightLeft size={14} strokeWidth={1.75} className={styles.cloud} />
-            <span className={styles.text}>{nextOption.label}</span>
           </span>
         </span>
       </button>

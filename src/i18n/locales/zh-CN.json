@@ -80,7 +80,7 @@
       "resume": "恢复同步"
     },
     "language": {
-      "switchTo": "切换到「{{language}}」"
+      "label": "语言"
     }
   },
   "windowControls": {
