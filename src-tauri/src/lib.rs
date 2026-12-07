@@ -165,7 +165,7 @@ pub fn run() {
 
             // ort load-dynamic 找 onnxruntime DLL 用（OCR 引擎依赖）。
             // 必须在任何 ONNX session 创建之前完成。
-            crate::ai::embedding_runtime::init_dylib_path();
+            crate::ai::onnx_runtime::init_dylib_path();
 
             tauri::async_runtime::block_on(async move {
                 // OCR worker 空闲回收器:持 Weak,app 活多久它跑多久;

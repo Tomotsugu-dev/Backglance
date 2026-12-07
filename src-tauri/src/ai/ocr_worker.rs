@@ -118,7 +118,7 @@ impl Watchdog {
 /// 都在本仓库内且有测试钉住,改动生成点必须同步这里。
 fn wire_code(e: &Error) -> ErrCode {
     match e {
-        Error::EmbeddingRuntimeMissing => ErrCode::RuntimeMissing,
+        Error::OnnxRuntimeMissing => ErrCode::RuntimeMissing,
         // "检测框数量异常"/"识别单元数量异常" = ocr.rs 的两道熔断(框数爆炸 /
         // 几何异常切出海量段):虽发生在推理后,但归责与解码失败同路——确定是
         // 这张图的问题,必须烧帧,否则毒帧无限重试堵死整个队列(issue #26)。
@@ -236,7 +236,7 @@ pub fn run_worker(fast: bool, parent_pid: Option<u32>) -> ! {
     #[cfg(not(unix))]
     let _ = parent_pid; // Windows 由 Job Object kill-on-close 兜底
 
-    super::embedding_runtime::init_dylib_path();
+    super::onnx_runtime::init_dylib_path();
 
     let engine = match if fast {
         OcrEngine::load_fast()
@@ -246,7 +246,7 @@ pub fn run_worker(fast: bool, parent_pid: Option<u32>) -> ! {
         Ok(e) => e,
         Err(e) => {
             let code = match &e {
-                Error::EmbeddingRuntimeMissing => ErrCode::RuntimeMissing,
+                Error::OnnxRuntimeMissing => ErrCode::RuntimeMissing,
                 Error::Io(_) => ErrCode::ModelsMissing,
                 _ => ErrCode::Engine,
             };

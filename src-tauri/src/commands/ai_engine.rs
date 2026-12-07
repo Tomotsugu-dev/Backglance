@@ -13,9 +13,9 @@ use crate::ai::config::{
     sanitize as sanitize_ai, AiConfig, ModelRef, Pick, Task, CLOUD_UNAVAILABLE_ERROR,
     NO_MODEL_ERROR,
 };
-use crate::ai::embedding_runtime::{self, RuntimeStatus};
 use crate::ai::engine::{EngineRuntimeStatus, EngineStartOverrides, EngineSupervisor};
 use crate::ai::job_guard::{self, JobInitState};
+use crate::ai::onnx_runtime::{self, RuntimeStatus};
 use crate::ai::platform::{self, VramInfo};
 use crate::commands::ai_endpoint::{self, test_ai_chat, test_ai_endpoint};
 use crate::repo::settings;
@@ -52,7 +52,7 @@ pub async fn get_engine_status(
     supervisor: State<'_, Arc<EngineSupervisor>>,
 ) -> Result<EngineStatusResp, String> {
     let binary = binary::status().map_err(String::from)?;
-    let embedding_runtime = embedding_runtime::status().map_err(String::from)?;
+    let embedding_runtime = onnx_runtime::status().map_err(String::from)?;
     let runtime = supervisor.status().await;
     let protection_degraded = match job_guard::init_state() {
         JobInitState::Ok => None,

@@ -172,8 +172,9 @@ pub enum Error {
 
     /// onnxruntime 动态库未安装——OCR 引擎首次加载时 dlopen 失败的"明确分类"错误。
     /// caller 应把这条往上抛到前端，前端弹框引导用户先下载推理库。
+    /// 前端靠这句文字认出它，改文字要同步改前端。
     #[error("embedding runtime missing")]
-    EmbeddingRuntimeMissing,
+    OnnxRuntimeMissing,
 
     /// 本机引擎被别的任务占着，这次要的模型或参数又不一样。
     #[error("[AI_RUN_BUSY] the local engine is in use by another task")]
@@ -476,7 +477,7 @@ mod tests {
         let timeout = Error::OAuthTimeout.to_string();
         let scope = Error::DriveScopeInsufficient.to_string();
         let cancelled = Error::SummaryCancelled.to_string();
-        let runtime_missing = Error::EmbeddingRuntimeMissing.to_string();
+        let runtime_missing = Error::OnnxRuntimeMissing.to_string();
 
         let all = [
             &not_signed_in,

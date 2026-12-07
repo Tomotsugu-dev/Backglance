@@ -15,7 +15,6 @@
 pub mod binary;
 pub mod config;
 pub mod download_sources;
-pub mod embedding_runtime;
 pub mod engine;
 pub mod features;
 pub mod gguf;
@@ -31,6 +30,7 @@ pub mod ocr_supervisor;
 #[cfg(target_os = "macos")]
 pub mod ocr_vision;
 pub mod ocr_worker;
+pub mod onnx_runtime;
 pub mod platform;
 pub mod policy;
 pub mod prompt;

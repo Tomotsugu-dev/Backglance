@@ -72,7 +72,7 @@ pub fn dylib_path() -> Result<PathBuf> {
 /// 让 ort 的 load-dynamic feature 在 dlopen 时定位到正确路径（OCR 引擎依赖）。
 ///
 /// 文件不存在 → 不设环境变量、log info 提示；OCR 首次调用会返回
-/// [`Error::EmbeddingRuntimeMissing`]，前端弹框引导下载。
+/// [`Error::OnnxRuntimeMissing`]，前端弹框引导下载。
 pub fn init_dylib_path() {
     let path = match dylib_path() {
         Ok(p) => p,

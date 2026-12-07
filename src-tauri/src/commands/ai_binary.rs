@@ -10,8 +10,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::ai::binary::{self, DownloadPhase};
-use crate::ai::embedding_runtime;
 use crate::ai::engine::EngineSupervisor;
+use crate::ai::onnx_runtime;
 
 /// 进度事件 payload。前端 listen 这条事件名拿到。
 #[derive(Debug, Clone, Serialize)]
@@ -86,7 +86,7 @@ pub async fn download_ocr_runtime(
     // Windows 上 installed 已含 DirectML.dll 检查:旧 CPU 构建即使版本号
     // 相同也判未装,迁移场景必然走到下载。
     let runtime_ok = !force
-        && embedding_runtime::status()
+        && onnx_runtime::status()
             .map(|s| s.installed && s.installed_version.as_deref() == Some(s.current_pin.as_str()))
             .unwrap_or(false);
     if runtime_ok {
@@ -97,7 +97,7 @@ pub async fn download_ocr_runtime(
         .await
         .map_err(String::from)?;
     let app_for_runtime = app.clone();
-    embedding_runtime::download(&cfg.download_sources, move |phase, downloaded, total| {
+    onnx_runtime::download(&cfg.download_sources, move |phase, downloaded, total| {
         emit_progress(&app_for_runtime, phase, downloaded, total, "runtime");
     })
     .await
@@ -108,7 +108,7 @@ pub async fn download_ocr_runtime(
 /// 而 Windows 拒 unlink,那时提示用户重启 app 后再删。
 #[tauri::command]
 pub async fn delete_ocr_runtime() -> Result<(), String> {
-    embedding_runtime::delete().await.map_err(String::from)
+    onnx_runtime::delete().await.map_err(String::from)
 }
 
 fn emit_progress(

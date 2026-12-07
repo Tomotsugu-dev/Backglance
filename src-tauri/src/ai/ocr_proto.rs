@@ -198,7 +198,7 @@ impl WireMsg {
 /// (2026-07-17 实际发生:243 帧烧穿预算,截图随保留策略删除,不可恢复)。
 pub fn err_from_wire(code: ErrCode, msg: &str) -> crate::error::Error {
     match code {
-        ErrCode::RuntimeMissing => crate::error::Error::EmbeddingRuntimeMissing,
+        ErrCode::RuntimeMissing => crate::error::Error::OnnxRuntimeMissing,
         ErrCode::Decode | ErrCode::BadRequest => {
             crate::error::Error::Ocr(format!("worker: {msg} ({code:?})"))
         }
@@ -293,7 +293,7 @@ mod tests {
         ));
         assert!(matches!(
             err_from_wire(ErrCode::RuntimeMissing, "no ort"),
-            crate::error::Error::EmbeddingRuntimeMissing
+            crate::error::Error::OnnxRuntimeMissing
         ));
     }
 }

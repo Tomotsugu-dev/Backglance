@@ -222,7 +222,7 @@ fn is_infra_failure(e: &Error) -> bool {
     matches!(
         e,
         Error::OcrInfra(_)
-            | Error::EmbeddingRuntimeMissing
+            | Error::OnnxRuntimeMissing
             | Error::Io(_)
             | Error::Db(_)
             | Error::Sqlite(_)
@@ -958,7 +958,7 @@ mod tests {
             crate::storage::DbError::ConnectionClosed
         )));
         assert!(is_infra_failure(&Error::OcrInfra("worker 崩溃".into())));
-        assert!(is_infra_failure(&Error::EmbeddingRuntimeMissing));
+        assert!(is_infra_failure(&Error::OnnxRuntimeMissing));
         // 这张图本身的问题:该扣就扣
         assert!(!is_infra_failure(&Error::Ocr("图片解码失败".into())));
     }

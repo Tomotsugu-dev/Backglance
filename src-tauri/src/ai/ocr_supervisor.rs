@@ -368,7 +368,7 @@ impl OcrSupervisor {
                     }
                     MsgKind::Fatal { code, msg } => {
                         return Err(match code {
-                            ErrCode::RuntimeMissing => Error::EmbeddingRuntimeMissing,
+                            ErrCode::RuntimeMissing => Error::OnnxRuntimeMissing,
                             _ => Error::OcrInfra(format!("worker 启动失败: {msg}")),
                         });
                     }
@@ -801,7 +801,7 @@ mod tests {
         }));
         let err = s.recognize(Path::new("/x/a.jpg")).await.unwrap_err();
         assert!(
-            matches!(err, Error::EmbeddingRuntimeMissing),
+            matches!(err, Error::OnnxRuntimeMissing),
             "runtime 缺失保持原有类型,设置页的引导 UI 靠它识别: {err}"
         );
     }
