@@ -19,15 +19,6 @@ function stubLocalStorage(entries: Record<string, string>) {
   return store;
 }
 
-it("shows no 「新」 badge on a first visit: the plugins count as seen", async () => {
-  stubLocalStorage({});
-
-  await import("./ui-state-demo");
-
-  const { getUiState } = await import("@app/state/uiState");
-  expect(getUiState("hindsight.plugins.seen")).toBe("1");
-});
-
 it("keeps what the visitor saved on an earlier visit", async () => {
   stubLocalStorage({ "hindsight.sidebar.style": "icons" });
 

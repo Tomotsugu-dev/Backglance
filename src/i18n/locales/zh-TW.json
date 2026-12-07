@@ -2059,7 +2059,6 @@
     }
   },
   "plugins": {
-    "newBadge": "新",
     "loading": "正在讀取外掛清單…",
     "loadFailed": "讀不到外掛清單：{{error}}",
     "working": "處理中…",

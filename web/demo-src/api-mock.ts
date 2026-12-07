@@ -778,7 +778,6 @@ export const api = {
   },
   // 导出报告时没有图标，退回分类色
   getAppIconDataUrl: async (_processName: string): Promise<string | null> => null,
-  setPluginsBadge: async (_show: boolean): Promise<void> => {},
   // "ready" 时页面不显示 GNOME 扩展的提示
   getGnomeExtensionStatus: async (): Promise<GnomeExtensionStatus> => "ready",
   enableGnomeExtension: async (): Promise<GnomeExtensionStatus> => "ready",
