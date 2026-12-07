@@ -14,8 +14,8 @@ Backglance permite configurar modelos locales y una API en la nube para usar mod
 
 Los modelos locales se ejecutan en tu ordenador. Backglance adapta la configuración a tu equipo:
 
-1. **Selección automática del motor:** Ve a «Ajustes de IA → Motor» y pulsa el botón de descarga. El sistema detecta tu hardware (como Mac Metal o NVIDIA CUDA) y descarga el motor de aceleración más adecuado, sin necesidad de instalar controladores manualmente.
-2. **Descarga de modelos recomendados:** En «Ajustes de IA → Modelos», descarga el modelo recomendado que se ajuste a tus necesidades.
+1. **Selección automática del motor:** Ve a «Ajustes → IA → Modelos» y pulsa el botón de descarga en Entorno. El sistema detecta tu hardware (como Mac Metal o NVIDIA CUDA) y descarga el motor de aceleración más adecuado, sin necesidad de instalar controladores manualmente.
+2. **Descarga de modelos recomendados:** En «Ajustes → IA → Modelos», descarga el modelo recomendado que se ajuste a tus necesidades.
 3. **Aplicación de los parámetros óptimos:** El sistema calcula automáticamente los parámetros más estables según la memoria de vídeo de tu ordenador.
 
 Puedes elegir un modelo de la lista, importar un archivo GGUF propio o introducir la dirección de un repositorio de Hugging Face para descargarlo. Los motores y modelos se descargan de las fuentes oficiales de forma predeterminada; si hay problemas de acceso, puedes usar un espejo.
@@ -35,11 +35,12 @@ Los servicios en la nube solo reciben texto; las imágenes de las capturas no se
 Backglance usa estos ajustes para generar los informes.
 
 <p align="center">
-    <img src="./imgs/ai-configuration/summary-settings.png" alt="Ajustes de IA: tramos horarios y filtros">
+    <img src="./imgs/ai-configuration/summary-settings.png" alt="Ajustes → IA → Resúmenes: tramos horarios">
     <br />
-    Ajustes de IA → General
+    Ajustes → IA → Resúmenes
 </p>
 
+- **Modelos de los informes:** Elígelos en la parte superior de la página Resumen de IA, uno para el diario y otro para el semanal. Los informes programados también los usan.
 - **Tramos horarios:** Divide el día en intervalos para que la IA resuma cada uno.
 - **Analizar estas categorías:** Elige las categorías de aplicaciones que se incluirán en los informes.
 - **Sobre ti:** Opcional; indica a qué te dedicas para adaptar los resúmenes.
@@ -49,8 +50,8 @@ Backglance usa estos ajustes para generar los informes.
 
 | Elemento | Predeterminado | Descripción |
 | --- | --- | --- |
-| Motor de IA local | Sin instalar | Se descarga en «Ajustes de IA → Motor»; ocupa unos 16–605 MB, según el sistema y la tarjeta gráfica |
-| Fuentes de descarga | Oficiales | Descarga desde Hugging Face y GitHub; si hay problemas de acceso, puedes cambiar a un espejo en «Ajustes de IA → Motor» |
+| Motor de IA local | Sin instalar | Se descarga en «Ajustes → IA → Modelos → Entorno»; ocupa unos 16–605 MB, según el sistema y la tarjeta gráfica |
+| Fuentes de descarga | Oficiales | Descarga desde Hugging Face y GitHub; si hay problemas de acceso, puedes cambiar a un espejo en «Ajustes → IA → Modelos → Entorno» |
 | Memoria de la IA | Se libera tras 2 minutos de inactividad | Tras finalizar una tarea y unos 2 minutos sin uso, se detiene automáticamente y libera la RAM y la memoria de vídeo |
 | Tramos para los resúmenes | 5 tramos | 0–6, 6–9, 9–12, 12–18 y 18–24 h; se pueden modificar |
-| Categorías de aplicaciones analizadas | Todas excepto «Otros» | Solo se incluyen las aplicaciones de estas categorías. Las de «Otros» (incluidas las que aún no tienen categoría) quedan fuera; se ajusta en «Ajustes de IA → General → Filtros» |
+| Categorías de aplicaciones analizadas | Todas excepto «Otros» | Solo se incluyen las aplicaciones de estas categorías. Las de «Otros» (incluidas las que aún no tienen categoría) quedan fuera; se ajusta en «Ajustes → IA → Resúmenes → Acceso de IA por categoría» |
