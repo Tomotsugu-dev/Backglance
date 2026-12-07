@@ -12,7 +12,6 @@ import { useCaptureStatus } from "../../hooks/useCaptureStatus";
 import { api, type AuthState } from "../../api/hindsight";
 import { usePluginPages } from "../../state/pluginPages";
 import { usePluginIcons } from "../../state/pluginIcons";
-import { usePluginsSeen } from "../../state/pluginsSeen";
 import { loadSyncStatus, setSyncPaused, useSyncPaused } from "../../state/syncPaused";
 import { getStoredSidebarStyle, subscribeTheme } from "../../lib/theme";
 import logoUrl from "../../assets/logo-small.svg";
@@ -39,7 +38,6 @@ export function Sidebar() {
   const navigate = useNavigate();
   const { t, i18n } = useTranslation();
   const { status, toggle } = useCaptureStatus();
-  const pluginsSeen = usePluginsSeen();
   // Only pages that open in the main window are here; the others open in their own window from the
   // settings
   const pluginPages = (usePluginPages() ?? []).filter((p) => p.opensIn === "main");
@@ -179,7 +177,7 @@ export function Sidebar() {
     measure();
     // Fonts load after the first render and change the text widths, so measure again
     void document.fonts?.ready.then(measure).catch(() => {});
-  }, [i18n.language, pluginsSeen, sidebarStyle]);
+  }, [i18n.language, sidebarStyle]);
 
   const logo = (
     <img className={styles.logoMark} src={logoUrl} alt="" aria-hidden draggable={false} />
@@ -256,11 +254,6 @@ export function Sidebar() {
                       color={item.color}
                       end={item.end}
                       title={iconsOnly ? t(item.labelKey) : undefined}
-                      badge={
-                        item.path === ROUTES.settings && !pluginsSeen
-                          ? t("plugins.newBadge")
-                          : undefined
-                      }
                     />
                   ))}
                 </div>

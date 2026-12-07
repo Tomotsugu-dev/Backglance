@@ -2059,7 +2059,6 @@
     }
   },
   "plugins": {
-    "newBadge": "新",
     "loading": "正在读取插件列表…",
     "loadFailed": "读不到插件列表：{{error}}",
     "working": "处理中…",

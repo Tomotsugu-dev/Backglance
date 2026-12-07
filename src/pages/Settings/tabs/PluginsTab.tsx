@@ -31,7 +31,6 @@ import {
   type OnlineVersion,
   type OpensIn,
 } from "../../../api/plugins";
-import { markPluginsSeen } from "../../../state/pluginsSeen";
 import { usePluginIcons } from "../../../state/pluginIcons";
 import { logError } from "../../../lib/logger";
 import { pickDescription } from "../../../utils/pickDescription";
@@ -101,8 +100,6 @@ export default function PluginsTab() {
   const [editing, setEditing] = useState<string | null>(null);
   const [uninstalling, setUninstalling] = useState<InstalledPlugin | null>(null);
   const [deleteData, setDeleteData] = useState(false);
-
-  useEffect(() => markPluginsSeen(), []);
 
   const load = useCallback(() => {
     pluginsApi

@@ -2064,7 +2064,6 @@
     }
   },
   "plugins": {
-    "newBadge": "Novo",
     "loading": "Carregando plugins…",
     "loadFailed": "Não foi possível carregar os plugins: {{error}}",
     "working": "Processando…",
