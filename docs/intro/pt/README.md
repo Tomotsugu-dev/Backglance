@@ -48,7 +48,7 @@
 ## Prévia da interface
 
 <p align="center">
-  <video src="https://github.com/user-attachments/assets/5103236c-09ca-4f02-8fdc-b250160abc85" controls muted autoplay loop playsinline width="800"></video>
+  <video src="https://github.com/user-attachments/assets/1eb90eec-c2a2-43da-acee-aa6e522b58a1" controls muted autoplay loop playsinline width="800"></video>
 </p>
 <p align="center">
   <sub><b>Prévia do app</b> · As interações principais do Backglance em 1 minuto</sub>

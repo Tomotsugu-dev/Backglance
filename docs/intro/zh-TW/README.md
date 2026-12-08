@@ -48,7 +48,7 @@
 ## 介面預覽
 
 <p align="center">
-  <video src="https://github.com/user-attachments/assets/ce2ec848-a095-4c07-afac-c1b764f4862b" controls muted autoplay loop playsinline width="800"></video>
+  <video src="https://github.com/user-attachments/assets/d68ede76-2d0a-4f53-a797-f19f2c5094ec" controls muted autoplay loop playsinline width="800"></video>
 </p>
 <p align="center">
   <sub><b>軟體預覽</b> · 1 分鐘看清 Backglance 的核心互動</sub>
