@@ -49,7 +49,7 @@
 ## Interface Preview
 
 <p align="center">
-  <video src="https://github.com/user-attachments/assets/d6009126-9f00-49fc-b974-9ce1d4e0bbbb" controls muted autoplay loop playsinline width="800"></video>
+  <video src="https://github.com/user-attachments/assets/47694268-c06a-4bc7-8817-8f134f951205" controls muted autoplay loop playsinline width="800"></video>
 </p>
 <p align="center">
   <sub><b>App preview</b> · Backglance's core interactions in 1 minute</sub>
