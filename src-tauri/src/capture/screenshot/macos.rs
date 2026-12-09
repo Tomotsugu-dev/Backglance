@@ -15,7 +15,7 @@
 //! 调用方应在 `tokio::spawn_blocking` 里跑——`SCScreenshotManager::capture_image`
 //! 内部用 dispatch_semaphore 同步等结果，单次 50-200ms 阻塞。
 
-use image::RgbaImage;
+use image::{RgbImage, RgbaImage};
 use screencapturekit::{
     screenshot_manager::SCScreenshotManager,
     shareable_content::SCShareableContent,
@@ -26,7 +26,7 @@ use crate::error::{Error, Result};
 
 /// Captures the frontmost app's window, or returns None when that fails or the foreground is no
 /// longer `expected_pid` (unless it is 0).
-pub(super) fn grab_focused(expected_pid: u32) -> Option<RgbaImage> {
+pub(super) fn grab_focused(expected_pid: u32) -> Option<RgbImage> {
     let pid = frontmost_pid()?;
     if expected_pid != 0 && pid != expected_pid {
         log::debug!(
@@ -35,7 +35,7 @@ pub(super) fn grab_focused(expected_pid: u32) -> Option<RgbaImage> {
         return None;
     }
     match capture_focused_window(pid) {
-        Ok(img) => Some(img),
+        Ok(img) => super::pixels::rgba_to_rgb(img),
         Err(e) => {
             log::debug!("ScreenCaptureKit screenshot failed: {e}");
             None
