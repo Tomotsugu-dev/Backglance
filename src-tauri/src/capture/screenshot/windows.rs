@@ -5,7 +5,7 @@ use std::mem;
 
 use image::RgbImage;
 use winapi::shared::minwindef::BOOL;
-use winapi::shared::windef::{HBITMAP, HDC, HWND};
+use winapi::shared::windef::{HBITMAP, HDC, HGDIOBJ, HWND};
 use winapi::um::dwmapi::DwmIsCompositionEnabled;
 use winapi::um::wingdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetCurrentObject,
@@ -41,6 +41,12 @@ pub(super) fn grab_focused(expected_pid: u32) -> Option<RgbImage> {
 ///
 /// 画布尺寸、客户区的位置、几种画法的先后，都照 xcap 0.4.1 的 `capture_window`，
 /// 截出来的范围跟以前一样。本进程感知 DPI，系统给的坐标已经是物理像素，不用再乘缩放比例。
+///
+/// 画不出来、读不全时返回 None，不把未定义的像素存下来。
+///
+/// # Safety
+///
+/// `hwnd` 必须是窗口句柄；窗口中途关掉只会让这里返回 None。
 unsafe fn capture_window(hwnd: HWND) -> Option<RgbImage> {
     let mut info: WINDOWINFO = mem::zeroed();
     info.cbSize = mem::size_of::<WINDOWINFO>() as u32;
@@ -48,6 +54,16 @@ unsafe fn capture_window(hwnd: HWND) -> Option<RgbImage> {
         return None;
     }
     let (window, client) = (info.rcWindow, info.rcClient);
+    let rect = Rect {
+        x: (client.left - window.left).max(0) as u32,
+        y: (client.top - window.top).max(0) as u32,
+        width: (client.right - client.left).max(0) as u32,
+        height: (client.bottom - client.top).max(0) as u32,
+    };
+    // 最小化的窗口客户区是空的，不用画
+    if rect.width == 0 || rect.height == 0 {
+        return None;
+    }
 
     let window_dc = WindowDc::get(hwnd)?;
     let (width, height) = bitmap_size(window_dc.dc)
@@ -58,24 +74,19 @@ unsafe fn capture_window(hwnd: HWND) -> Option<RgbImage> {
     let mem_dc = MemDc::new(window_dc.dc)?;
     let bitmap = Bitmap::new(window_dc.dc, width, height)?;
 
-    let previous = SelectObject(mem_dc.0, bitmap.0 as *mut _);
-    // TODO: 几种画法都失败时照样读出像素，位图内容是未定义的，跟 xcap 一样；应该跳过这一帧
-    draw(hwnd, mem_dc.0, window_dc.dc, width, height);
-    // GetDIBits 要求位图没有选进任何 DC
-    SelectObject(mem_dc.0, previous);
-
+    {
+        let _selected = Selected::new(mem_dc.0, bitmap.0)?;
+        if !draw(hwnd, mem_dc.0, window_dc.dc, width, height) {
+            return None;
+        }
+    }
+    // 到这里位图已经从 DC 里换出来了，GetDIBits 要求这样
     let buf = read_bgra(mem_dc.0, bitmap.0, width, height)?;
     // 读完就交还 GDI 位图，裁剪的时候只占一份内存
     drop(bitmap);
     drop(mem_dc);
     drop(window_dc);
 
-    let rect = Rect {
-        x: (client.left - window.left).max(0) as u32,
-        y: (client.top - window.top).max(0) as u32,
-        width: (client.right - client.left).max(0) as u32,
-        height: (client.bottom - client.top).max(0) as u32,
-    };
     crop_bgra_to_rgb(buf, width as u32, rect)
 }
 
@@ -111,9 +122,16 @@ unsafe fn draw(hwnd: HWND, mem_dc: HDC, window_dc: HDC, width: i32, height: i32)
     BitBlt(mem_dc, 0, 0, width, height, window_dc, 0, 0, SRCCOPY) != 0
 }
 
-/// 读出位图的像素：从上到下逐行，每个像素 4 字节，顺序是 B、G、R、A。
+/// 读出位图的像素：从上到下逐行，每个像素 4 字节，顺序是 B、G、R、A。没读满所有行就返回 None。
+///
+/// # Safety
+///
+/// `mem_dc` 和 `bitmap` 必须有效，`bitmap` 不能还选在任何 DC 里。
 unsafe fn read_bgra(mem_dc: HDC, bitmap: HBITMAP, width: i32, height: i32) -> Option<Vec<u8>> {
-    let len = width as usize * height as usize * 4;
+    let len = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(4)?;
     let mut info: BITMAPINFO = mem::zeroed();
     info.bmiHeader.biSize = mem::size_of::<BITMAPINFOHEADER>() as u32;
     info.bmiHeader.biWidth = width;
@@ -122,7 +140,8 @@ unsafe fn read_bgra(mem_dc: HDC, bitmap: HBITMAP, width: i32, height: i32) -> Op
     info.bmiHeader.biPlanes = 1;
     info.bmiHeader.biBitCount = 32;
     info.bmiHeader.biCompression = BI_RGB;
-    info.bmiHeader.biSizeImage = len as u32;
+    // 4 GiB 以上的画布这里写不下，跳过，也免得申请那么大的内存
+    info.bmiHeader.biSizeImage = u32::try_from(len).ok()?;
 
     let mut buf = vec![0u8; len];
     let lines = GetDIBits(
@@ -134,7 +153,7 @@ unsafe fn read_bgra(mem_dc: HDC, bitmap: HBITMAP, width: i32, height: i32) -> Op
         &mut info,
         DIB_RGB_COLORS,
     );
-    (lines != 0).then_some(buf)
+    (lines == height).then_some(buf)
 }
 
 /// 窗口的 DC，离开作用域时交还。
@@ -174,7 +193,7 @@ impl Drop for MemDc {
     }
 }
 
-/// GDI 位图，离开作用域时删掉；删之前必须已经从 DC 里换出来。
+/// GDI 位图，离开作用域时删掉；删之前必须已经从 DC 里换出来，见 [`Selected`]。
 struct Bitmap(HBITMAP);
 
 impl Bitmap {
@@ -188,5 +207,26 @@ impl Drop for Bitmap {
     fn drop(&mut self) {
         // SAFETY: 是 CreateCompatibleBitmap 建的，只删一次
         unsafe { DeleteObject(self.0 as *mut _) };
+    }
+}
+
+/// 选进 DC 的位图。离开作用域时把 DC 原来的对象换回去，任何一条返回路径都一样，
+/// 所以位图不会在还选着的时候被删掉。
+struct Selected {
+    dc: HDC,
+    previous: HGDIOBJ,
+}
+
+impl Selected {
+    unsafe fn new(dc: HDC, bitmap: HBITMAP) -> Option<Self> {
+        let previous = SelectObject(dc, bitmap as HGDIOBJ);
+        (!previous.is_null()).then_some(Self { dc, previous })
+    }
+}
+
+impl Drop for Selected {
+    fn drop(&mut self) {
+        // SAFETY: 换回的是这个结构体换下来的那个对象，只换一次
+        unsafe { SelectObject(self.dc, self.previous) };
     }
 }
