@@ -22,6 +22,16 @@ use super::MemoryHandle;
 /// 消化 1-2 帧,准实时且开销平滑。
 const TICK_SECS: u64 = 60;
 
+/// Drops the resident pipeline, and ends the shared OCR worker when no other batch is running.
+///
+/// It acts only when it holds a pipeline, so calling it again changes nothing. When a batch is
+/// running, that batch ends the worker when it finishes.
+async fn release_pipe(pipe: &mut Option<digest::Pipeline>) {
+    if pipe.take().is_some() && !digest::is_running() {
+        crate::ai::ocr_supervisor::global().stop().await;
+    }
+}
+
 /// 常驻消化控制器——tauri managed state。start/stop 幂等。
 #[derive(Default)]
 pub struct ResidentOcr {
@@ -51,6 +61,7 @@ impl ResidentOcr {
             loop {
                 for _ in 0..TICK_SECS {
                     if stop_for_task.load(Ordering::Relaxed) {
+                        release_pipe(&mut pipe).await;
                         log::info!("resident OCR stopped, engine freed");
                         return;
                     }
@@ -59,7 +70,7 @@ impl ResidentOcr {
                 // The memory database is off (the migration failed): free the engine, recognize
                 // nothing
                 let Some(db) = mem.get() else {
-                    pipe = None;
+                    release_pipe(&mut pipe).await;
                     continue;
                 };
                 // On battery power, recognize nothing in this tick and free the engine (about
@@ -69,7 +80,7 @@ impl ResidentOcr {
                         log::info!("on battery power, resident OCR paused until plugged in");
                         was_on_ac = false;
                     }
-                    pipe = None;
+                    release_pipe(&mut pipe).await;
                     continue;
                 }
                 if !was_on_ac {
@@ -130,5 +141,78 @@ impl ResidentOcr {
         } else {
             self.stop().await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::ai::download_sources::DownloadSources;
+    use crate::ai::ocr_supervisor::live_workers_after;
+
+    /// 真机:丢掉常驻的管线时,worker 子进程在 10 秒内退出。
+    ///
+    /// 跑法(先 cargo build 出 app):
+    /// ```text
+    /// HINDSIGHT_OCR_WORKER_EXE=target/debug/hindsight \
+    ///   cargo test --lib release_pipe -- --ignored --nocapture --test-threads=1
+    /// ```
+    #[tokio::test]
+    #[ignore = "要先 cargo build 出 app,测试才能拉起 OCR 子进程;手动跑,命令见注释"]
+    async fn release_pipe_ends_the_worker() {
+        assert!(
+            std::env::var_os("HINDSIGHT_OCR_WORKER_EXE").is_some(),
+            "必须设置 HINDSIGHT_OCR_WORKER_EXE 指向 app 二进制(cargo test 的 current_exe 是测试壳)"
+        );
+        let _g = digest::drain_lock().await;
+        let mut pipe = Some(
+            digest::Pipeline::new(&DownloadSources::default())
+                .await
+                .expect("管线应能加载"),
+        );
+        assert_eq!(
+            live_workers_after(Duration::ZERO).await.len(),
+            1,
+            "管线加载后应有一个 worker"
+        );
+
+        release_pipe(&mut pipe).await;
+
+        assert!(pipe.is_none());
+        let live = live_workers_after(Duration::from_secs(10)).await;
+        assert!(live.is_empty(), "worker 应已退出,还活着的: {live:?}");
+    }
+
+    /// 真机:别的批在跑时,只丢管线、不停 worker。跑法同上。
+    #[tokio::test]
+    #[ignore = "要先 cargo build 出 app,测试才能拉起 OCR 子进程;手动跑,命令见注释"]
+    async fn release_pipe_leaves_the_worker_to_a_running_batch() {
+        assert!(
+            std::env::var_os("HINDSIGHT_OCR_WORKER_EXE").is_some(),
+            "必须设置 HINDSIGHT_OCR_WORKER_EXE 指向 app 二进制(cargo test 的 current_exe 是测试壳)"
+        );
+        let _g = digest::drain_lock().await;
+        let mut pipe = Some(
+            digest::Pipeline::new(&DownloadSources::default())
+                .await
+                .expect("管线应能加载"),
+        );
+        // 占住批权,模拟手动批正在跑
+        let batch = digest::hold(Duration::from_secs(1))
+            .await
+            .expect("应能占住批权");
+
+        release_pipe(&mut pipe).await;
+
+        assert!(pipe.is_none());
+        assert_eq!(
+            live_workers_after(Duration::from_secs(2)).await.len(),
+            1,
+            "有批在跑时不该停 worker"
+        );
+        drop(batch);
+        crate::ai::ocr_supervisor::global().stop().await;
     }
 }

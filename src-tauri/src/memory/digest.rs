@@ -362,7 +362,8 @@ impl Pipeline {
     }
 }
 
-/// 消化积压(批量模式,手动触发):全速引擎 → 清空登记簿 → 引擎随返回释放。
+/// Digests the waiting frames in one batch: starts a full-speed worker, clears the backlog, then
+/// ends the worker, whether the batch succeeded, was stopped or failed.
 ///
 /// 已在跑时直接返回错误(单实例);任何单帧错误只降级(标失败重试),
 /// 只有引擎级错误(模型加载失败等)才中断整批。
@@ -387,7 +388,11 @@ pub async fn run(
     };
     let mut pipe = Pipeline::new_fast(sources).await?;
     let external = AtomicBool::new(false);
-    drain_inner(mem, &mut pipe, &external).await
+    let report = drain_inner(mem, &mut pipe, &external).await;
+    // Stop the worker before _guard is released, so a batch that starts next does not lose its
+    // new worker
+    crate::ai::ocr_supervisor::global().stop().await;
+    report
 }
 
 /// 消化核心:取待处理帧 → OCR → L3 折叠 → (视觉帧)L4 聚簇 → 记账,
@@ -1609,5 +1614,49 @@ mod tests {
         assert!(report.processed > 0, "至少消化了一帧");
         assert!(sessions > 0 && lines > 0);
         assert!(hits > 0, "今天屏幕上出现过的词应能搜到");
+    }
+
+    /// 真机:批量跑完,不论这帧成败,worker 子进程在 10 秒内退出。
+    ///
+    /// 跑法(先 cargo build 出 app):
+    /// ```text
+    /// HINDSIGHT_OCR_WORKER_EXE=target/debug/hindsight \
+    /// HINDSIGHT_TEST_IMG=<任一截图路径> \
+    ///   cargo test --lib batch_ends_its_worker_when_done -- --ignored --nocapture
+    /// ```
+    #[tokio::test]
+    #[ignore = "要先 cargo build 出 app、给一张截图,测试才能拉起 OCR 子进程;手动跑,命令见注释"]
+    async fn batch_ends_its_worker_when_done() {
+        let Ok(img) = std::env::var("HINDSIGHT_TEST_IMG") else {
+            eprintln!("未设置 HINDSIGHT_TEST_IMG,跳过");
+            return;
+        };
+        assert!(
+            std::env::var_os("HINDSIGHT_OCR_WORKER_EXE").is_some(),
+            "必须设置 HINDSIGHT_OCR_WORKER_EXE 指向 app 二进制(cargo test 的 current_exe 是测试壳)"
+        );
+        // 真机测试出错时要看到 warn 日志才知道是哪一环
+        let _ = env_logger::builder().is_test(true).try_init();
+        let _g = drain_lock().await;
+        let mem = MemoryDb::open_in_memory().await.unwrap();
+        reg(&mem, &img, "2026-12-12T10:00:00+09:00", "真机").await;
+
+        let report = run(
+            &mem,
+            &crate::ai::download_sources::DownloadSources::default(),
+        )
+        .await
+        .expect("批量识别应成功");
+        // 测试编译下单帧超时只有 500ms,真 worker 的第一帧可能超时被跳过;
+        // 这里只要求这帧确实送到了 worker,成败都算
+        assert_eq!(
+            report.processed + report.infra_skipped,
+            1,
+            "这帧应送到了 worker: {report:?}"
+        );
+
+        let live =
+            crate::ai::ocr_supervisor::live_workers_after(std::time::Duration::from_secs(10)).await;
+        assert!(live.is_empty(), "批跑完 worker 应已退出,还活着的: {live:?}");
     }
 }
