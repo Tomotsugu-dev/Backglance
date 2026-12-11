@@ -140,8 +140,8 @@ PreventUserIdleDisplaySleep / Windows CallNtPowerInformation 的 ES_DISPLAY_REQU
 
 引擎(可替换抽象,一侧一实现):
 
-- **Windows:PP-OCRv5(ONNX)**——单模型原生识别简中/繁中/英/日,混排页直接认,
-  **无语言检测环节**;跑在既有 onnxruntime(嵌入模型同款)上,模型 ~20MB 走既有
+- **Windows:PP-OCRv6 small(ONNX)**——单模型原生识别简中/繁中/英/日,混排页直接认,
+  **无语言检测环节**;跑在既有 onnxruntime(嵌入模型同款)上,模型 ~31MB 走既有
   HF 下载管道;输出置信度 + 行框(系统 OCR 两者皆无)。小语种(韩文/西里尔等)
   = 换装对应识别模型文件,管线不动。
 - **macOS:Vision**——原生多语言列表 + 自动检测;设 `minimumTextHeight = 0`
@@ -283,7 +283,7 @@ CREATE TABLE attach_map (
 
 已落地形态(与原设计的差异:进程内任务而非独立子进程;子进程化时把内存互斥换文件锁即可):
 
-- **形态**:进程内消化任务(`memory/digest.rs`)。OCR(PP-OCRv5)跑 onnxruntime
+- **形态**:进程内消化任务(`memory/digest.rs`)。OCR(PP-OCRv6 small)跑 onnxruntime
   (Windows 注册 DirectML,任何 DX12 GPU 可加速,失败自动回退 CPU)。
   内存 AtomicBool 单实例互斥;单帧失败标记重试(上限 3 次)后跳过,
   不让整批消化卡死在一帧上。
@@ -374,7 +374,7 @@ guarded agent loop(护栏:步数上限/重复调用去重/降级阶梯/引用绑
 
 | 参数 | 值 | 依据 |
 |---|---|---|
-| 引擎 | Windows = PP-OCRv5(ONNX,复用 onnxruntime);mac = Vision | 单模型简中/繁中/英/日混排直认,无语言检测环节 |
+| 引擎 | Windows = PP-OCRv6 small(ONNX,复用 onnxruntime);mac = Vision | 单模型简中/繁中/英/日混排直认,无语言检测环节 |
 | OCR 输入 | 存档整图直喂 | mac 需设 `minimumTextHeight=0`(P2 复测项) |
 | 输入下限 | 原生渲染 ≥16px 物理文字 | 13px 即使无损也仅 27-33%;16px 为 99% |
 | 识别质量评法 | 句子还原率(逐字地面真值) | 字符数/字多者为基准均已证伪 |
