@@ -259,8 +259,11 @@ impl OcrSupervisor {
         }
     }
 
-    /// 停 worker(app 退出钩子用)。拿不到锁(有请求在飞)就不硬等——
-    /// 父进程退出时管道关闭,worker 读到 EOF 自会退,这里只是提前一点。
+    /// Stops the current OCR worker. The next request starts a new one when needed.
+    ///
+    /// It waits at most 500 ms for the lock. A timeout means a request is still being recognized:
+    /// this call then does nothing, and the idle check ends the worker later. When the app exits,
+    /// the pipe closes, and the worker reads EOF and exits by itself.
     pub async fn stop(&self) {
         match tokio::time::timeout(Duration::from_millis(500), self.inner.lock()).await {
             Ok(mut inner) => {
@@ -554,6 +557,35 @@ fn spawn_process(fast: bool, logs: Arc<LogRing>) -> Result<Link> {
         pid,
         dirty: false,
     })
+}
+
+/// 测试用:等本进程拉起的 OCR worker 子进程全部退出,最多等 `timeout`;
+/// 返回到时还活着的 pid(僵尸进程不算)。真机 `#[ignore]` 测试用来确认
+/// worker 真的退出了,而不只是父进程这边丢了链接。
+#[cfg(test)]
+pub(crate) async fn live_workers_after(timeout: Duration) -> Vec<u32> {
+    let me = sysinfo::get_current_pid().expect("取不到当前进程 pid");
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let mut sys = sysinfo::System::new();
+        sys.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::All,
+            true,
+            sysinfo::ProcessRefreshKind::new().with_cmd(sysinfo::UpdateKind::Always),
+        );
+        let live: Vec<u32> = sys
+            .processes()
+            .values()
+            .filter(|p| p.parent() == Some(me))
+            .filter(|p| p.status() != sysinfo::ProcessStatus::Zombie)
+            .filter(|p| p.cmd().iter().any(|a| a.to_str() == Some("--ocr-worker")))
+            .map(|p| p.pid().as_u32())
+            .collect();
+        if live.is_empty() || std::time::Instant::now() >= deadline {
+            return live;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 #[cfg(test)]
