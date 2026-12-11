@@ -1,20 +1,18 @@
-//! PP-OCRv5(ONNX)文字识别引擎——屏幕记忆 L2 的誊写员。
+//! PaddleOCR(ONNX)文字识别引擎——屏幕记忆 L2 的誊写员。
 //!
 //! 单模型原生识别 简中/繁中/英/日,混排直认,无语言检测环节
 //! (docs/design/screen-memory.md §3 L2)。det(文本检测) + rec(行识别)两个
 //! ONNX 会话,跑在与嵌入模型同一个 onnxruntime(load-dynamic)上。
 //!
-//! 模型文件(det.onnx / rec.onnx / dict.txt)放在 `<data_root>/ai/ocr/`,
-//! 来源:HuggingFace `PaddlePaddle/PP-OCRv5_mobile_{det,rec}_onnx` + PaddleOCR
-//! 官方 `ppocrv5_dict.txt`。由消化 worker 首跑时下载(见 memory::digest)。
+//! 用哪套模型、文件放在哪个目录、从哪下载,见 [`crate::ai::ocr_model`]。
+//! 由消化 worker 首跑时下载(见 memory::digest)。
 //!
 //! 预处理/后处理参数来自官方 inference.yml:
 //! - det:BGR、mean/std ImageNet、缩放长边 ≤ [`DET_LIMIT_SIDE`] 且宽高取整到 /32;
-//!   DB 后处理 thresh=0.3 / box_thresh=0.6 / unclip=1.5
+//!   DB 后处理的三个阈值随模型走(`OcrModel`)
 //! - rec:BGR、(x/255−0.5)/0.5、高 48 宽动态(≤3200,超长行切段分别识别)
 //! - CTC:类 0 = blank,1..=N → dict[i−1],N+1 → 空格
 
-use std::path::PathBuf;
 use std::sync::Mutex;
 
 use image::{DynamicImage, RgbImage};
@@ -22,6 +20,7 @@ use ndarray::Array4;
 use ort::session::Session;
 use ort::value::TensorRef;
 
+use crate::ai::ocr_model::OcrModel;
 use crate::error::{Error, Result};
 
 /// det 输入长边上限。官方运营点 960 面向照片;屏幕截图上小字(14-16px)在 960
@@ -48,10 +47,6 @@ fn det_limit_side(tier: RecTier) -> u32 {
         _ => DET_LIMIT_SIDE,
     }
 }
-/// DB 二值化阈值 / 框置信度阈值 / 扩框比(官方 inference.yml 定案)
-const DET_THRESH: f32 = 0.3;
-const DET_BOX_THRESH: f32 = 0.6;
-const DET_UNCLIP: f32 = 1.5;
 /// det 输出框数熔断线。真实屏幕文字至多几百行(4K 全屏小字号终端 ~200 行,
 /// 密集表格几百行),超过它几乎必然是检测器对大面积纹理的误检爆炸——
 /// 实测一张 1328×826 的游戏海面截图(细密波纹)误检出的框让 prepare_units
@@ -138,13 +133,6 @@ pub(crate) fn ort_threads() -> usize {
 pub(crate) fn ort_threads_fast() -> usize {
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     cores.saturating_sub(2).clamp(4, 16)
-}
-
-/// 模型目录:`<data_root>/ai/ocr/`。
-pub fn model_dir() -> PathBuf {
-    crate::storage::db_path_dir()
-        .map(|p| p.join("ai").join("ocr"))
-        .unwrap_or_else(|_| PathBuf::from("ai").join("ocr"))
 }
 
 /// 识别出的一行(已按版面阅读序排列)。
@@ -239,16 +227,19 @@ pub(crate) struct PaddleEngine {
     rec: Mutex<Session>,
     dict: Vec<String>,
     tier: RecTier,
+    /// 加载的是哪套模型;检测阈值从这里取
+    model: &'static OcrModel,
 }
 
 impl PaddleEngine {
-    /// 从 [`model_dir`] 加载两个会话 + 字典。onnxruntime 动态库缺失时返回
+    /// 从当前模型的目录加载两个会话 + 字典。onnxruntime 动态库缺失时返回
     /// [`Error::OnnxRuntimeMissing`](统一的下载引导链路)。
     fn load_with_threads(threads: usize) -> Result<Self> {
         if !crate::ai::onnx_runtime::is_installed().unwrap_or(false) {
             return Err(Error::OnnxRuntimeMissing);
         }
-        let dir = model_dir();
+        let model = crate::ai::ocr_model::CURRENT;
+        let dir = model.dir();
         let dict: Vec<String> = std::fs::read_to_string(dir.join("dict.txt"))
             .map_err(|e| Error::Ocr(format!("读字典失败: {e}")))?
             .lines()
@@ -292,6 +283,7 @@ impl PaddleEngine {
             rec: Mutex::new(rec),
             dict,
             tier,
+            model,
         };
         // 预热:最小 dummy 推理把 DML 图编译/内存池分配挪到加载期,
         // 首帧不再额外慢几百 ms。失败只 warn(真实推理路径自带错误处理)。
@@ -467,7 +459,7 @@ impl PaddleEngine {
 
         // 概率图 → 连通域 → 框(概率图按 pad 后尺寸索引);再按实际内容区映射回原图坐标
         let t_post = std::time::Instant::now();
-        let mut boxes = prob_map_to_boxes(&prob, pw as usize, ph as usize);
+        let mut boxes = prob_map_to_boxes(&prob, pw as usize, ph as usize, self.model);
         // 误检爆炸熔断:必须在 prepare_units 裁条带之前拦下,框数无界 = 内存无界。
         // 错误文本是 wire_code 的帧级分级标记,改措辞必须同步 ocr_worker.rs。
         if boxes.len() > DET_MAX_BOXES {
@@ -644,15 +636,16 @@ fn prepare_units(rgb: &RgbImage, boxes: &[TextBox]) -> Vec<RecUnit> {
     units
 }
 
-/// DB 后处理:概率图 → 二值化 → 4 邻域连通域 → 按均值分过滤 → unclip 扩框。
+/// DB 后处理:概率图 → 二值化 → 4 邻域连通域 → 按均值分过滤 → unclip 扩框,
+/// 三个阈值取自 `model`。
 /// 轴对齐简化版:屏幕文字横平竖直,不做旋转四边形(照片场景才需要)。
-fn prob_map_to_boxes(prob: &[f32], w: usize, h: usize) -> Vec<TextBox> {
+fn prob_map_to_boxes(prob: &[f32], w: usize, h: usize, model: &OcrModel) -> Vec<TextBox> {
     let mut visited = vec![false; w * h];
     let mut boxes = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
 
     for start in 0..w * h {
-        if visited[start] || prob[start] < DET_THRESH {
+        if visited[start] || prob[start] < model.det_thresh {
             continue;
         }
         // flood fill 收一个连通域
@@ -669,18 +662,18 @@ fn prob_map_to_boxes(prob: &[f32], w: usize, h: usize) -> Vec<TextBox> {
             sum += prob[i];
             count += 1;
             for n in neighbors4(x, y, w, h) {
-                if !visited[n] && prob[n] >= DET_THRESH {
+                if !visited[n] && prob[n] >= model.det_thresh {
                     visited[n] = true;
                     stack.push(n);
                 }
             }
         }
         let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
-        if bw < 3 || bh < 3 || sum / count as f32 <= DET_BOX_THRESH {
+        if bw < 3 || bh < 3 || sum / count as f32 <= model.det_box_thresh {
             continue;
         }
-        // unclip:DB 输出的是向内收缩过的核,按面积/周长比向外扩(官方 ratio 1.5)
-        let d = (bw as f32 * bh as f32 * DET_UNCLIP / (2.0 * (bw + bh) as f32)) as usize;
+        // unclip:DB 输出的是向内收缩过的核,按面积/周长比向外扩
+        let d = (bw as f32 * bh as f32 * model.det_unclip / (2.0 * (bw + bh) as f32)) as usize;
         boxes.push(TextBox {
             x0: x0.saturating_sub(d) as u32,
             y0: y0.saturating_sub(d) as u32,
@@ -792,6 +785,7 @@ fn ctc_decode(data: &[f32], t_len: usize, classes: usize, dict: &[String]) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::ocr_model::PP_OCRV6_SMALL;
 
     #[test]
     fn ctc_collapses_repeats_and_blanks() {
@@ -819,7 +813,7 @@ mod tests {
                 prob[y * w + x] = 0.9;
             }
         }
-        let boxes = prob_map_to_boxes(&prob, w, h);
+        let boxes = prob_map_to_boxes(&prob, w, h, &PP_OCRV6_SMALL);
         assert_eq!(boxes.len(), 2);
         assert!(boxes[0].x1 < boxes[1].x0);
     }
@@ -842,7 +836,7 @@ mod tests {
                 }
             }
         }
-        let boxes = prob_map_to_boxes(&prob, w, h);
+        let boxes = prob_map_to_boxes(&prob, w, h, &PP_OCRV6_SMALL);
         assert!(
             boxes.len() > DET_MAX_BOXES,
             "块阵应产生 1600 框(> 熔断线 {DET_MAX_BOXES}),实际 {}",
@@ -985,7 +979,7 @@ mod tests {
             "ORT_DYLIB_PATH",
             crate::ai::onnx_runtime::dylib_path().unwrap(),
         );
-        let dir = model_dir();
+        let dir = crate::ai::ocr_model::CURRENT.dir();
 
         let build = |dml: bool, name: &str| -> ort::session::Session {
             let mut b = ort::session::Session::builder()
@@ -1089,7 +1083,7 @@ mod tests {
             img.height()
         );
 
-        let dir = model_dir();
+        let dir = crate::ai::ocr_model::CURRENT.dir();
         let dict: Vec<String> = std::fs::read_to_string(dir.join("dict.txt"))
             .unwrap()
             .lines()
@@ -1112,6 +1106,7 @@ mod tests {
                 rec: Mutex::new(rec),
                 dict: dict.clone(),
                 tier,
+                model: crate::ai::ocr_model::CURRENT,
             }
         };
         let time_of = |eng: &PaddleEngine| -> (f64, Vec<String>) {
@@ -1472,42 +1467,40 @@ mod tests {
     fn prob_map_boxes_clamped_within_map() {
         let (w, h) = (20usize, 20usize);
         let prob = vec![0.9f32; w * h];
-        let boxes = prob_map_to_boxes(&prob, w, h);
+        let boxes = prob_map_to_boxes(&prob, w, h, &PP_OCRV6_SMALL);
         assert_eq!(boxes.len(), 1);
         let b = &boxes[0];
-        // 独立推导:d = 20×20×1.5 / (2×(20+20)) = 7.5 → 7;
+        // 独立推导:d = 20×20×1.4 / (2×(20+20)) = 7.0 → 7;
         // x0 = 0−7 饱和到 0,x1 = 19+7 钳到 19。
         assert_eq!((b.x0, b.y0, b.x1, b.y1), (0, 0, 19, 19));
     }
 
-    /// 碎点与低置信块的过滤:边 < 3 的连通域(噪点)和均值 ≤ box_thresh 0.6 的
-    /// 连通域(过了二值化线但置信不足)都不产框,只留高置信块。
+    /// 阈值跟着模型走(v6:二值化 0.2、框均值 0.45、扩框比 1.4)。边 < 3 的连通域
+    /// (噪点)和均值 ≤ 0.45 的连通域都不产框。均值 0.5 的块在 v5(0.6)下会被
+    /// 过滤,在 v6 下留下;8×8 块的扩框在 v5(1.5)下是 3,在 v6 下是 2。
     #[test]
     fn prob_map_filters_tiny_and_low_confidence() {
-        let (w, h) = (30usize, 10usize);
+        let (w, h) = (45usize, 12usize);
         let mut prob = vec![0f32; w * h];
-        // 2×2 高概率块:概率够但边 < 3 → 过滤
-        for y in 1..3 {
-            for x in 1..3 {
-                prob[y * w + x] = 0.95;
+        let mut fill = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>, p: f32| {
+            for y in ys {
+                for x in xs.clone() {
+                    prob[y * w + x] = p;
+                }
             }
-        }
-        // 4×4 均值 0.5 块:过了 DET_THRESH 0.3 但 ≤ DET_BOX_THRESH 0.6 → 过滤
-        for y in 1..5 {
-            for x in 10..14 {
-                prob[y * w + x] = 0.5;
-            }
-        }
-        // 4×4 高概率块:唯一幸存者
-        for y in 1..5 {
-            for x in 20..24 {
-                prob[y * w + x] = 0.95;
-            }
-        }
-        let boxes = prob_map_to_boxes(&prob, w, h);
-        assert_eq!(boxes.len(), 1);
-        // 幸存框是 x=20 起的那块(unclip d = 24/16 = 1.5 → 1,x0 = 19)
+        };
+        fill(1..3, 1..3, 0.95); // 2×2:概率够但边 < 3 → 过滤
+        fill(10..14, 1..5, 0.4); // 4×4 均值 0.4:过了二值化 0.2,但 ≤ 0.45 → 过滤
+        fill(20..24, 1..5, 0.5); // 4×4 均值 0.5:> 0.45 → 留下
+        fill(30..38, 1..9, 0.95); // 8×8 高概率块 → 留下
+
+        let boxes = prob_map_to_boxes(&prob, w, h, &PP_OCRV6_SMALL);
+
+        assert_eq!(boxes.len(), 2);
+        // 4×4 块:d = 4×4×1.4 / (2×8) = 1.4 → 1,x0 = 20 − 1
         assert_eq!(boxes[0].x0, 19);
+        // 8×8 块:d = 8×8×1.4 / (2×16) = 2.8 → 2,x0 = 30 − 2
+        assert_eq!(boxes[1].x0, 28);
     }
 
     /// 退化框(宽或高 < 4)必须整个跳过,且跳过不挤乱 box_idx——拼回文本时

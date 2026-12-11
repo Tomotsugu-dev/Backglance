@@ -24,6 +24,7 @@ pub mod model;
 pub mod models;
 pub mod ocr;
 pub mod ocr_catchup;
+pub mod ocr_model;
 pub mod ocr_patch;
 pub mod ocr_proto;
 pub mod ocr_supervisor;

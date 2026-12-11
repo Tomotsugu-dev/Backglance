@@ -12,7 +12,7 @@ use std::sync::Arc;
 use super::frames::{self, PendingFrame};
 use super::sessions::Folder;
 use super::MemoryDb;
-use crate::ai::ocr::{self, OcrEngine};
+use crate::ai::ocr::OcrEngine;
 use crate::error::{Error, Result};
 use crate::storage::{DbPool, SqliteResultExt};
 
@@ -181,24 +181,8 @@ fn enter_cooldown() {
     );
 }
 
-/// OCR 模型三件套的下载源(官方 ONNX 发布 + PaddleOCR 官方字典)。
-/// 字典条目数与 rec 模型类数强耦合,下载后按 [`DICT_EXPECTED_LINES`] 校验,
-/// 上游改版导致不匹配时明确报错而不是解码出乱码。
-const MODEL_SOURCES: [(&str, &str); 3] = [
-    (
-        "det.onnx",
-        "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/main/inference.onnx",
-    ),
-    (
-        "rec.onnx",
-        "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/main/inference.onnx",
-    ),
-    (
-        "dict.txt",
-        "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/dict/ppocrv5_dict.txt",
-    ),
-];
-const DICT_EXPECTED_LINES: usize = 18383;
+/// v5 直接放在 `ai/ocr/` 这一层的三个文件。
+const V5_FILES: [&str; 3] = ["det.onnx", "rec.onnx", "dict.txt"];
 
 /// 一次消化的结果账单(日志/调试页展示)。
 #[derive(Debug, Default, serde::Serialize)]
@@ -229,25 +213,54 @@ fn is_infra_failure(e: &Error) -> bool {
     )
 }
 
-/// OCR 模型三件套:缺哪个下哪个。幂等。
+/// 当前 OCR 模型的三个文件:缺哪个下哪个,装齐后清掉 v5 的文件。幂等。
 /// Vision 后端(macOS 默认)不需要 Paddle 模型,直接跳过——
 /// 顺带免掉 onnxruntime 安装引导,macOS 用户零下载可用。
 pub async fn ensure_models(sources: &crate::ai::download_sources::DownloadSources) -> Result<()> {
     if !OcrEngine::needs_models() {
         return Ok(());
     }
-    let mapped: Vec<(&str, String)> = MODEL_SOURCES
-        .iter()
-        .map(|(name, url)| Ok((*name, sources.url(url)?)))
-        .collect::<Result<_>>()?;
+    let model = crate::ai::ocr_model::CURRENT;
+    let mapped: Vec<(&str, String)> = [
+        ("det.onnx", model.det_url),
+        ("rec.onnx", model.rec_url),
+        ("dict.txt", model.dict_url),
+    ]
+    .iter()
+    .map(|(name, url)| Ok((*name, sources.url(url)?)))
+    .collect::<Result<_>>()?;
     let urls: Vec<(&str, &str)> = mapped
         .iter()
         .map(|(name, url)| (*name, url.as_str()))
         .collect();
-    download_missing(&ocr::model_dir(), &urls).await
+    install_model(&crate::ai::ocr_model::ocr_root(), model, &urls).await
 }
 
-async fn download_missing(dir: &std::path::Path, sources: &[(&str, &str)]) -> Result<()> {
+/// 把 `model` 的三个文件装进 `root/<model.folder>/`,装齐后删掉 `root` 这一层 v5 的三个文件。
+/// 有文件没下载成功就报错,v5 的文件不动。v5 的文件删不掉只记日志:留着不影响新模型,
+/// 下次再删。
+async fn install_model(
+    root: &std::path::Path,
+    model: &crate::ai::ocr_model::OcrModel,
+    urls: &[(&str, &str)],
+) -> Result<()> {
+    download_missing(&root.join(model.folder), urls, model.dict_lines).await?;
+    for name in V5_FILES {
+        match tokio::fs::remove_file(root.join(name)).await {
+            Ok(()) => log::info!("removed the old v5 OCR file {name}"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => log::warn!("could not remove the old v5 OCR file {name}, will retry: {e}"),
+        }
+    }
+    Ok(())
+}
+
+/// 把 `sources` 里缺的文件下载到 `dir`。字典要正好 `dict_lines` 行、是 UTF-8,否则不落盘。
+async fn download_missing(
+    dir: &std::path::Path,
+    sources: &[(&str, &str)],
+    dict_lines: usize,
+) -> Result<()> {
     tokio::fs::create_dir_all(dir).await.map_err(Error::Io)?;
     for (name, url) in sources {
         let dest = dir.join(name);
@@ -266,9 +279,9 @@ async fn download_missing(dir: &std::path::Path, sources: &[(&str, &str)]) -> Re
                 .map_err(|e| Error::Ocr(format!("字典不是 UTF-8: {e}")))?
                 .lines()
                 .count();
-            if lines != DICT_EXPECTED_LINES {
+            if lines != dict_lines {
                 return Err(Error::Ocr(format!(
-                    "字典条目数 {lines} ≠ 预期 {DICT_EXPECTED_LINES},上游可能改版,拒绝使用"
+                    "字典条目数 {lines} ≠ 预期 {dict_lines},上游可能改版,拒绝使用"
                 )));
             }
         }
@@ -589,6 +602,7 @@ mod tests {
     use rusqlite::params;
 
     use super::*;
+    use crate::ai::ocr_model::{CURRENT, PP_OCRV6_SMALL};
 
     // ───────────────────────── 测试基建 ─────────────────────────
 
@@ -1379,7 +1393,9 @@ mod tests {
             ("rec.onnx", rec_url.as_str()),
         ];
 
-        download_missing(&dir, &sources).await.unwrap();
+        download_missing(&dir, &sources, CURRENT.dict_lines)
+            .await
+            .unwrap();
         assert_eq!(
             std::fs::read(dir.join("det.onnx")).unwrap(),
             b"already-here",
@@ -1397,15 +1413,21 @@ mod tests {
         );
 
         // 幂等:三件套齐了就零网络
-        download_missing(&dir, &sources).await.unwrap();
+        download_missing(&dir, &sources, CURRENT.dict_lines)
+            .await
+            .unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 1, "全部就绪后不再发请求");
     }
 
-    /// 字典完整性门:条目数不等于预期(上游改版)或不是 UTF-8 → 明确报错,
+    /// 字典完整性门:条目数不等于当前模型的字典行数(上游改版)或不是 UTF-8 → 明确报错,
     /// 且坏字典绝不落盘;条目数恰好匹配 → 正常写入。
     #[tokio::test]
     async fn download_missing_dict_line_guard_and_utf8() {
-        let good_dict = "字\n".repeat(DICT_EXPECTED_LINES);
+        assert_eq!(
+            CURRENT.dict_lines, 18708,
+            "v6 官方字典 ppocrv6_dict.txt 的行数"
+        );
+        let good_dict = "字\n".repeat(CURRENT.dict_lines);
         let (port, _) = spawn_file_server(vec![
             ("/bad", "第一行\n第二行\n第三行\n".as_bytes().to_vec()),
             ("/binary", vec![0xff, 0xfe, 0x9f, 0x00]),
@@ -1416,12 +1438,12 @@ mod tests {
         // 条目数不符 → 拒绝使用,不落盘
         let dir = scratch_dir("dict-bad");
         let url = format!("http://127.0.0.1:{port}/bad");
-        let err = download_missing(&dir, &[("dict.txt", url.as_str())])
+        let err = download_missing(&dir, &[("dict.txt", url.as_str())], CURRENT.dict_lines)
             .await
             .unwrap_err();
         let msg = err.to_string();
         assert!(
-            msg.contains(&DICT_EXPECTED_LINES.to_string()),
+            msg.contains(&CURRENT.dict_lines.to_string()),
             "错误要说清预期条目数: {msg}"
         );
         assert!(!dir.join("dict.txt").exists(), "坏字典不得落盘");
@@ -1430,7 +1452,7 @@ mod tests {
         // 非 UTF-8 → 同样拒绝
         let dir2 = scratch_dir("dict-bin");
         let url2 = format!("http://127.0.0.1:{port}/binary");
-        let err2 = download_missing(&dir2, &[("dict.txt", url2.as_str())])
+        let err2 = download_missing(&dir2, &[("dict.txt", url2.as_str())], CURRENT.dict_lines)
             .await
             .unwrap_err();
         assert!(
@@ -1442,11 +1464,11 @@ mod tests {
         // 条目数恰好匹配 → 正常写入
         let dir3 = scratch_dir("dict-good");
         let url3 = format!("http://127.0.0.1:{port}/good");
-        download_missing(&dir3, &[("dict.txt", url3.as_str())])
+        download_missing(&dir3, &[("dict.txt", url3.as_str())], CURRENT.dict_lines)
             .await
             .unwrap();
         let saved = std::fs::read_to_string(dir3.join("dict.txt")).unwrap();
-        assert_eq!(saved.lines().count(), DICT_EXPECTED_LINES);
+        assert_eq!(saved.lines().count(), CURRENT.dict_lines);
     }
 
     /// 下载源不可达(拒连)与 404:都返回错误且目标文件不产生——
@@ -1456,7 +1478,7 @@ mod tests {
         // 拒连
         let dir = scratch_dir("dl-refused");
         let url = format!("http://127.0.0.1:{}/rec", free_local_port());
-        let res = download_missing(&dir, &[("rec.onnx", url.as_str())]).await;
+        let res = download_missing(&dir, &[("rec.onnx", url.as_str())], CURRENT.dict_lines).await;
         assert!(res.is_err(), "拒连必须报错: {res:?}");
         assert!(!dir.join("rec.onnx").exists());
 
@@ -1464,7 +1486,7 @@ mod tests {
         let (port, _) = spawn_file_server(vec![]).await;
         let dir2 = scratch_dir("dl-404");
         let url2 = format!("http://127.0.0.1:{port}/gone");
-        let err = download_missing(&dir2, &[("rec.onnx", url2.as_str())])
+        let err = download_missing(&dir2, &[("rec.onnx", url2.as_str())], CURRENT.dict_lines)
             .await
             .unwrap_err();
         assert!(
@@ -1472,6 +1494,103 @@ mod tests {
             "错误要点名是哪个文件下载失败: {err}"
         );
         assert!(!dir2.join("rec.onnx").exists());
+    }
+
+    // ───────────────────── 模型目录与 v5 清理 ─────────────────────
+
+    /// 假下载源上 v6 三个文件的地址;`missing` 给出的那个文件在源上不存在(404)。
+    async fn v6_source(missing: Option<&str>) -> Vec<(&'static str, String)> {
+        let dict = "字\n".repeat(PP_OCRV6_SMALL.dict_lines).into_bytes();
+        let files: Vec<(&'static str, Vec<u8>)> = vec![
+            ("/det.onnx", b"v6-det".to_vec()),
+            ("/rec.onnx", b"v6-rec".to_vec()),
+            ("/dict.txt", dict),
+        ]
+        .into_iter()
+        .filter(|(p, _)| Some(&p[1..]) != missing)
+        .collect();
+        let (port, _) = spawn_file_server(files).await;
+        V5_FILES
+            .iter()
+            .map(|f| (*f, format!("http://127.0.0.1:{port}/{f}")))
+            .collect()
+    }
+
+    fn as_pairs<'a>(urls: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+        urls.iter().map(|(n, u)| (*n, u.as_str())).collect()
+    }
+
+    /// v6 装进 `ai/ocr/pp-ocrv6-small/`,不装在 `ai/ocr/` 这一层。
+    #[tokio::test]
+    async fn ensure_models_downloads_into_the_model_folder() {
+        let root = scratch_dir("model-folder");
+        let urls = v6_source(None).await;
+
+        install_model(&root, &PP_OCRV6_SMALL, &as_pairs(&urls))
+            .await
+            .unwrap();
+
+        let dir = root.join("pp-ocrv6-small");
+        assert_eq!(std::fs::read(dir.join("det.onnx")).unwrap(), b"v6-det");
+        assert_eq!(std::fs::read(dir.join("rec.onnx")).unwrap(), b"v6-rec");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("dict.txt"))
+                .unwrap()
+                .lines()
+                .count(),
+            18708
+        );
+        for f in V5_FILES {
+            assert!(!root.join(f).exists(), "{f} 不该装在 ai/ocr/ 这一层");
+        }
+    }
+
+    /// v6 装齐后,`ai/ocr/` 这一层 v5 留下的三个文件被删掉,v6 的子目录不动。
+    #[tokio::test]
+    async fn ensure_models_removes_the_old_v5_files() {
+        let root = scratch_dir("v5-cleanup");
+        for f in V5_FILES {
+            std::fs::write(root.join(f), b"v5").unwrap();
+        }
+        let urls = v6_source(None).await;
+
+        install_model(&root, &PP_OCRV6_SMALL, &as_pairs(&urls))
+            .await
+            .unwrap();
+
+        for f in V5_FILES {
+            assert!(!root.join(f).exists(), "v5 的 {f} 应已删除");
+            assert!(
+                root.join("pp-ocrv6-small").join(f).exists(),
+                "v6 的 {f} 应还在"
+            );
+        }
+    }
+
+    /// v6 有一个文件没下载成功:报错,v5 的三个文件原样保留,退回旧版本还能用。
+    #[tokio::test]
+    async fn failed_download_keeps_the_old_v5_files() {
+        let root = scratch_dir("v5-keep");
+        for f in V5_FILES {
+            std::fs::write(root.join(f), b"v5").unwrap();
+        }
+        let urls = v6_source(Some("rec.onnx")).await;
+
+        let err = install_model(&root, &PP_OCRV6_SMALL, &as_pairs(&urls))
+            .await
+            .unwrap_err();
+
+        assert!(
+            err.to_string().contains("rec.onnx"),
+            "错误要点名文件: {err}"
+        );
+        for f in V5_FILES {
+            assert_eq!(
+                std::fs::read(root.join(f)).unwrap(),
+                b"v5",
+                "v5 的 {f} 应原样保留"
+            );
+        }
     }
 
     // ───────────────────── 历史回填 ─────────────────────
