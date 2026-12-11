@@ -191,7 +191,7 @@ pub enum Error {
         details: String,
     },
 
-    /// PP-OCRv5 识别失败（模型加载 / 预处理 / 推理 / 后处理任一阶段）。
+    /// PaddleOCR 识别失败（模型加载 / 预处理 / 推理 / 后处理任一阶段）。
     /// caller（消化 worker）按单帧失败处理：标 `ocr_state=2` 重试，不中断批次。
     #[error("ocr failed: {0}")]
     Ocr(String),

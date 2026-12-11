@@ -37,7 +37,7 @@ pub async fn memory_backfill(
 }
 
 /// 手动触发一次消化(OCR → 折叠 → FTS)。已在跑时返回错误。
-/// 首次调用会自动下载 OCR 模型(约 21MB)。
+/// 首次调用会自动下载 OCR 模型(约 31MB)。
 #[tauri::command]
 pub async fn memory_digest_now(
     mem: State<'_, MemoryHandle>,
