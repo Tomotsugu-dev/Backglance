@@ -1,0 +1,223 @@
+/* 设备页「端到端加密」一栏，排在「同步内容」下面，分隔线和间距照它来 */
+
+.block {
+  margin-top: calc(14px * var(--density));
+  padding-top: calc(12px * var(--density));
+  border-top: 1px solid var(--border-default);
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--density));
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--density));
+}
+
+.headerIcon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.headerIconOn {
+  color: var(--color-accent);
+  flex-shrink: 0;
+}
+
+.title {
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+  color: var(--text-strong);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+}
+
+.pill_off {
+  background: var(--fill-default);
+  color: var(--text-muted);
+}
+
+.pill_on {
+  background: color-mix(in oklab, var(--status-ok) 14%, transparent);
+  color: var(--status-ok);
+}
+
+.pill_keyUnreadable {
+  background: color-mix(in oklab, var(--status-pending) 14%, transparent);
+  color: var(--status-pending);
+}
+
+.desc {
+  margin: 0;
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+/* 琥珀提示：云端有解不开的加密数据；开启弹窗里的升级提醒也用它 */
+.hint,
+.notice {
+  display: flex;
+  gap: calc(8px * var(--density));
+  padding: calc(8px * var(--density)) calc(10px * var(--density));
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--status-pending) 10%, transparent);
+  border: 1px solid color-mix(in oklab, var(--status-pending) 30%, transparent);
+  color: var(--status-pending);
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  line-height: 1.5;
+}
+
+.notice {
+  margin-bottom: calc(4px * var(--density));
+}
+
+.hintIcon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.progress {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--density));
+}
+
+.progressText {
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+  color: var(--status-pending);
+}
+
+.progressTrack {
+  height: 4px;
+  max-width: 320px;
+  border-radius: 999px;
+  background: var(--fill-default);
+  overflow: hidden;
+}
+
+.progressBar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-accent);
+  transition: width 300ms var(--ease-out);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(8px * var(--density));
+}
+
+.error,
+.fieldError {
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--status-error);
+}
+
+/* ── 弹窗里 ── */
+
+.dialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: calc(10px * var(--density));
+}
+
+.dialogText {
+  margin: 0;
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.codeBox {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--density));
+  padding: calc(10px * var(--density)) calc(12px * var(--density));
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--color-accent) 7%, transparent);
+  border: 1px solid color-mix(in oklab, var(--color-accent) 25%, transparent);
+}
+
+.code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  letter-spacing: 0.02em;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+}
+
+.link {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--color-accent);
+  cursor: pointer;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.keep {
+  padding: calc(8px * var(--density)) calc(10px * var(--density));
+  border-radius: var(--radius-sm);
+  background: var(--fill-default);
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  line-height: 1.5;
+  color: var(--text-strong);
+}
+
+.fields {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--density));
+}
+
+.fieldLabel {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--density));
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+  color: var(--text-muted);
+}
+
+.fieldInput {
+  width: 100%;
+}
+
+/* ── 本机密钥打不开时的就地输入 ── */
+
+.restore {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--density));
+}
+
+.restoreRow {
+  display: flex;
+  gap: calc(8px * var(--density));
+  max-width: 420px;
+}
+
+.restoreInput {
+  flex: 1;
+  min-width: 0;
+}

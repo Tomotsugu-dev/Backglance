@@ -38,6 +38,7 @@ import { IconButton } from "../../components/Button/IconButton";
 import { TextInput } from "../../components/TextInput/TextInput";
 import { Toggle } from "../../components/FormControls/Toggle";
 import { PageTitle } from "../../components/PageTitle/PageTitle";
+import { SyncEncryption } from "./SyncEncryption";
 import { SyncOptInDialog } from "./SyncOptInDialog";
 import { connectErrorKind, NUTSTORE_DAV_URL, serviceKind, webdavAccountLabel } from "./syncAccount";
 import styles from "./DevicesPage.module.css";
@@ -361,6 +362,8 @@ function CloudSyncCard({
   const accountExpired = errorPrefixed("[ACCOUNT_EXPIRED]");
   const serverBusy = errorPrefixed("[SERVER_BUSY]");
   const transientError = errorPrefixed("[TRANSIENT]");
+  // 本机存的同步密钥解不开：码在分类前缀后面，要先于 [TRANSIENT] 判断，不然会显示成「自动重试」
+  const syncKeyUnreadable = signedIn && !!sync?.lastError?.includes("[SYNC_KEY_UNREADABLE]");
   const lastErrorDisplay = sync?.lastError?.replace(
     /^\[(?:CRED_EXPIRED|OUT_OF_SPACE|ACCOUNT_EXPIRED|SERVER_BUSY|TRANSIENT)\]\s*/,
     "",
@@ -642,20 +645,26 @@ function CloudSyncCard({
         />
       )}
 
+      {signedIn && sync?.encryption && (
+        <SyncEncryption status={sync.encryption} onChanged={refreshSync} />
+      )}
+
       {error && <div className={styles.syncError}>{error}</div>}
       {!error && signedIn && sync?.lastError && (
         <div className={styles.syncError}>
-          {authExpired
-            ? t("devices.errors.credExpired")
-            : outOfSpace
-              ? t("devices.errors.outOfSpace")
-              : accountExpired
-                ? t("devices.errors.accountExpired")
-                : serverBusy
-                  ? t("devices.errors.serverBusy")
-                  : transientError
-                    ? t("devices.errors.transient")
-                    : lastErrorDisplay}
+          {syncKeyUnreadable
+            ? t("devices.errors.syncKeyUnreadable")
+            : authExpired
+              ? t("devices.errors.credExpired")
+              : outOfSpace
+                ? t("devices.errors.outOfSpace")
+                : accountExpired
+                  ? t("devices.errors.accountExpired")
+                  : serverBusy
+                    ? t("devices.errors.serverBusy")
+                    : transientError
+                      ? t("devices.errors.transient")
+                      : lastErrorDisplay}
         </div>
       )}
     </div>
