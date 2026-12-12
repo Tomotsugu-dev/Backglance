@@ -52,7 +52,7 @@ The main database gets a one-row table `sync_encryption(id = 1, key_enc BLOB, pe
 
 ## Effects, compatibility and security
 
-- **Versions before 0.14.0 get stuck.** They do not know ciphertext and fail to parse it as JSON. Their pull cursor stops before the first ciphertext file, and every round downloads that file and every later file again. So the dialog for turning encryption on asks the user to update every device to 0.14.0 first. A device with encryption on still reads the plain text that older versions upload.
+- **Versions before 0.14.0 get stuck.** They do not know ciphertext and fail to parse it as JSON. Their pull cursor stops before the first ciphertext file, and every round downloads that file and every later file again. So the dialog for turning encryption on asks the user to update every device to the latest version first. A device with encryption on still reads the plain text that older versions upload.
 - **Network cost**: there is no extra control file in the cloud. An idle WebDAV round still sends one `PROPFIND` and nothing more.
 - **Reinstalled system or moved user folder**: when the device's master key changes and `key_enc` cannot be decrypted, the status sets `keyUnreadable = true` and the round stops before any upload. It never falls back to plain text. The user types the passphrase once to go on.
 - **Shared tables sync one way for a while**: activities and screen memory are kept per device. Categories, app groups and website rules are shared tables. While one device has encryption on and another has it off, changes on the plain device reach the encrypted one. Changes the other way wait until the plain device enters the same passphrase.
