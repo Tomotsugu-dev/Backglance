@@ -26,7 +26,8 @@ const TAG_LEN: usize = 16;
 pub(crate) enum OpenResult {
     /// 可直接交给 merge 的明文内容（远端明文文件，或本机密钥解密成功的密文）。
     Ready(Vec<u8>),
-    /// 远端文件是密文，但本机未开启加密、密钥不匹配、版本不支持，或密文被篡改/调包。
+    /// 远端文件是密文，但本机未开启加密、密钥不匹配、版本不支持，或密文被篡改/调包；
+    /// 或者既不是密文也不是文本，比如魔数被改掉的密文。
     Unreadable,
 }
 
@@ -63,9 +64,14 @@ pub(crate) fn seal(key: &SyncKey, name: &str, plain: &[u8]) -> Result<Vec<u8>> {
 
 /// 解封下载到的文件内容：
 /// - 不是密文魔数开头 → 视为未加密明文，直接返回 [`OpenResult::Ready`]（已加密设备也兼容未加密设备）；
+///   但不是合法 UTF-8 的返回 [`OpenResult::Unreadable`]：同步文件都是 JSON 文本；
 /// - 是密文 → 仅当持有匹配密钥且认证通过时返回 [`OpenResult::Ready`]，否则返回 [`OpenResult::Unreadable`]。
 pub(crate) fn open_file(key: Option<&SyncKey>, name: &str, body: Vec<u8>) -> OpenResult {
     if !body.starts_with(&MAGIC) {
+        // 交给合并只会解析失败，游标停在这里，之后每轮重下
+        if std::str::from_utf8(&body).is_err() {
+            return OpenResult::Unreadable;
+        }
         return OpenResult::Ready(body);
     }
     let Some(key) = key else {
@@ -140,13 +146,19 @@ mod tests {
     fn any_changed_byte_or_rename_is_unreadable() {
         let key = test_key(7);
         let sealed = seal(&key, NAME, BODY).unwrap();
-        for i in MAGIC.len()..sealed.len() {
+        // 从第 0 个字节改起：魔数被改掉的密文也不能被当成明文交给合并
+        for i in 0..sealed.len() {
             let mut bad = sealed.clone();
             bad[i] ^= 1;
             assert_eq!(
-                open_file(Some(&key), NAME, bad),
+                open_file(Some(&key), NAME, bad.clone()),
                 OpenResult::Unreadable,
                 "byte {i}"
+            );
+            assert_eq!(
+                open_file(None, NAME, bad),
+                OpenResult::Unreadable,
+                "byte {i}, no key"
             );
         }
         let other = "device.me.activities.2026-09-21.ndjson";
