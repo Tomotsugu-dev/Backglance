@@ -1,5 +1,6 @@
 //! 内存里的假 WebDAV 服务器，只在测试里用。状态码照真服务器：`put` 到父目录不存在
-//! 的路径是 409，`mkcol` 已存在是 405，`get` 不存在是 404，`delete` 不存在算成功。
+//! 的路径是 409，`mkcol` 已存在是 405，`get` 不存在是 404，`delete` 不存在算成功，
+//! `delete` 目录时路径不带尾斜杠是 409（照 nginx）。
 //! 每次写入推进一个秒级时钟，测试要制造「同一秒」时可以把时钟按住。
 //! 每次调用都记下来，测试据此断言「发了哪些请求、按什么顺序」。
 //! [`FakeDav::without_root`] 是新开的账号：同步根目录还不存在。
@@ -288,11 +289,15 @@ impl DavOps for FakeDav {
     }
 
     async fn delete(&self, path: &str) -> Result<()> {
+        let names_a_dir = path.ends_with('/');
         let path = path.trim_matches('/');
         let mut st = self.state.lock().await;
         st.calls.push(Call::Delete(path.to_string()));
         if st.files.remove(path).is_some() {
             return Ok(());
+        }
+        if !names_a_dir && st.dirs.contains(path) {
+            return Err(http_err("delete", 409, path));
         }
         // 目录：连同下面的一起删；根目录不删
         if !path.is_empty() && st.dirs.remove(path) {

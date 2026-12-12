@@ -3709,6 +3709,31 @@ async fn encryption_retries_own_clear_after_transient_failure() {
     }
 }
 
+/// WebDAV 上开启加密：删本机旧目录时网址带尾斜杠，nginx 这类服务器也删得掉，同步不卡住。
+#[tokio::test]
+async fn webdav_encryption_clears_own_folder_on_nginx() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("webdav-a", dav.clone()).await;
+    insert_sealed(&a, "Before", Local::now(), 60).await;
+    a.engine.sync_now().await.unwrap();
+
+    a.engine
+        .enable_encryption("trailing-slash-passphrase".into())
+        .await
+        .unwrap();
+    a.engine.sync_now().await.unwrap();
+
+    assert!(a.engine.status().await.encryption.reupload.is_none());
+    let body = dav
+        .file(&webdav_day_file("webdav-a", Local::now()))
+        .await
+        .expect("清掉旧目录后应全量重传");
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&body).is_err(),
+        "重传的是密文"
+    );
+}
+
 /// 本机存的同步密钥解不开（重装系统后本机主密钥变了）：报「密钥解不开」，不报「要重新登录」。
 /// 重新登录修不好它，报成登录失效会让用户一直重新登录。
 #[tokio::test]

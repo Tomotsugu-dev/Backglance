@@ -29,6 +29,7 @@ pub(crate) trait DavOps: Send + Sync {
     /// The caller should handle these status codes, just like a real server would.
     fn mkcol(&self, dir: &str) -> impl Future<Output = Result<()>> + Send;
     /// Delete a file or directory. Succeeds even if the target does not exist.
+    /// 删目录时 `path` 要以 `/` 结尾：nginx 删不带斜杠的目录回 409。
     fn delete(&self, path: &str) -> impl Future<Output = Result<()>> + Send;
 }
 

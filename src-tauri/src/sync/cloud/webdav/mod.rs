@@ -235,7 +235,7 @@ impl WebDavClient {
 
     /// 删除指定设备在 WebDAV 上的数据目录，保留根目录下的 `manifest.*.json`（ADR-0023）。
     pub(crate) async fn delete_device_files(&self, device_id: &str) -> Result<u64> {
-        self.dav.delete(device_id).await?;
+        self.dav.delete(&format!("{device_id}/")).await?;
         if device_id == self.self_id {
             self.clear_pending().await?;
         }
