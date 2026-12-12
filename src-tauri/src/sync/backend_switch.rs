@@ -42,12 +42,6 @@ pub(crate) async fn switch_backend(pool: &DbPool, self_id: &str, to: NewBackend<
             let tx = conn.transaction().db()?;
             execute_all(&tx, &statements).db()?;
             enqueue_every_file(&tx, &self_id).db()?;
-            // 通知同步加密协调器下一轮按「换后端」规则核对新云端（ADR-0023）
-            tx.execute(
-                "UPDATE sync_encryption SET backend_switched = 1 WHERE id = 1",
-                [],
-            )
-            .db()?;
             tx.commit().db()?;
             Ok(())
         })
@@ -208,11 +202,6 @@ pub(crate) async fn switch_to_drive_if_old_version_signed_in(
                 .db()?;
             if changed == 1 {
                 enqueue_every_file(&tx, &self_id).db()?;
-                tx.execute(
-                    "UPDATE sync_encryption SET backend_switched = 1 WHERE id = 1",
-                    [],
-                )
-                .db()?;
             }
             tx.commit().db()?;
             Ok(changed == 1)

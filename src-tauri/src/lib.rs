@@ -407,8 +407,6 @@ pub fn run() {
             commands::sync::new_sync_passphrase,
             commands::sync::enable_sync_encryption,
             commands::sync::disable_sync_encryption,
-            commands::sync::unlock_sync_encryption,
-            commands::sync::disable_sync_encryption_locally,
             // --- ai: endpoint 测试 ---
             commands::ai_endpoint::test_ai_endpoint,
             commands::ai_endpoint::test_ai_chat,

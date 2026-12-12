@@ -1115,22 +1115,17 @@ const DEFAULT_COLORS_SQL: &str = r#"
     UPDATE categories SET color = '#5f6c74' WHERE id = 'private'  AND color = '#475569';
 "#;
 
-/// v51：同步端到端加密的本机状态表与旧版明文设备记录表（ADR-0023）。
+/// v51：本机端到端同步加密单行配置表（ADR-0023）。
 /// 仅存本机、不同步、不升结构版本号，旧版本仍可打开主库。
 const SYNC_ENCRYPTION_TABLES_SQL: &str = r#"
     CREATE TABLE IF NOT EXISTS sync_encryption (
-        id               INTEGER PRIMARY KEY CHECK (id = 1),
-        state_json       TEXT    NOT NULL,
-        key_enc          BLOB,
-        key_params       TEXT,
-        backend_switched INTEGER NOT NULL DEFAULT 0
+        id                INTEGER PRIMARY KEY CHECK (id = 1),
+        key_enc           BLOB,
+        pending_clear_own INTEGER NOT NULL DEFAULT 0,
+        reupload_total    INTEGER
     );
-    INSERT OR IGNORE INTO sync_encryption (id, state_json) VALUES (1, '{}');
-
-    CREATE TABLE IF NOT EXISTS sync_plaintext_peers (
-        device_id    TEXT PRIMARY KEY,
-        last_seen_at TEXT NOT NULL
-    );
+    INSERT OR IGNORE INTO sync_encryption (id, key_enc, pending_clear_own, reupload_total)
+    VALUES (1, NULL, 0, NULL);
 "#;
 
 /// The main database layout version that this code knows: see
@@ -1736,7 +1731,6 @@ mod tests {
             "settings_store",
             "devices",
             "sync_encryption",
-            "sync_plaintext_peers",
             "sync_outbox",
             "sync_cursor",
             "auth_state",

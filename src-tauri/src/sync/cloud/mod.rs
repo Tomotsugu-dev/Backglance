@@ -49,20 +49,6 @@ pub enum FailureKind {
     Transient,
 }
 
-/// 批量删除云端设备数据文件的范围。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeleteScope<'a> {
-    /// 删除云端全部设备的数据文件（保留根目录控制文件与 WebDAV manifest）。
-    AllDeviceFiles,
-    /// 删除单台设备的全部数据文件。
-    Device(&'a str),
-    /// 删除单台设备除 `keep_name`（墓碑文件）外的全部数据文件。
-    DeviceExcept {
-        device_id: &'a str,
-        keep_name: &'a str,
-    },
-}
-
 /// The cloud behind sync. The sync engine holds one, and push, pull and the
 /// cloud-clearing commands reach the cloud only through its methods.
 pub struct CloudBackend(Backend);
@@ -212,7 +198,7 @@ impl CloudBackend {
     }
 
     /// 判断一次后端错误是否表示目标文件不存在（404）。
-    /// pull 遇到并发清空期间刚被删掉的文件时，用来决定直接跳过并推进游标。
+    /// 加密模式下 pull 遇到对端正在删改的 404 文件时，用来直接跳过并推进游标。
     pub fn is_not_found(&self, e: &Error) -> bool {
         match &self.0 {
             Backend::Drive(c) => c.is_not_found(e),
@@ -220,35 +206,12 @@ impl CloudBackend {
         }
     }
 
-    /// 按文件名读取同步根目录下的控制文件（如 `encryption.json`）；不存在时返回 `Ok(None)`。
-    pub async fn read_root_file(&self, name: &str) -> Result<Option<Vec<u8>>> {
+    /// 删除指定设备在云端的全部数据文件（开启/更换口令/关闭加密时清理本机旧文件用）。
+    /// 不动其他设备的文件，也保留 WebDAV manifest。
+    pub async fn delete_device_files(&self, device_id: &str) -> Result<u64> {
         match &self.0 {
-            Backend::Drive(c) => c.read_root_file(name).await,
-            Backend::WebDav(c) => c.read_root_file(name).await,
-        }
-    }
-
-    /// 原子覆盖写入同步根目录下的控制文件（如 `encryption.json`）。
-    pub async fn write_root_file(&self, name: &str, content: &[u8]) -> Result<()> {
-        match &self.0 {
-            Backend::Drive(c) => c.write_root_file(name, content).await,
-            Backend::WebDav(c) => c.write_root_file(name, content).await,
-        }
-    }
-
-    /// 列出云端所有现存的设备墓碑文件（清空云端前读取，以便按新模式重写）。
-    pub async fn list_tombstones(&self) -> Result<Vec<FileMeta>> {
-        match &self.0 {
-            Backend::Drive(c) => c.list_tombstones().await,
-            Backend::WebDav(c) => c.list_tombstones().await,
-        }
-    }
-
-    /// 按指定范围删除云端设备数据文件，返回删除数量。
-    pub async fn delete_device_files(&self, scope: DeleteScope<'_>) -> Result<u64> {
-        match &self.0 {
-            Backend::Drive(c) => c.delete_device_files(scope).await,
-            Backend::WebDav(c) => c.delete_device_files(scope).await,
+            Backend::Drive(c) => c.delete_device_files(device_id).await,
+            Backend::WebDav(c) => c.delete_device_files(device_id).await,
         }
     }
 
@@ -306,6 +269,19 @@ impl CloudBackend {
             Backend::WebDav(c) => c.end_push_round().await,
         }
     }
+}
+
+/// 清除 `sync_cursor` 中所有云后端的可选数据集推送水位线（Drive 的 `push.*` 与
+/// WebDAV 的 `webdav.<host>.push.*`），使下一轮推送重新上传可选数据集。
+///
+/// 放在 `sync::cloud` 紧邻后端游标命名规则处，避免上层硬编码各后端的命名格式。
+pub(crate) fn clear_all_push_fingerprints(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM sync_cursor
+          WHERE entity LIKE 'push.%' OR entity LIKE 'webdav.%.push.%'",
+        [],
+    )?;
+    Ok(())
 }
 
 /// Rewinds the cursor for backends whose timestamps have only coarse precision.

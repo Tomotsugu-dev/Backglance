@@ -19,14 +19,14 @@ mod super_categories;
 mod test_util;
 mod tombstone;
 
-use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 
-use super::encryption;
+use super::encryption::{open_file, OpenResult, SyncKey};
 use super::io;
 use super::Inner;
 use crate::capture::ignore::IgnoreRule;
@@ -35,7 +35,6 @@ use crate::memory::MemoryDb;
 use crate::repo::purge::{purge, PurgeReport, PurgeTarget};
 use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::cloud::{rewind_cursor, CloudBackend, FailureKind};
-use crate::sync::encryption::{open_file, OpenResult, SyncKey};
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 
 /// Turns the contents of one sync file into rows waiting to be merged.
@@ -114,13 +113,6 @@ pub(super) async fn pull_locked(
         return Ok(());
     }
 
-    // 仅加密模式下需要维护「仍传明文的旧设备」集合，每轮只查一次库
-    let mut plaintext_peers = if key.is_some() {
-        encryption::plaintext_peer_ids(&inner.pool).await?
-    } else {
-        HashSet::new()
-    };
-
     let mut merged: Vec<FileKind> = Vec::new();
     for (dataset, cursor) in &streams {
         merged.extend(
@@ -128,7 +120,6 @@ pub(super) async fn pull_locked(
                 inner,
                 cloud,
                 key,
-                &mut plaintext_peers,
                 mem,
                 *dataset,
                 cursor,
@@ -183,7 +174,6 @@ async fn pull_stream(
     inner: &Arc<Inner>,
     cloud: &CloudBackend,
     key: Option<&SyncKey>,
-    plaintext_peers: &mut HashSet<String>,
     mem: Option<&MemoryDb>,
     dataset: Dataset,
     cursor: &str,
@@ -255,28 +245,10 @@ async fn pull_stream(
         };
 
         let body = match open_file(key, &f.name, raw) {
-            OpenResult::Ready(plain) => {
-                if key.is_some() {
-                    encryption::clear_plaintext_peer_if_listed(
-                        &inner.pool,
-                        &device_id,
-                        plaintext_peers,
-                    )
-                    .await?;
-                }
-                plain
-            }
-            OpenResult::PlaintextRejected => {
-                log::warn!(
-                    "pull: rejected plaintext file {} while encryption is on",
-                    f.name
-                );
-                encryption::mark_plaintext_peer(&inner.pool, &device_id, plaintext_peers).await?;
-                handled[i] = true;
-                continue;
-            }
+            OpenResult::Ready(plain) => plain,
             OpenResult::Unreadable => {
-                log::warn!("pull: skipped unreadable file {}", f.name);
+                log::warn!("pull: skipped unreadable ciphertext {}", f.name);
+                inner.unreadable_ciphertext.store(true, Ordering::Relaxed);
                 handled[i] = true;
                 continue;
             }

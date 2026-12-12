@@ -361,11 +361,6 @@ function CloudSyncCard({
   const accountExpired = errorPrefixed("[ACCOUNT_EXPIRED]");
   const serverBusy = errorPrefixed("[SERVER_BUSY]");
   const transientError = errorPrefixed("[TRANSIENT]");
-  // 云上的 encryption.json 是更新的格式：码跟在分类前缀后面，后面带着能读懂它的最低版本。
-  // 要先于 [TRANSIENT] 判断，否则会被显示成「自动重试」。
-  const encryptionNewer = sync?.lastError?.match(
-    /\[SYNC_ENCRYPTION_NEWER\] needs Backglance (\S+) or later:/,
-  );
   const lastErrorDisplay = sync?.lastError?.replace(
     /^\[(?:CRED_EXPIRED|OUT_OF_SPACE|ACCOUNT_EXPIRED|SERVER_BUSY|TRANSIENT)\]\s*/,
     "",
@@ -650,19 +645,17 @@ function CloudSyncCard({
       {error && <div className={styles.syncError}>{error}</div>}
       {!error && signedIn && sync?.lastError && (
         <div className={styles.syncError}>
-          {encryptionNewer
-            ? t("devices.errors.encryptionNewer", { version: encryptionNewer[1] })
-            : authExpired
-              ? t("devices.errors.credExpired")
-              : outOfSpace
-                ? t("devices.errors.outOfSpace")
-                : accountExpired
-                  ? t("devices.errors.accountExpired")
-                  : serverBusy
-                    ? t("devices.errors.serverBusy")
-                    : transientError
-                      ? t("devices.errors.transient")
-                      : lastErrorDisplay}
+          {authExpired
+            ? t("devices.errors.credExpired")
+            : outOfSpace
+              ? t("devices.errors.outOfSpace")
+              : accountExpired
+                ? t("devices.errors.accountExpired")
+                : serverBusy
+                  ? t("devices.errors.serverBusy")
+                  : transientError
+                    ? t("devices.errors.transient")
+                    : lastErrorDisplay}
         </div>
       )}
     </div>

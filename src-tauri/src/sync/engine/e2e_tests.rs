@@ -2171,14 +2171,7 @@ async fn webdav_idle_round_sends_one_propfind() {
 
     let before = dav.calls().await.len();
     b.engine.sync_now().await.unwrap();
-    // 每轮开头多一次 GET encryption.json（ADR-0023），其余仍只有一个 PROPFIND
-    assert_eq!(
-        &dav.calls().await[before..],
-        &[
-            Call::Get("encryption.json".into()),
-            Call::Propfind("".into()),
-        ]
-    );
+    assert_eq!(&dav.calls().await[before..], &[Call::Propfind("".into())]);
     assert_eq!(count_for_device(&b, "device-a").await, 1);
 }
 
@@ -2204,7 +2197,6 @@ async fn webdav_pulls_only_the_files_that_changed() {
     assert_eq!(
         gets_since(&dav, before).await,
         vec![
-            "encryption.json".to_string(),
             "manifest.device-a.json".to_string(),
             webdav_day_file("device-a", today)
         ]
@@ -3025,13 +3017,7 @@ async fn site_rules_empty_webdav_stream_remembers_the_manifest_until_rules_arriv
     b.engine.sync_now().await.unwrap();
     let before = dav.calls().await.len();
     b.engine.sync_now().await.unwrap();
-    assert_eq!(
-        &dav.calls().await[before..],
-        &[
-            Call::Get("encryption.json".into()),
-            Call::Propfind("".into()),
-        ]
-    );
+    assert_eq!(&dav.calls().await[before..], &[Call::Propfind("".into())]);
 
     crate::repo::site_rules::set(&a.pool, "example.com", "code")
         .await
@@ -3113,22 +3099,15 @@ async fn site_rules_first_pull_on_webdav_uses_its_own_bookmark_and_retries() {
             .as_str()
             > "1970-01-01T00:00:00Z"
     );
-    assert!(gets_since(&dav, before).await.iter().all(|path| {
-        path == "encryption.json"
-            || path == "manifest.device-a.json"
-            || path == "device-a/site_rules.json"
-    }));
+    assert!(gets_since(&dav, before)
+        .await
+        .iter()
+        .all(|path| path == "manifest.device-a.json" || path == "device-a/site_rules.json"));
 
     b.engine.sync_now().await.unwrap();
     let before = dav.calls().await.len();
     b.engine.sync_now().await.unwrap();
-    assert_eq!(
-        &dav.calls().await[before..],
-        &[
-            Call::Get("encryption.json".into()),
-            Call::Propfind("".into()),
-        ]
-    );
+    assert_eq!(&dav.calls().await[before..], &[Call::Propfind("".into())]);
 }
 
 #[tokio::test]
@@ -3360,20 +3339,17 @@ async fn sign_out_keeps_sync_paused() {
     assert!(a.engine.status().await.paused);
 }
 
-// ─────────────── 端到端加密集成测试（ADR-0023 验收 1–9） ───────────────
+// ─────────────── 本机独立端到端加密集成测试（ADR-0023） ───────────────
 
-use super::encryption::{
-    ChangeStep, ChangeTarget, EnableSource, EncryptionStopReason, EncryptionUiState,
-};
-use crate::sync::encryption::{
-    create_key, create_off_proof, generate_passphrase, seal_if_needed, EncryptionFile,
-    EncryptionMode, ENCRYPTION_FILE,
-};
+use super::encryption::generate_passphrase;
 
-/// 验收 1、2、4：开启加密（含短口令拒绝）、对端解锁（含错口令拒绝）与可选数据集加密同步、
-/// 关闭加密后对端无需输口令自动切回明文。
+/// 核心模型验证：
+/// 1. 短口令被拒（[SYNC_PASSPHRASE_TOO_SHORT]）；
+/// 2. A 开启加密后仅删 A 自己的云端旧文件并全量密文重传（含可选数据集），不动 B 的明文；
+/// 3. A 仍能读取未加密 B 的明文记录；未加密的 B 解不开 A 的密文直接跳过并标 `has_unreadable_ciphertext`；
+/// 4. B 后续开启加密并输入相同口令后，自动重置游标补拉并解密 A 的历史记录，且云上 B 也变为密文。
 #[tokio::test]
-async fn encryption_enable_unlock_sync_and_disable_on_drive() {
+async fn encryption_asymmetric_encrypted_a_reads_plain_b_then_same_passphrase_syncs_both_ways() {
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive.clone()).await;
     let b = make_device("device-b", drive.clone()).await;
@@ -3381,15 +3357,15 @@ async fn encryption_enable_unlock_sync_and_disable_on_drive() {
     enable_ai_summaries_sync(&b).await;
 
     let today = Local::now();
-    insert_sealed(&a, "Code", today, 120).await;
-    insert_sealed(&b, "Chrome", today, 60).await;
+    insert_sealed(&a, "BeforeEncA", today, 60).await;
+    insert_sealed(&b, "BeforeEncB", today, 60).await;
     a.pool
         .0
         .call(|conn| {
             conn.execute(
                 "INSERT INTO ai_summaries(source, local_date, segment_idx, label, start_hour,
                                           end_hour, content, model, status, error, generated_at)
-                 VALUES ('daily','2026-05-15',0,'上午',9,12,'plain summary before enc','m','ok',NULL,
+                 VALUES ('daily','2026-05-15',0,'上午',9,12,'secret summary','m','ok',NULL,
                          '2026-05-15T10:00:00+00:00')",
                 [],
             )
@@ -3401,489 +3377,155 @@ async fn encryption_enable_unlock_sync_and_disable_on_drive() {
     a.engine.sync_now().await.unwrap();
     b.engine.sync_now().await.unwrap();
     assert_eq!(count_for_device(&b, "device-a").await, 1);
-    assert_eq!(ai_summary_count(&b).await, 1);
+    a.engine.sync_now().await.unwrap();
+    assert_eq!(count_for_device(&a, "device-b").await, 1);
 
-    // 少于 12 个字符的口令直接拒绝
-    let short_err = a
+    // 少于 12 字符拒绝
+    let err = a
         .engine
-        .enable_encryption(EnableSource::NewPassphrase("short-pass".into()))
+        .enable_encryption("too-short".into())
         .await
         .unwrap_err();
-    assert!(short_err
-        .to_string()
-        .contains("[SYNC_PASSPHRASE_TOO_SHORT]"));
+    assert!(err.to_string().contains("[SYNC_PASSPHRASE_TOO_SHORT]"));
 
-    // A 用随机口令开启加密
+    // A 开启加密并新增一条加密记录
     let pass = generate_passphrase();
-    a.engine
-        .enable_encryption(EnableSource::NewPassphrase(pass.clone()))
-        .await
-        .unwrap();
-    assert_eq!(
-        a.engine.status().await.encryption.state,
-        EncryptionUiState::Changing {
-            target: ChangeTarget::On,
-            step: ChangeStep::Clearing,
-        }
-    );
+    a.engine.enable_encryption(pass.clone()).await.unwrap();
+    assert!(a.engine.status().await.encryption.enabled);
+    insert_sealed(&a, "SecretA", today, 120).await;
     a.engine.sync_now().await.unwrap();
-    assert_eq!(
-        a.engine.status().await.encryption.state,
-        EncryptionUiState::On
-    );
 
-    // 云端 encryption.json 为 state="on", clearing=false，且所有 device.* 文件均为密文（非 JSON）
-    let enc_meta = drive.find_by_name(ENCRYPTION_FILE).await.unwrap().unwrap();
-    let enc_file = EncryptionFile::parse(&drive.download(&enc_meta.id).await.unwrap()).unwrap();
-    assert!(!enc_file.clearing);
-    assert!(matches!(enc_file.mode, EncryptionMode::On(_)));
+    // 云上 A 的所有文件（含 ai_summaries）都是密文，B 的旧明文文件原封不动
     let all_files = drive.list_appdata_files("").await.unwrap();
-    let device_files: Vec<_> = all_files
+    let a_files: Vec<_> = all_files
         .iter()
-        .filter(|f| f.name.starts_with("device."))
+        .filter(|f| f.name.starts_with("device.device-a."))
         .collect();
-    // 确认 ai_summaries 可选数据集也随全量重传以密文重新上云
-    assert!(
-        device_files
-            .iter()
-            .any(|f| f.name == "device.device-a.ai_summaries.json"),
-        "开启加密后可选数据集也应以密文重新上传"
-    );
-    for f in &device_files {
+    let b_files: Vec<_> = all_files
+        .iter()
+        .filter(|f| f.name.starts_with("device.device-b."))
+        .collect();
+    assert!(a_files
+        .iter()
+        .any(|f| f.name == "device.device-a.ai_summaries.json"));
+    for f in &a_files {
         let bytes = drive.download(&f.id).await.unwrap();
         assert!(
             serde_json::from_slice::<serde_json::Value>(&bytes).is_err(),
-            "{} 必须是密文，不能是明文 JSON",
+            "{} 应为密文",
             f.name
         );
     }
+    assert!(!b_files.is_empty(), "A 开启加密不能删掉 B 的云端文件");
 
-    // B 下一轮同步自动暂停进入 Waiting，且不上传明文
-    insert_sealed(&b, "Safari", today, 30).await;
+    // B 没开加密，继续上传新明文：A 能正常读到 B，但 B 读不到 A 的新密文且标记提示
+    insert_sealed(&b, "PlainNewB", today, 45).await;
     b.engine.sync_now().await.unwrap();
+    assert!(!b.engine.status().await.encryption.enabled);
+    assert!(b.engine.status().await.encryption.has_unreadable_ciphertext);
     assert_eq!(
-        b.engine.status().await.encryption.state,
-        EncryptionUiState::Waiting {
-            key_verified: false,
-            cloud_clearing: false,
-        }
+        count_for_device(&b, "device-a").await,
+        1,
+        "B 没密钥，看不到 A 开启加密后的新记录"
     );
-    // 确认 B 没往云端塞任何明文文件
+
+    a.engine.sync_now().await.unwrap();
+    assert_eq!(
+        count_for_device(&a, "device-b").await,
+        2,
+        "已加密的 A 仍能读取未加密 B 的明文记录"
+    );
+    assert!(!a.engine.status().await.encryption.has_unreadable_ciphertext);
+
+    // 现在 B 也开启加密并输入相同口令：重置游标补拉 A 的历史密文，同时把 B 自己换成密文
+    b.engine.enable_encryption(pass).await.unwrap();
+    b.engine.sync_now().await.unwrap();
+    assert!(b.engine.status().await.encryption.enabled);
+    assert!(!b.engine.status().await.encryption.has_unreadable_ciphertext);
+    assert_eq!(count_for_device(&b, "device-a").await, 2);
+    assert_eq!(ai_summary_count(&b).await, 1);
+
     for f in drive.list_appdata_files("").await.unwrap() {
         if f.name.starts_with("device.device-b.") {
-            panic!("等待态不应上传任何文件: {}", f.name);
-        }
-    }
-
-    // B 输错口令报错并继续暂停
-    let wrong_err = b
-        .engine
-        .unlock_encryption("wrong-passphrase-12345".into())
-        .await
-        .unwrap_err();
-    assert!(wrong_err.to_string().contains("[SYNC_PASSPHRASE_WRONG]"));
-    assert_eq!(
-        b.engine.status().await.encryption.state,
-        EncryptionUiState::Waiting {
-            key_verified: false,
-            cloud_clearing: false,
-        }
-    );
-
-    // B 输对口令后全量重传，A 与 B 数据一致
-    b.engine.unlock_encryption(pass).await.unwrap();
-    assert_eq!(
-        b.engine.status().await.encryption.state,
-        EncryptionUiState::On
-    );
-    b.engine.sync_now().await.unwrap();
-    a.engine.sync_now().await.unwrap();
-    assert_eq!(count_for_device(&a, "device-b").await, 2);
-
-    // A 关闭加密：云端变回明文 JSON，B 无需输口令自动切回明文同步
-    a.engine.disable_encryption().await.unwrap();
-    a.engine.sync_now().await.unwrap();
-    assert_eq!(
-        a.engine.status().await.encryption.state,
-        EncryptionUiState::Off
-    );
-    for f in drive.list_appdata_files("").await.unwrap() {
-        if f.name.starts_with("device.") {
             let bytes = drive.download(&f.id).await.unwrap();
             assert!(
-                serde_json::from_slice::<serde_json::Value>(&bytes).is_ok()
-                    || std::str::from_utf8(&bytes).is_ok(),
-                "{} 关闭加密后应恢复明文",
+                serde_json::from_slice::<serde_json::Value>(&bytes).is_err(),
+                "{} B 开启加密后应为密文",
+                f.name
+            );
+        }
+    }
+}
+
+/// 不同口令相互隔离；A 关闭加密只把 A 自己变回明文，不动 B 的密文，
+/// 之后 B 能读 A 的明文，A 仍读不到 B 的密文。
+#[tokio::test]
+async fn encryption_different_passphrases_isolate_and_disable_only_affects_self() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let b = make_device("device-b", drive.clone()).await;
+    let today = Local::now();
+
+    a.engine
+        .enable_encryption("passphrase-alpha-123".into())
+        .await
+        .unwrap();
+    b.engine
+        .enable_encryption("passphrase-bravo-456".into())
+        .await
+        .unwrap();
+    insert_sealed(&a, "OnlyA", today, 60).await;
+    insert_sealed(&b, "OnlyB", today, 60).await;
+
+    a.engine.sync_now().await.unwrap();
+    b.engine.sync_now().await.unwrap();
+    a.engine.sync_now().await.unwrap();
+
+    // 口令不同：互相看不到，且两边都标出存在不可解密密文
+    assert_eq!(count_for_device(&a, "device-b").await, 0);
+    assert_eq!(count_for_device(&b, "device-a").await, 0);
+    assert!(a.engine.status().await.encryption.has_unreadable_ciphertext);
+    assert!(b.engine.status().await.encryption.has_unreadable_ciphertext);
+
+    // A 关闭加密：仅 A 变明文，B 的云端密文原样保留
+    a.engine.disable_encryption().await.unwrap();
+    a.engine.sync_now().await.unwrap();
+    assert!(!a.engine.status().await.encryption.enabled);
+
+    for f in drive.list_appdata_files("").await.unwrap() {
+        let bytes = drive.download(&f.id).await.unwrap();
+        if f.name.starts_with("device.device-a.") {
+            assert!(
+                std::str::from_utf8(&bytes).is_ok(),
+                "A 关闭后应恢复明文: {}",
+                f.name
+            );
+        } else if f.name.starts_with("device.device-b.") {
+            assert!(
+                serde_json::from_slice::<serde_json::Value>(&bytes).is_err(),
+                "A 关闭不应影响 B 的密文: {}",
                 f.name
             );
         }
     }
 
-    insert_sealed(&b, "Terminal", today, 45).await;
-    b.engine.sync_now().await.unwrap();
-    assert_eq!(
-        b.engine.status().await.encryption.state,
-        EncryptionUiState::Off
-    );
-    a.engine.sync_now().await.unwrap();
-    assert_eq!(count_for_device(&a, "device-b").await, 3);
-}
-
-/// 验收 3：重置口令后对端进入等待，旧口令报错，新口令恢复同步。
-#[tokio::test]
-async fn encryption_reset_passphrase_forces_peer_to_reunlock() {
-    let drive = Arc::new(InMemoryDriveStore::new());
-    let a = make_device("device-a", drive.clone()).await;
-    let b = make_device("device-b", drive.clone()).await;
-
-    let pass1 = "first-secret-passphrase-1";
-    let pass2 = "second-secret-passphrase-2";
-    a.engine
-        .enable_encryption(EnableSource::NewPassphrase(pass1.into()))
-        .await
-        .unwrap();
-    a.engine.sync_now().await.unwrap();
-    b.engine.sync_now().await.unwrap();
-    b.engine.unlock_encryption(pass1.into()).await.unwrap();
-    b.engine.sync_now().await.unwrap();
-
-    // A 重置口令
-    a.engine
-        .enable_encryption(EnableSource::NewPassphrase(pass2.into()))
-        .await
-        .unwrap();
-    insert_sealed(&a, "AfterReset", Local::now(), 90).await;
-    a.engine.sync_now().await.unwrap();
-
-    // B 同步发现密钥变化，进入 Waiting；旧口令失败，新口令成功并拉到新数据
-    b.engine.sync_now().await.unwrap();
-    assert_eq!(
-        b.engine.status().await.encryption.state,
-        EncryptionUiState::Waiting {
-            key_verified: false,
-            cloud_clearing: false,
-        }
-    );
-    assert!(b.engine.unlock_encryption(pass1.into()).await.is_err());
-    b.engine.unlock_encryption(pass2.into()).await.unwrap();
+    // B 读到了 A 的明文，A 依然读不到 B 的密文
     b.engine.sync_now().await.unwrap();
     assert_eq!(count_for_device(&b, "device-a").await, 1);
+    assert_eq!(count_for_device(&a, "device-b").await, 0);
 }
 
-/// 验收 5：不许静默降级——`encryption.json` 消失或关闭证明伪造时熔断停止、绝不上传明文，
-/// 且支持「沿用原口令重新开启」与「本机关闭」两种恢复路径。
+/// 篡改密文字节、改名调包、WebDAV 加密模式 404 均跳过不崩溃且推进游标，
+/// 同时验证 WebDAV 双设备独立加密与补拉历史闭环。
 #[tokio::test]
-async fn encryption_refuses_silent_downgrade_and_supports_recovery() {
+async fn encryption_skips_tampered_renamed_and_missing_files_on_drive_and_webdav() {
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive.clone()).await;
     let b = make_device("device-b", drive.clone()).await;
+    let pass = "tamper-test-passphrase-1";
 
-    let pass = "anti-downgrade-passphrase";
-    a.engine
-        .enable_encryption(EnableSource::NewPassphrase(pass.into()))
-        .await
-        .unwrap();
-    a.engine.sync_now().await.unwrap();
-    b.engine.sync_now().await.unwrap();
-    b.engine.unlock_encryption(pass.into()).await.unwrap();
-    b.engine.sync_now().await.unwrap();
-
-    // 场景 1：云端删掉 encryption.json → A 熔断 Missing，绝不传明文
-    let enc_id = drive
-        .find_by_name(ENCRYPTION_FILE)
-        .await
-        .unwrap()
-        .unwrap()
-        .id;
-    drive.delete(&enc_id).await.unwrap();
-    insert_sealed(&a, "SecretApp", Local::now(), 60).await;
-    a.engine.sync_now().await.unwrap();
-    assert_eq!(
-        a.engine.status().await.encryption.state,
-        EncryptionUiState::Stopped {
-            reason: EncryptionStopReason::Missing,
-        }
-    );
-    assert!(
-        a.engine.status().await.pending > 0,
-        "熔断期间不应消费 outbox 上传明文"
-    );
-
-    // A 选择沿用原口令重新开启（轮换新 KeyId），B 同口令自动沿用同步
-    a.engine
-        .enable_encryption(EnableSource::ReuseLocalKey)
-        .await
-        .unwrap();
-    a.engine.sync_now().await.unwrap();
-    assert_eq!(
-        a.engine.status().await.encryption.state,
-        EncryptionUiState::On
-    );
-    assert_eq!(a.engine.status().await.pending, 0);
-    b.engine.sync_now().await.unwrap();
-    assert_eq!(
-        b.engine.status().await.encryption.state,
-        EncryptionUiState::On
-    );
-    assert_eq!(count_for_device(&b, "device-a").await, 1);
-
-    // 场景 2：云端写入伪造关闭证明 → A 熔断 BadProof
-    let (fake_key, _) = create_key("attacker-fake-passphrase").unwrap();
-    let forged = EncryptionFile::off(create_off_proof(&fake_key).unwrap(), false);
-    drive
-        .upsert_by_name(ENCRYPTION_FILE, &forged.to_bytes().unwrap())
-        .await
-        .unwrap();
-    insert_sealed(&a, "AfterForge", Local::now(), 60).await;
-    a.engine.sync_now().await.unwrap();
-    assert_eq!(
-        a.engine.status().await.encryption.state,
-        EncryptionUiState::Stopped {
-            reason: EncryptionStopReason::BadProof,
-        }
-    );
-
-    // A 明确选择本机关闭加密后，恢复明文同步
-    a.engine.disable_encryption_locally().await.unwrap();
-    assert_eq!(
-        a.engine.status().await.encryption.state,
-        EncryptionUiState::Off
-    );
-    a.engine.sync_now().await.unwrap();
-    assert_eq!(a.engine.status().await.pending, 0);
-}
-
-/// 验收 6：中途失败可断点续传（先在清空阶段失败保持 `Clearing` 且拒绝并发操作，恢复后完成；
-/// 在 `Writing` 阶段失败后恢复不重复删文件直接写完）。
-#[tokio::test]
-async fn encryption_resumes_after_midway_failure() {
-    let drive = Arc::new(InMemoryDriveStore::new());
-    let a = make_device("device-a", drive.clone()).await;
-    insert_sealed(&a, "Code", Local::now(), 60).await;
-    a.engine.sync_now().await.unwrap();
-
-    a.engine
-        .enable_encryption(EnableSource::NewPassphrase("resume-test-passphrase".into()))
-        .await
-        .unwrap();
-
-    // 注入失败：第 1 次 upsert（写 clearing=true）失败
-    drive.fail_next_upserts(1);
-    assert!(a.engine.sync_now().await.is_err());
-    assert_eq!(
-        a.engine.status().await.encryption.state,
-        EncryptionUiState::Changing {
-            target: ChangeTarget::On,
-            step: ChangeStep::Clearing,
-        }
-    );
-    // 变更期间拒绝重复操作与切换后端
-    let busy = a.engine.disable_encryption().await.unwrap_err().to_string();
-    assert!(busy.contains("[SYNC_ENCRYPTION_BUSY]"));
-    {
-        let paused = a.engine.pause_flushes().await;
-        assert!(paused
-            .assert_encryption_idle()
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("[SYNC_ENCRYPTION_BUSY]"));
-    }
-
-    // 恢复网络后再次同步：从断点完成全流程
-    a.engine.sync_now().await.unwrap();
-    assert_eq!(
-        a.engine.status().await.encryption.state,
-        EncryptionUiState::On
-    );
-    assert_eq!(a.engine.status().await.pending, 0);
-}
-
-/// 验收 7：旧版本设备上传明文被拒收且设备页标 `needs_upgrade = true`；
-/// 该设备升级并上传合法密文后，标记自动清除。
-#[tokio::test]
-async fn encryption_rejects_old_plaintext_peer_and_clears_warning_after_upgrade() {
-    let drive = Arc::new(InMemoryDriveStore::new());
-    let a = make_device("device-a", drive.clone()).await;
-    let old_peer = make_device("device-old", drive.clone()).await;
-
-    // 注册设备卡，便于 list_devices 查到 device-old
-    crate::repo::devices::upsert_self(
-        &old_peer.pool,
-        "device-old".into(),
-        "旧笔记本".into(),
-        "#123456".into(),
-        "Laptop".into(),
-        "win".into(),
-    )
-    .await
-    .unwrap();
-    old_peer.engine.sync_now().await.unwrap();
-    a.engine.sync_now().await.unwrap();
-
-    // A 开启加密
-    let pass = "old-peer-upgrade-passphrase";
-    a.engine
-        .enable_encryption(EnableSource::NewPassphrase(pass.into()))
-        .await
-        .unwrap();
-    a.engine.sync_now().await.unwrap();
-
-    // 模拟旧版设备无视 encryption.json，直接往云端写了一份明文活动文件
-    let day = Local::now().format("%Y-%m-%d").to_string();
-    let plain_name = format!("device.device-old.activities.{day}.ndjson");
-    let plain_body = serde_json::json!({
-        "remoteId": "old-1",
-        "startedAt": "2026-05-15T10:00:00Z",
-        "endedAt": "2026-05-15T10:05:00Z",
-        "durationSecs": 300,
-        "localDate": day,
-        "localHour": 10,
-        "processName": "OldApp",
-        "windowTitle": "Plain",
-        "categoryId": "other",
-        "updatedAt": "2026-05-15T10:05:00Z"
-    })
-    .to_string();
-    drive
-        .upsert_by_name(&plain_name, plain_body.as_bytes())
-        .await
-        .unwrap();
-
-    // A 拉取：拒收明文，不合并，但标记 device-old 需要升级
-    a.engine.sync_now().await.unwrap();
-    assert_eq!(count_for_device(&a, "device-old").await, 0);
-    let devices = crate::repo::devices::list_all(&a.pool).await.unwrap();
-    let old_row = devices
-        .iter()
-        .find(|d| d.device_id == "device-old")
-        .unwrap();
-    assert!(old_row.needs_upgrade);
-
-    // 旧设备升级并输口令，重新加密上传数据
-    old_peer.engine.sync_now().await.unwrap();
-    old_peer
-        .engine
-        .unlock_encryption(pass.into())
-        .await
-        .unwrap();
-    insert_sealed(&old_peer, "UpgradedApp", Local::now(), 120).await;
-    old_peer.engine.sync_now().await.unwrap();
-
-    // A 收到它的合法密文后，正常合并且 needs_upgrade 自动消失
-    a.engine.sync_now().await.unwrap();
-    assert_eq!(count_for_device(&a, "device-old").await, 1);
-    let devices = crate::repo::devices::list_all(&a.pool).await.unwrap();
-    let old_row = devices
-        .iter()
-        .find(|d| d.device_id == "device-old")
-        .unwrap();
-    assert!(!old_row.needs_upgrade);
-}
-
-/// 验收 8：加密开启时切换云端后端的三种情况（新云端未加密 / 同编号已加密 / 异编号已加密）。
-#[tokio::test]
-async fn encryption_survives_backend_switch_all_three_cases() {
-    let drive = Arc::new(InMemoryDriveStore::new());
-    let a = make_device("device-a", drive.clone()).await;
-    let b = make_device("device-b", drive.clone()).await;
-    let pass = "backend-switch-passphrase";
-
-    insert_sealed(&a, "DriveApp", Local::now(), 60).await;
-    a.engine
-        .enable_encryption(EnableSource::NewPassphrase(pass.into()))
-        .await
-        .unwrap();
-    a.engine.sync_now().await.unwrap();
-    b.engine.sync_now().await.unwrap();
-    b.engine.unlock_encryption(pass.into()).await.unwrap();
-    b.engine.sync_now().await.unwrap();
-
-    // 情况 1：A 切到空的 WebDAV → 自动沿用原口令与编号在 WebDAV 开启加密
-    let dav1 = Arc::new(FakeDav::new());
-    let switch_to = |dev: &TestDevice, dav: Arc<FakeDav>| {
-        let pool = dev.pool.clone();
-        let self_id = dev.self_id.clone();
-        let engine = dev.engine.clone();
-        async move {
-            let mut paused = engine.pause_flushes().await;
-            paused.assert_encryption_idle().await.unwrap();
-            switch_backend(
-                &pool,
-                &self_id,
-                NewBackend::WebDav {
-                    server_url: "https://dav.example.com/dav/",
-                    user: "u",
-                    password: "p",
-                },
-            )
-            .await
-            .unwrap();
-            paused.replace_cloud(CloudBackend::from(WebDavClient::with_fake_server(
-                dav,
-                pool.clone(),
-                self_id,
-            )));
-        }
-    };
-
-    switch_to(&a, dav1.clone()).await;
-    a.engine.sync_now().await.unwrap();
-    assert_eq!(
-        a.engine.status().await.encryption.state,
-        EncryptionUiState::On
-    );
-    assert!(dav1.file(ENCRYPTION_FILE).await.is_some());
-
-    // 情况 2：B（同密钥编号）切到同一个 WebDAV → 编号一致，直接同步无需输口令
-    insert_sealed(&b, "WebDavApp", Local::now(), 90).await;
-    switch_to(&b, dav1.clone()).await;
-    b.engine.sync_now().await.unwrap();
-    assert_eq!(
-        b.engine.status().await.encryption.state,
-        EncryptionUiState::On
-    );
-    a.engine.sync_now().await.unwrap();
-    assert_eq!(count_for_device(&a, "device-b").await, 1);
-
-    // 情况 3：A 再切到另一个已用不同口令加密的 WebDAV → 编号不同，进入 Waiting
-    let dav2 = Arc::new(FakeDav::new());
-    let c = make_webdav_device("device-c", dav2.clone()).await;
-    c.engine
-        .enable_encryption(EnableSource::NewPassphrase(
-            "another-cloud-passphrase".into(),
-        ))
-        .await
-        .unwrap();
-    c.engine.sync_now().await.unwrap();
-
-    switch_to(&a, dav2.clone()).await;
-    a.engine.sync_now().await.unwrap();
-    assert_eq!(
-        a.engine.status().await.encryption.state,
-        EncryptionUiState::Waiting {
-            key_verified: false,
-            cloud_clearing: false,
-        }
-    );
-}
-
-/// 验收 9：文件被改一字节、被改名调包，或在加密模式下遇 404，均跳过不崩溃且游标越过不死循环。
-#[tokio::test]
-async fn encryption_skips_tampered_renamed_and_missing_files_without_stalling() {
-    let drive = Arc::new(InMemoryDriveStore::new());
-    let a = make_device("device-a", drive.clone()).await;
-    let b = make_device("device-b", drive.clone()).await;
-    let pass = "tamper-detection-passphrase";
-
-    a.engine
-        .enable_encryption(EnableSource::NewPassphrase(pass.into()))
-        .await
-        .unwrap();
-    a.engine.sync_now().await.unwrap();
-    b.engine.sync_now().await.unwrap();
-    b.engine.unlock_encryption(pass.into()).await.unwrap();
-    b.engine.sync_now().await.unwrap();
+    a.engine.enable_encryption(pass.into()).await.unwrap();
+    b.engine.enable_encryption(pass.into()).await.unwrap();
 
     let today = Local::now();
     let yesterday = today - Duration::days(1);
@@ -3897,7 +3539,7 @@ async fn encryption_skips_tampered_renamed_and_missing_files_without_stalling() 
     let orig_meta = drive.find_by_name(&today_name).await.unwrap().unwrap();
     let orig_bytes = drive.download(&orig_meta.id).await.unwrap();
 
-    // 1. 调包：把今天的合法密文原样改名成昨天
+    // 1. 调包：把今天的密文改名成昨天
     let renamed_name = format!(
         "device.device-b.activities.{}.ndjson",
         yesterday.format("%Y-%m-%d")
@@ -3912,27 +3554,52 @@ async fn encryption_skips_tampered_renamed_and_missing_files_without_stalling() 
     *tampered.last_mut().unwrap() ^= 0xff;
     drive.upsert_by_name(&today_name, &tampered).await.unwrap();
 
-    // A 拉取：两份坏文件均被跳过，不崩溃不合并，且游标越过它们
+    // A 拉取：两份坏文件均跳过不合并，游标正常越过
     a.engine.sync_now().await.unwrap();
     assert_eq!(count_for_device(&a, "device-b").await, 0);
+    assert!(a.engine.status().await.encryption.has_unreadable_ciphertext);
     let core_cursor = a.engine.cloud().pull_cursor_name(Dataset::Core);
-    let cursor_after = super::io::read_cursor(&a.pool, &core_cursor).await.unwrap();
-    assert!(cursor_after.as_str() > "1970-01-01T00:00:00Z");
+    assert!(
+        super::io::read_cursor(&a.pool, &core_cursor)
+            .await
+            .unwrap()
+            .as_str()
+            > "1970-01-01T00:00:00Z"
+    );
 
-    // 3. 验证 WebDAV 加密模式下下载 404 同样跳过推进游标
+    // 3. WebDAV：A 加密传、B 先未加密看不到 → B 开启同口令补拉成功；404 文件同样跳过推进游标
     let dav = Arc::new(FakeDav::new());
     let wa = make_webdav_device("webdav-a", dav.clone()).await;
     let wb = make_webdav_device("webdav-b", dav.clone()).await;
-    wa.engine
-        .enable_encryption(EnableSource::NewPassphrase(pass.into()))
-        .await
-        .unwrap();
-    wa.engine.sync_now().await.unwrap();
-    wb.engine.sync_now().await.unwrap();
-    wb.engine.unlock_encryption(pass.into()).await.unwrap();
-    insert_sealed(&wb, "Vanishing", today, 60).await;
-    wb.engine.sync_now().await.unwrap();
 
+    wa.engine.enable_encryption(pass.into()).await.unwrap();
+    insert_sealed(&wa, "WebDavSecret", today, 90).await;
+    wa.engine.sync_now().await.unwrap();
+
+    wb.engine.sync_now().await.unwrap();
+    assert_eq!(count_for_device(&wb, "webdav-a").await, 0);
+    assert!(
+        wb.engine
+            .status()
+            .await
+            .encryption
+            .has_unreadable_ciphertext
+    );
+
+    wb.engine.enable_encryption(pass.into()).await.unwrap();
+    wb.engine.sync_now().await.unwrap();
+    assert_eq!(count_for_device(&wb, "webdav-a").await, 1);
+    assert!(
+        !wb.engine
+            .status()
+            .await
+            .encryption
+            .has_unreadable_ciphertext
+    );
+
+    // 删除 B 的一个已上传文件制造 404，A 加密模式 pull 跳过推进游标
+    insert_sealed(&wb, "Vanishing", today, 30).await;
+    wb.engine.sync_now().await.unwrap();
     let vanished = webdav_day_file("webdav-b", today);
     assert!(dav.take_file(&vanished).await.is_some());
     wa.engine.sync_now().await.unwrap();
@@ -3946,118 +3613,98 @@ async fn encryption_skips_tampered_renamed_and_missing_files_without_stalling() 
     );
 }
 
-/// 验收 1（墓碑加密）与清空重传时墓碑按新密钥重写。
+/// 切换云端后端无缝保持加密；移除设备时按本机密钥加密墓碑，同口令设备可解密生效。
 #[tokio::test]
-async fn encryption_seals_tombstone_and_rewrites_it_on_key_reset() {
+async fn encryption_survives_backend_switch_and_seals_tombstone() {
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive.clone()).await;
     let b = make_device("device-b", drive.clone()).await;
-    let pass1 = "tombstone-passphrase-one";
-    let pass2 = "tombstone-passphrase-two";
+    let pass = "switch-and-tombstone-pass";
 
-    a.engine
-        .enable_encryption(EnableSource::NewPassphrase(pass1.into()))
-        .await
-        .unwrap();
+    a.engine.enable_encryption(pass.into()).await.unwrap();
+    b.engine.enable_encryption(pass.into()).await.unwrap();
+    insert_sealed(&a, "DriveOnly", Local::now(), 60).await;
+    insert_sealed(&b, "PeerData", Local::now(), 60).await;
     a.engine.sync_now().await.unwrap();
     b.engine.sync_now().await.unwrap();
-    b.engine.unlock_encryption(pass1.into()).await.unwrap();
-    insert_sealed(&b, "Doomed", Local::now(), 60).await;
-    b.engine.sync_now().await.unwrap();
     a.engine.sync_now().await.unwrap();
-    assert_eq!(count_for_device(&a, "device-b").await, 1);
+    assert_eq!(count_for_device(&b, "device-a").await, 1);
 
-    // 移除 B：通过 Paused::remove_device 上传的墓碑必须是密文，且对端拉取后仍能生效
+    // A 在 Drive 上移除自身：上传加密墓碑，同口令的 B 拉取后清掉 A 的数据
     let cleared_at = utc_now_rfc3339();
     {
         let paused = a.engine.pause_flushes().await;
-        paused.remove_device("device-b", &cleared_at).await.unwrap();
+        paused.remove_device("device-a", &cleared_at).await.unwrap();
     }
-    let tomb_name = "device.device-b.tombstone.json";
-    let tomb_meta = drive.find_by_name(tomb_name).await.unwrap().unwrap();
-    let tomb_bytes_v1 = drive.download(&tomb_meta.id).await.unwrap();
+    let tomb = drive
+        .find_by_name("device.device-a.tombstone.json")
+        .await
+        .unwrap()
+        .unwrap();
     assert!(
-        serde_json::from_slice::<serde_json::Value>(&tomb_bytes_v1).is_err(),
-        "开启加密后上传的墓碑必须是密文"
+        serde_json::from_slice::<serde_json::Value>(&drive.download(&tomb.id).await.unwrap())
+            .is_err()
     );
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(count_for_device(&b, "device-a").await, 0);
 
-    // A 本地也软删 device-b（模拟 forget_remote_device），随后重置口令：云端墓碑应按新密钥重写
-    a.pool
-        .0
-        .call(move |conn| {
-            conn.execute(
-                "INSERT INTO devices(device_id, display_name, color, icon, deleted_at, updated_at)
-                 VALUES('device-b', 'B', '#000', 'Laptop', ?1, ?1)
-                 ON CONFLICT(device_id) DO UPDATE SET deleted_at = excluded.deleted_at, updated_at = excluded.updated_at",
-                [cleared_at],
-            )
-            .db()?;
-            Ok(())
-        })
+    // A 切换到全新的 WebDAV 后端：无需任何额外操作，下一轮直接全密文上云
+    let dav = Arc::new(FakeDav::new());
+    {
+        let mut paused = a.engine.pause_flushes().await;
+        switch_backend(
+            &a.pool,
+            &a.self_id,
+            NewBackend::WebDav {
+                server_url: "https://dav.example.com/dav/",
+                user: "u",
+                password: "p",
+            },
+        )
         .await
         .unwrap();
-
-    a.engine
-        .enable_encryption(EnableSource::NewPassphrase(pass2.into()))
-        .await
-        .unwrap();
+        paused.replace_cloud(CloudBackend::from(WebDavClient::with_fake_server(
+            dav.clone(),
+            a.pool.clone(),
+            a.self_id.clone(),
+        )));
+    }
     a.engine.sync_now().await.unwrap();
-
-    let tomb_meta_v2 = drive.find_by_name(tomb_name).await.unwrap().unwrap();
-    let tomb_bytes_v2 = drive.download(&tomb_meta_v2.id).await.unwrap();
+    let dav_body = dav
+        .file(&webdav_day_file("device-a", Local::now()))
+        .await
+        .expect("切换后端后应自动全量重传");
     assert!(
-        serde_json::from_slice::<serde_json::Value>(&tomb_bytes_v2).is_err(),
-        "重置口令后重写的墓碑仍必须是密文"
-    );
-    assert_ne!(
-        tomb_bytes_v1, tomb_bytes_v2,
-        "重置口令后墓碑必须用新密钥重新加密"
+        serde_json::from_slice::<serde_json::Value>(&dav_body).is_err(),
+        "切到 WebDAV 后上传的仍是密文"
     );
 }
 
-/// 云上的 encryption.json 是更新的格式：本机不推不拉，报错带上能读懂它的最低版本。
+/// 清理本机旧云文件遇到瞬时失败时保留 `pending_clear_own = 1`，下一轮自动续做并完成重传。
 #[tokio::test]
-async fn encryption_file_from_a_newer_version_stops_sync_and_names_the_version() {
+async fn encryption_retries_own_clear_after_transient_failure() {
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive.clone()).await;
-    insert_sealed(&a, "Code", Local::now(), 60).await;
-    drive
-        .upsert_by_name(ENCRYPTION_FILE, br#"{"version":2,"minAppVersion":"9.9.9"}"#)
+    insert_sealed(&a, "Before", Local::now(), 60).await;
+    a.engine.sync_now().await.unwrap();
+
+    a.engine
+        .enable_encryption("retry-own-clear-passphrase".into())
         .await
         .unwrap();
 
+    // 首次上传前注入瞬时失败，确保重传队列不会丢失，恢复重试后全部以密文落云
+    drive.fail_next_upserts(1);
     assert!(a.engine.sync_now().await.is_err());
-    let status = a.engine.status().await;
-    assert!(status.pending > 0, "读不懂云上的加密设置时不能上传");
-    let error = status.last_error.unwrap();
-    assert!(
-        error.contains("[SYNC_ENCRYPTION_NEWER] needs Backglance 9.9.9 or later:"),
-        "{error}"
-    );
-}
+    assert!(a.engine.status().await.encryption.reupload.is_some());
 
-/// 验证 `seal_if_needed` 辅助不会在日志或调试输出里泄漏口令。
-#[test]
-fn encryption_status_serializes_expected_json_shapes() {
-    use super::encryption::{EncryptionStatus, ReuploadProgress};
-    let s = EncryptionStatus {
-        state: EncryptionUiState::Waiting {
-            key_verified: true,
-            cloud_clearing: false,
-        },
-        reupload: Some(ReuploadProgress {
-            done: 10,
-            total: 20,
-        }),
-    };
-    let v = serde_json::to_value(&s).unwrap();
-    assert_eq!(v["state"]["kind"], "waiting");
-    assert_eq!(v["state"]["keyVerified"], true);
-    assert_eq!(v["state"]["cloudClearing"], false);
-    assert_eq!(v["reupload"]["done"], 10);
-    assert_eq!(v["reupload"]["total"], 20);
-    // 顺手确认 seal_if_needed 导入已覆盖
-    let (k, _) = create_key("serialization-check-pass").unwrap();
-    let sealed = seal_if_needed(Some(&k), "device.x.meta.json", b"{}".to_vec()).unwrap();
-    assert_ne!(sealed, b"{}");
+    a.engine.retry_failed().await.unwrap();
+    assert_eq!(a.engine.status().await.pending, 0);
+    assert!(a.engine.status().await.encryption.reupload.is_none());
+    for f in drive.list_appdata_files("").await.unwrap() {
+        if f.name.starts_with("device.device-a.") {
+            let bytes = drive.download(&f.id).await.unwrap();
+            assert!(serde_json::from_slice::<serde_json::Value>(&bytes).is_err());
+        }
+    }
 }

@@ -32,8 +32,8 @@ use serde_json::json;
 
 use crate::error::{Error, Result};
 use crate::storage::DbPool;
-use crate::sync::cloud::{http_client, DeleteScope, FailureKind, FileMeta};
-use crate::sync::file_name::{Dataset, FileKind, FileName};
+use crate::sync::cloud::{http_client, FailureKind, FileMeta};
+use crate::sync::file_name::{Dataset, FileName};
 
 const DRIVE_BASE: &str = "https://www.googleapis.com/drive/v3";
 const UPLOAD_BASE: &str = "https://www.googleapis.com/upload/drive/v3";
@@ -219,87 +219,14 @@ impl DriveClient {
         matches!(e, Error::DriveHttp { status: 404, .. })
     }
 
-    /// 按文件名读取同步根目录文件；404 或未找到时返回 `Ok(None)`。
-    pub(super) async fn read_root_file(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        let found = self
-            .with_token_retry(|tok| {
-                let name = name.to_string();
-                async move { self.server.find_by_name(&tok, &name).await }
-            })
-            .await?;
-        let Some(meta) = found else {
-            return Ok(None);
-        };
-        match self.download(&meta.id).await {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if self.is_not_found(&e) => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
-
-    /// 写入同步根目录文件（Drive 为扁平目录，直接复用 `upsert_by_name`）。
-    pub(super) async fn write_root_file(&self, name: &str, content: &[u8]) -> Result<()> {
-        self.upsert_by_name(name, content).await?;
-        Ok(())
-    }
-
-    /// 列出 Drive 中所有现存设备墓碑文件。
-    pub(super) async fn list_tombstones(&self) -> Result<Vec<FileMeta>> {
+    /// 删除指定设备在 Drive 中的全部 `device.<id>.*` 文件；任意非 404 错误直接返回 `Err` 以便重试。
+    pub(super) async fn delete_device_files(&self, device_id: &str) -> Result<u64> {
+        let prefix = FileName::device_prefix(device_id);
         let files = self.list(&[]).await?;
-        Ok(files
-            .into_iter()
-            .filter(|f| {
-                matches!(
-                    FileName::parse(&f.name),
-                    Some(FileName {
-                        kind: FileKind::Tombstone,
-                        ..
-                    })
-                )
-            })
-            .collect())
-    }
-
-    /// 按范围删除 Drive 中的 `device.*` 数据文件（不动 `encryption.json` 等根目录控制文件）。
-    ///
-    /// - `AllDeviceFiles` / `Device`：任何非 404 删除错误立刻返回 `Err`，防止误标清空完成；
-    /// - `DeviceExcept`：墓碑已上传，单文件删除失败仅打日志继续。
-    pub(super) async fn delete_device_files(&self, scope: DeleteScope<'_>) -> Result<u64> {
-        let files = self.list(&[]).await?;
-        let targets: Vec<&FileMeta> = match scope {
-            DeleteScope::AllDeviceFiles => files
-                .iter()
-                .filter(|f| FileName::parse(&f.name).is_some())
-                .collect(),
-            DeleteScope::Device(device_id) => {
-                let prefix = FileName::device_prefix(device_id);
-                files
-                    .iter()
-                    .filter(|f| f.name.starts_with(&prefix))
-                    .collect()
-            }
-            DeleteScope::DeviceExcept {
-                device_id,
-                keep_name,
-            } => {
-                let prefix = FileName::device_prefix(device_id);
-                files
-                    .iter()
-                    .filter(|f| f.name.starts_with(&prefix) && f.name != keep_name)
-                    .collect()
-            }
-        };
-
-        let best_effort = matches!(scope, DeleteScope::DeviceExcept { .. });
         let mut deleted = 0u64;
-        for f in targets {
-            match self.delete(&f.id).await {
-                Ok(()) => deleted += 1,
-                Err(e) if best_effort => {
-                    log::warn!("remove device from cloud: delete {} failed: {e}", f.name);
-                }
-                Err(e) => return Err(e),
-            }
+        for f in files.iter().filter(|f| f.name.starts_with(&prefix)) {
+            self.delete(&f.id).await?;
+            deleted += 1;
         }
         Ok(deleted)
     }
@@ -319,11 +246,19 @@ impl DriveClient {
             .await
             .map_err(|e| Error::Other(format!("上传 tombstone 失败（云端未动，请重试）: {e}")))?;
 
-        self.delete_device_files(DeleteScope::DeviceExcept {
-            device_id,
-            keep_name: tombstone_name,
-        })
-        .await
+        let prefix = FileName::device_prefix(device_id);
+        let files = self.list(&[]).await?;
+        let mut deleted = 0u64;
+        for f in files
+            .iter()
+            .filter(|f| f.name.starts_with(&prefix) && f.name != tombstone_name)
+        {
+            match self.delete(&f.id).await {
+                Ok(()) => deleted += 1,
+                Err(e) => log::warn!("remove device from cloud: delete {} failed: {e}", f.name),
+            }
+        }
+        Ok(deleted)
     }
 
     /// Why the retry exists: `ensure_valid_token` only checks the expiry time
@@ -369,14 +304,6 @@ impl Server {
             Server::Http => http_list_appdata_files(token, modified_after).await,
             #[cfg(test)]
             Server::Fake(store) => store.list_appdata_files(modified_after).await,
-        }
-    }
-
-    async fn find_by_name(&self, token: &str, name: &str) -> Result<Option<FileMeta>> {
-        match self {
-            Server::Http => http_find_by_name(token, name).await,
-            #[cfg(test)]
-            Server::Fake(store) => store.find_by_name(name).await,
         }
     }
 

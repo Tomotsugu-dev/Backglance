@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use super::encryption::{seal_if_needed, SyncKey};
 use super::io::{self, OutboxRow};
 use super::Inner;
 use crate::error::{Error, Result};
@@ -34,7 +35,6 @@ use crate::repo::outbox::OutboxEntity;
 use crate::repo::settings::Settings;
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 use crate::sync::cloud::{CloudBackend, FailureKind};
-use crate::sync::encryption::{seal_if_needed, SyncKey};
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 
 const PUSH_BATCH_SIZE: usize = 200;

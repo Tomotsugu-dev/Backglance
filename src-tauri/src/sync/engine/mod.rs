@@ -18,8 +18,9 @@ mod push;
 #[cfg(test)]
 mod e2e_tests;
 
-pub use encryption::{EnableSource, EncryptionStatus};
+pub use encryption::{generate_passphrase, EncryptionStatus};
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -31,10 +32,9 @@ use crate::error::{Error, Result};
 use crate::repo::settings::Settings;
 use crate::storage::DbPool;
 use crate::sync::cloud::{CloudBackend, FailureKind};
-use crate::sync::encryption::seal_if_needed;
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 use crate::sync::payload::TombstonePayload;
-use encryption::RoundPlan;
+use encryption::{seal_if_needed, SyncKey};
 
 /// Prefix of `last_error` when the user has to sign in again. The Devices page
 /// matches these prefixes as written.
@@ -152,7 +152,9 @@ pub(super) struct Inner {
     /// Set once this run has deleted, or found absent, this device's cloud copies
     /// of the files it no longer publishes. Push checks it once per launch.
     /// TODO(ADR-0003, ADR-0004): remove together with the cleanup in push.
-    pub(super) legacy_cloud_files_checked: std::sync::atomic::AtomicBool,
+    pub(super) legacy_cloud_files_checked: AtomicBool,
+    /// 最近拉取中是否遇到本机无法解密的密文文件（用于设备页提示用户开启加密或核对口令）。
+    pub(super) unreadable_ciphertext: AtomicBool,
 }
 
 impl Inner {
@@ -211,7 +213,8 @@ impl SyncEngine {
                 sync_in_flight: std::sync::atomic::AtomicBool::new(false),
                 wake: tokio::sync::Notify::new(),
                 flush_gate: Mutex::new(()),
-                legacy_cloud_files_checked: std::sync::atomic::AtomicBool::new(false),
+                legacy_cloud_files_checked: AtomicBool::new(false),
+                unreadable_ciphertext: AtomicBool::new(false),
             }),
         }
     }
@@ -290,28 +293,23 @@ impl SyncEngine {
             .load(std::sync::atomic::Ordering::SeqCst);
         s.pending = io::count_outbox(&self.inner.pool).await.unwrap_or(0);
         s.dead_letter = io::count_dead_letter(&self.inner.pool).await.unwrap_or(0);
-        s.encryption = encryption::status(&self.inner.pool, s.pending + s.dead_letter).await;
+        s.encryption = encryption::status(
+            &self.inner.pool,
+            s.pending + s.dead_letter,
+            self.inner.unreadable_ciphertext.load(Ordering::Relaxed),
+        )
+        .await;
         s
     }
 
-    /// 开启、重置或异常恢复后重新开启端到端加密（纯本地落盘并叫醒后台循环）。
-    pub async fn enable_encryption(&self, source: EnableSource) -> Result<()> {
-        encryption::enable(&self.inner, source).await
+    /// 开启本机端到端加密或更换同步口令（纯本地落盘并叫醒后台循环）。
+    pub async fn enable_encryption(&self, passphrase: String) -> Result<()> {
+        encryption::enable(&self.inner, passphrase).await
     }
 
-    /// 发起关闭端到端加密（算好关闭证明落盘，后台清空云端密文并切回明文同步）。
+    /// 关闭本机端到端加密（清空本机云端旧密文并重传明文，不影响其他设备）。
     pub async fn disable_encryption(&self) -> Result<()> {
         encryption::disable(&self.inner).await
-    }
-
-    /// 在等待态输入口令解锁，通过后按云端状态直接恢复同步或等待清空结束。
-    pub async fn unlock_encryption(&self, passphrase: String) -> Result<()> {
-        encryption::unlock(&self.inner, passphrase).await
-    }
-
-    /// 异常停止态下，用户明确选择仅在本机切回明文同步。
-    pub async fn disable_encryption_locally(&self) -> Result<()> {
-        encryption::disable_locally(&self.inner).await
     }
 
     /// Syncs now, without waiting for the background loop.
@@ -350,8 +348,7 @@ impl SyncEngine {
             }
         }
         let key = match encryption::prepare_round(&self.inner, &cloud).await {
-            Ok(RoundPlan::Proceed(key)) => key,
-            Ok(RoundPlan::Hold) => return Ok(()),
+            Ok(key) => key,
             Err(e) => {
                 record_round_failure(&self.inner, "encryption", &e).await;
                 return Err(e);
@@ -434,16 +431,9 @@ impl Paused<'_> {
         self.cloud = cloud;
     }
 
-    /// 检查当前是否正在执行加密变更；切换云后端前调用，避免在半途换云端。
-    pub async fn assert_encryption_idle(&self) -> Result<()> {
-        encryption::assert_not_changing(&self.inner.pool).await
-    }
-
-    /// 构造并按当前加密模式封装墓碑后上传，再删除 `device_id` 其余云端数据文件。
-    ///
-    /// 处于加密变更、等待解锁或熔断态时拒绝执行，返回 [`Error::EncryptionBusy`]。
+    /// 构造并按本机加密模式封装墓碑后上传，再删除 `device_id` 其余云端数据文件。
     pub async fn remove_device(&self, device_id: &str, cleared_at: &str) -> Result<u64> {
-        let key = encryption::active_key_for_tombstone(&self.inner.pool).await?;
+        let key = encryption::active_key(&self.inner.pool).await?;
         let tombstone_name = FileName {
             device_id: device_id.to_string(),
             kind: FileKind::Tombstone,
@@ -480,7 +470,7 @@ async fn run_loop(inner: Arc<Inner>) {
 
             if signed_in {
                 match encryption::prepare_round(&inner, &cloud).await {
-                    Ok(RoundPlan::Proceed(key)) => {
+                    Ok(key) => {
                         // TODO: a push or pull that succeeds does not clear `last_error`. A
                         // `[TRANSIENT]` error stays on the Devices page until a push uploads
                         // something.
@@ -505,7 +495,6 @@ async fn run_loop(inner: Arc<Inner>) {
                             last_pull = Some(now);
                         }
                     }
-                    Ok(RoundPlan::Hold) => {}
                     Err(e) => {
                         record_round_failure(&inner, "encryption", &e).await;
                     }
@@ -529,7 +518,7 @@ async fn run_loop(inner: Arc<Inner>) {
 async fn drain_push_locked(
     inner: &Arc<Inner>,
     cloud: &CloudBackend,
-    key: Option<&crate::sync::encryption::SyncKey>,
+    key: Option<&SyncKey>,
 ) -> Result<()> {
     while push::push_locked(inner, cloud, key).await? > 0 {}
     Ok(())

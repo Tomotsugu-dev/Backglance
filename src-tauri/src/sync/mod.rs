@@ -1,6 +1,5 @@
 pub(crate) mod backend_switch;
 pub mod cloud;
-pub(crate) mod encryption;
 pub mod engine;
 pub mod file_name;
 mod local_key;

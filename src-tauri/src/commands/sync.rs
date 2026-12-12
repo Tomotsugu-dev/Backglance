@@ -2,8 +2,7 @@ use std::sync::Arc;
 
 use tauri::State;
 
-use crate::sync::encryption::generate_passphrase;
-use crate::sync::engine::{EnableSource, SyncEngine, SyncStatus};
+use crate::sync::engine::{generate_passphrase, SyncEngine, SyncStatus};
 
 /// 拉同步引擎当前状态（最近一次成功 / 失败时间、下次计划、是否在 push/pull 中）。
 /// 前端「设备」页面用来展示同步指示器。
@@ -35,51 +34,26 @@ pub async fn set_sync_paused(
     engine.set_sync_paused(paused).await.map_err(Into::into)
 }
 
-/// 生成一组 140-bit 熵的可读随机同步口令，供前端「开启 / 重置加密」弹窗展示。
+/// 生成一组 140-bit 熵的可读随机同步口令，供前端「开启 / 更换口令」弹窗展示。
 #[tauri::command]
 pub fn new_sync_passphrase() -> String {
     generate_passphrase()
 }
 
-/// 开启、重置或异常恢复后重新开启同步端到端加密。
-/// `passphrase = Some(p)` 使用新口令；`None` 沿用本机原密钥（异常停止后重新开启用）。
+/// 开启本机同步端到端加密，或更换同步口令（仅影响本机云端文件）。
 #[tauri::command]
 pub async fn enable_sync_encryption(
-    engine: State<'_, Arc<SyncEngine>>,
-    passphrase: Option<String>,
-) -> Result<(), String> {
-    let source = match passphrase {
-        Some(p) => EnableSource::NewPassphrase(p),
-        None => EnableSource::ReuseLocalKey,
-    };
-    engine.enable_encryption(source).await.map_err(Into::into)
-}
-
-/// 发起关闭端到端加密（清空云端密文并切回明文同步）。
-#[tauri::command]
-pub async fn disable_sync_encryption(engine: State<'_, Arc<SyncEngine>>) -> Result<(), String> {
-    engine.disable_encryption().await.map_err(Into::into)
-}
-
-/// 在等待态输入口令解锁，校验通过后恢复加密同步。
-#[tauri::command]
-pub async fn unlock_sync_encryption(
     engine: State<'_, Arc<SyncEngine>>,
     passphrase: String,
 ) -> Result<(), String> {
     engine
-        .unlock_encryption(passphrase)
+        .enable_encryption(passphrase)
         .await
         .map_err(Into::into)
 }
 
-/// 异常熔断停止后，用户明确选择仅在本机切回明文同步。
+/// 关闭本机同步端到端加密（清空本机云端密文并重传明文，不影响其他设备）。
 #[tauri::command]
-pub async fn disable_sync_encryption_locally(
-    engine: State<'_, Arc<SyncEngine>>,
-) -> Result<(), String> {
-    engine
-        .disable_encryption_locally()
-        .await
-        .map_err(Into::into)
+pub async fn disable_sync_encryption(engine: State<'_, Arc<SyncEngine>>) -> Result<(), String> {
+    engine.disable_encryption().await.map_err(Into::into)
 }
