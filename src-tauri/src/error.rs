@@ -118,6 +118,22 @@ pub enum Error {
     #[error("webdav manifest version {0} is not supported")]
     WebDavManifestVersion(u32),
 
+    // ───────────── 同步加密（ADR-0023） ─────────────
+    /// `encryption.json` in the cloud has a `version` this build does not know: a newer
+    /// version wrote it. It is not read with the current format.
+    #[error("encryption.json version {0} is not supported")]
+    EncryptionFileVersion(u32),
+
+    /// A sync passphrase set by the user has fewer than 12 characters. The frontend tells
+    /// it by the code in brackets.
+    #[error("[SYNC_PASSPHRASE_TOO_SHORT] the passphrase has fewer than 12 characters")]
+    PassphraseTooShort,
+
+    /// The key derived from the passphrase cannot open the verifier in the cloud. The
+    /// frontend tells it by the code in brackets.
+    #[error("[SYNC_PASSPHRASE_WRONG] the passphrase does not match the cloud")]
+    WrongPassphrase,
+
     // ───────────── 同步合并阶段 ─────────────
     /// 远端 JSON payload 解析失败（categories.json / app_groups.json 等）
     #[error("sync parse {kind} JSON: {source}")]
