@@ -1591,6 +1591,60 @@
         "confirmNote": "Los datos se quedan solo en el área de datos de aplicación de tu propio Google Drive (invisible para otras apps). Puedes desactivarlo cuando quieras y borrarlos con «Borrar los datos de la nube».",
         "confirmAction": "Entiendo el riesgo, activar"
       },
+      "encryption": {
+        "title": "Cifrado de extremo a extremo",
+        "state": {
+          "off": "Desactivado",
+          "on": "Activado",
+          "keyUnreadable": "Falta la frase de contraseña"
+        },
+        "desc": {
+          "off": "Los datos se cifran en este dispositivo antes de subirlos, así que el proveedor de la nube no puede leerlos.",
+          "on": "Los demás dispositivos solo pueden leer los datos de este cuando activan el cifrado con la misma frase de contraseña.",
+          "keyUnreadable": "La clave guardada en este dispositivo ya no se puede abrir (se reinstaló el sistema o cambió la carpeta de usuario), así que la sincronización está en pausa. Escribe tu frase de contraseña para reanudarla."
+        },
+        "hint": {
+          "peerEncrypted": "La nube tiene datos cifrados de otros dispositivos. Activa el cifrado con la misma frase de contraseña para sincronizarlos.",
+          "otherPassphrase": "La nube tiene datos cifrados que este dispositivo no puede abrir. Puede que otro dispositivo use otra frase de contraseña."
+        },
+        "reupload": "Volviendo a subir los datos de este dispositivo · {{done}} / {{total}}",
+        "actions": {
+          "enable": "Activar el cifrado",
+          "change": "Cambiar la frase",
+          "disable": "Desactivar el cifrado",
+          "restore": "Reanudar la sincronización"
+        },
+        "passphrase": {
+          "label": "Frase de contraseña de sincronización",
+          "custom": "Frase de contraseña (al menos {{min}} caracteres)",
+          "again": "Escríbela otra vez",
+          "useCustom": "Usar la frase de otro dispositivo o crear una propia",
+          "useGenerated": "Usar una frase aleatoria",
+          "copy": "Copiar",
+          "copied": "Copiada",
+          "tooShort": "La frase de contraseña necesita al menos {{min}} caracteres",
+          "mismatch": "Las dos frases de contraseña no coinciden",
+          "saved": "Ya guardé esta frase de contraseña",
+          "keep": "Guarda la frase de contraseña en un lugar seguro. Si la olvidas, no se puede recuperar. Los datos de cada ordenador no se ven afectados y puedes volver a subirlos con una frase nueva."
+        },
+        "enableDialog": {
+          "title": "Activar el cifrado de extremo a extremo",
+          "intro": "Los demás dispositivos necesitan la misma frase de contraseña para leer los datos de este.",
+          "upgrade": "Antes de activarlo, actualiza todos los dispositivos a Backglance 0.14.0 o posterior. Las versiones antiguas se atascan con los datos cifrados y los descargan una y otra vez.",
+          "effect": "Después, este dispositivo borra sus datos antiguos de la nube y vuelve a subirlos todos, cifrados. Los datos de los demás dispositivos no cambian."
+        },
+        "changeDialog": {
+          "title": "Cambiar la frase de contraseña de sincronización",
+          "intro": "Los demás dispositivos también necesitan esta frase para seguir leyendo los datos nuevos de este.",
+          "effect": "Después, este dispositivo borra sus datos antiguos de la nube y vuelve a subirlos con la frase nueva."
+        },
+        "disableDialog": {
+          "title": "¿Desactivar el cifrado de extremo a extremo en este dispositivo?",
+          "body": "Este dispositivo borrará sus datos cifrados de la nube y los volverá a subir sin cifrar. El proveedor de la nube podrá leerlos.",
+          "shared": "El historial del chat, los resúmenes de IA, las categorías y las asignaciones de apps y sitios que este dispositivo recibió de otros también se suben sin cifrar, aunque esos dispositivos mantengan el cifrado activado.",
+          "others": "La configuración de cifrado de los demás dispositivos no cambia."
+        }
+      },
       "oauthFallback": {
         "hint": "¿No se abrió el navegador? Copia el enlace de inicio de sesión y pégalo en cualquier navegador.",
         "copy": "Copiar el enlace de inicio de sesión",
@@ -1602,7 +1656,8 @@
       "outOfSpace": "El almacenamiento en la nube está lleno. Libera espacio o amplía tu plan y la sincronización continuará sola.",
       "accountExpired": "La cuenta en la nube ha caducado. Renuévala y la sincronización continuará sola.",
       "serverBusy": "La nube está limitando el acceso: demasiadas solicitudes en poco tiempo, o el servicio no está disponible temporalmente. La sincronización continuará sola en un rato.",
-      "transient": "La sincronización encontró un error temporal; reintentando automáticamente…"
+      "transient": "La sincronización encontró un error temporal; reintentando automáticamente…",
+      "syncKeyUnreadable": "La clave de sincronización guardada en este dispositivo ya no se puede abrir, así que la sincronización está en pausa. Vuelve a escribir tu frase de contraseña en Cifrado de extremo a extremo."
     },
     "setup": {
       "header": "Configuración de la credencial OAuth",
