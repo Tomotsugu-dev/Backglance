@@ -226,6 +226,8 @@ async fn pull_stream(
 
         let raw = match cloud.download(&f.id).await {
             Ok(b) => b,
+            // TODO: 没开加密时 404 不放行。WebDAV 上别的设备清空过自己的目录以后，它的 manifest
+            // 里留下的旧条目会让这里每轮重下。ADR-0008 定的是下载失败就重试，要改先改那条决定。
             // 加密模式下遇到 404（如并发清空或旧 manifest 残留条目）：跳过并允许游标越过，避免死循环重下（ADR-0023）
             Err(e) if key.is_some() && cloud.is_not_found(&e) => {
                 log::debug!("pull: {} vanished (404), skipping", f.name);
