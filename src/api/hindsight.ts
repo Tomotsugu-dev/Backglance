@@ -698,6 +698,18 @@ export interface SyncStatus {
   lastError: string | null;
   pending: number;
   deadLetter: number;
+  encryption: EncryptionStatus;
+}
+
+/** 本机的端到端加密状态（后端 `EncryptionStatus`）。 */
+export interface EncryptionStatus {
+  enabled: boolean;
+  /** 开启、更换口令或关闭后的全量重传进度；没有重传时为 null */
+  reupload: { done: number; total: number } | null;
+  /** 拉取时遇到过本机解不开的密文 */
+  hasUnreadableCiphertext: boolean;
+  /** 本机存的密钥打不开了（重装系统、换了用户目录），要重新输入口令 */
+  keyUnreadable: boolean;
 }
 
 /** 一次屏幕记忆消化(OCR→折叠→索引)的结果账单。 */
@@ -981,6 +993,13 @@ export const api = {
   /** 失败过的记录不等退避，马上重传，然后跑一轮同步。 */
   syncRetryFailed: () => invoke<void>("sync_retry_failed"),
   setSyncPaused: (paused: boolean) => invoke<void>("set_sync_paused", { paused }),
+  /** 生成一段随机同步口令（7 组 × 4 个字符），开启加密的弹窗里预填。 */
+  newSyncPassphrase: () => invoke<string>("new_sync_passphrase"),
+  /** 开启本机的端到端加密，或更换口令。口令少于 12 个字符会被拒绝。 */
+  enableSyncEncryption: (passphrase: string) =>
+    invoke<void>("enable_sync_encryption", { passphrase }),
+  /** 关闭本机的端到端加密，之后以明文重传本机数据。 */
+  disableSyncEncryption: () => invoke<void>("disable_sync_encryption"),
   /** 测试 AI 端点连通性：GET {endpoint}/models。
    *  失败不抛 Promise reject，而是 resolve { ok: false, message }，
    *  前端只需检查 ok 字段。 */
