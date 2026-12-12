@@ -12,11 +12,22 @@ use crate::error::{Error, Result};
 /// Current format version of `encryption.json`.
 pub(crate) const FORMAT_VERSION: u32 = 1;
 
+/// The lowest Backglance version that can read the [`FORMAT_VERSION`] format. When
+/// [`FORMAT_VERSION`] goes up by 1, change this to the version of that release.
+const MIN_APP_VERSION: &str = "0.14.0";
+
+/// The name of the encryption file, in the root of the sync folder.
+pub(crate) const ENCRYPTION_FILE: &str = "encryption.json";
+
 /// Structured representation of cloud `encryption.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct EncryptionFile {
     version: u32,
+    /// The lowest version that can read this file. An older version that does not know
+    /// `version` uses it to tell the user which version to update to.
+    #[serde(default)]
+    min_app_version: String,
     /// Whether the initiating device is still deleting old cloud data files.
     /// While `true`, other up-to-date devices pause pushing and pulling.
     pub clearing: bool,
@@ -77,6 +88,7 @@ impl KeyId {
         Self(bytes)
     }
 
+    #[cfg(test)]
     pub(crate) fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
@@ -127,19 +139,20 @@ impl<'de> Deserialize<'de> for KeyId {
 impl EncryptionFile {
     /// Creates an enabled configuration stamped with [`FORMAT_VERSION`].
     pub(crate) fn on(params: KeyParams, clearing: bool) -> Self {
-        Self {
-            version: FORMAT_VERSION,
-            clearing,
-            mode: EncryptionMode::On(params),
-        }
+        Self::new(clearing, EncryptionMode::On(params))
     }
 
     /// Creates a disabled configuration stamped with [`FORMAT_VERSION`].
     pub(crate) fn off(proof: OffProof, clearing: bool) -> Self {
+        Self::new(clearing, EncryptionMode::Off(proof))
+    }
+
+    fn new(clearing: bool, mode: EncryptionMode) -> Self {
         Self {
             version: FORMAT_VERSION,
+            min_app_version: MIN_APP_VERSION.to_string(),
             clearing,
-            mode: EncryptionMode::Off(proof),
+            mode,
         }
     }
 
@@ -169,8 +182,11 @@ impl EncryptionFile {
     /// - Malformed JSON or missing fields: [`Error::SyncParse`]
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
         #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct VersionOnly {
             version: u32,
+            #[serde(default)]
+            min_app_version: Option<String>,
         }
         let parse_error = |source| Error::SyncParse {
             kind: "encryption",
@@ -178,7 +194,10 @@ impl EncryptionFile {
         };
         let v: VersionOnly = serde_json::from_slice(bytes).map_err(parse_error)?;
         if v.version != FORMAT_VERSION {
-            return Err(Error::EncryptionFileVersion(v.version));
+            return Err(Error::EncryptionFileVersion {
+                version: v.version,
+                min_app_version: v.min_app_version,
+            });
         }
         serde_json::from_slice(bytes).map_err(parse_error)
     }
@@ -211,7 +230,7 @@ mod tests {
         let file = EncryptionFile::on(sample_params(), true);
         assert_eq!(
             String::from_utf8(file.to_bytes().unwrap()).unwrap(),
-            r#"{"version":1,"clearing":true,"state":"on","keyId":"abababababababababababababababab","salt":"c2FsdA==","kdf":{"memoryKib":65536,"iterations":3,"parallelism":1},"verifier":"Y2hlY2s="}"#
+            r#"{"version":1,"minAppVersion":"0.14.0","clearing":true,"state":"on","keyId":"abababababababababababababababab","salt":"c2FsdA==","kdf":{"memoryKib":65536,"iterations":3,"parallelism":1},"verifier":"Y2hlY2s="}"#
         );
     }
 
@@ -226,7 +245,7 @@ mod tests {
         );
         assert_eq!(
             String::from_utf8(file.to_bytes().unwrap()).unwrap(),
-            r#"{"version":1,"clearing":false,"state":"off","keyId":"abababababababababababababababab","proof":"cHJvb2Y="}"#
+            r#"{"version":1,"minAppVersion":"0.14.0","clearing":false,"state":"off","keyId":"abababababababababababababababab","proof":"cHJvb2Y="}"#
         );
     }
 
@@ -258,12 +277,19 @@ mod tests {
         }
     }
 
+    // 读不懂的版本带上能读懂它的最低版本，报错以方括号里的码开头，前端靠这两样提示升级
     #[test]
     fn unknown_version_and_garbage_are_errors() {
+        let err =
+            EncryptionFile::parse(br#"{"version":2,"minAppVersion":"9.9.9","something":"new"}"#)
+                .unwrap_err();
         assert!(matches!(
-            EncryptionFile::parse(br#"{"version":2,"something":"new"}"#),
-            Err(Error::EncryptionFileVersion(2))
+            &err,
+            Error::EncryptionFileVersion { version: 2, min_app_version: Some(v) } if v == "9.9.9"
         ));
+        assert!(err
+            .to_string()
+            .starts_with("[SYNC_ENCRYPTION_NEWER] needs Backglance 9.9.9 or later:"));
         assert!(matches!(
             EncryptionFile::parse(b"<html>"),
             Err(Error::SyncParse {

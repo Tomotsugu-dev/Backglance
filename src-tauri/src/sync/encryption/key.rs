@@ -59,6 +59,26 @@ impl std::fmt::Debug for SyncKey {
 }
 
 impl SyncKey {
+    /// Rebuilds a sync key from the raw bytes stored on this device.
+    pub(crate) fn from_bytes(id: KeyId, bytes: [u8; 32]) -> Self {
+        Self { id, bytes }
+    }
+
+    /// Returns the 32 raw key bytes, only to store them encrypted with this device's key. Never
+    /// log them.
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+        &self.bytes
+    }
+
+    /// Returns the same key bytes with the cloud's new [`KeyId`]: the passphrase is the same and
+    /// only the key id changed.
+    pub(crate) fn adopt_id(&self, id: KeyId) -> Self {
+        Self {
+            id,
+            bytes: self.bytes,
+        }
+    }
+
     pub(super) fn cipher(&self) -> Aes256Gcm {
         Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&self.bytes))
     }

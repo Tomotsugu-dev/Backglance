@@ -32,6 +32,55 @@ pub(crate) enum Opened {
     Unreadable,
 }
 
+/// A downloaded file after opening it for this round's mode.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum OpenResult {
+    /// Plain text ready to merge: a plain file in plain mode, or a file that decrypted in
+    /// encrypted mode.
+    Ready(Vec<u8>),
+    /// Encryption is on, but the other device uploaded plain text, most likely because it runs
+    /// an older version.
+    PlaintextRejected,
+    /// The ciphertext is damaged, the file name or key id does not match, the format version is
+    /// unknown, or plain mode got a sealed file.
+    Unreadable,
+}
+
+/// Checks whether `body` starts with the envelope's magic bytes. Without a key, this tells
+/// sealed files from plain ones.
+pub(crate) fn is_sealed(body: &[u8]) -> bool {
+    body.starts_with(&MAGIC)
+}
+
+/// Seals `plain` if this round has a key; with `key` `None`, returns it unchanged.
+pub(crate) fn seal_if_needed(key: Option<&SyncKey>, name: &str, plain: Vec<u8>) -> Result<Vec<u8>> {
+    match key {
+        Some(k) => seal(k, name, &plain),
+        None => Ok(plain),
+    }
+}
+
+/// Opens a downloaded file with this round's key:
+/// - `key = Some(k)`: accepts only ciphertext that `k` opens; plain text gives
+///   `PlaintextRejected`.
+/// - `key = None`: plain text passes; a sealed file gives `Unreadable`.
+pub(crate) fn open_file(key: Option<&SyncKey>, name: &str, body: Vec<u8>) -> OpenResult {
+    match key {
+        Some(k) => match open(k, name, &body) {
+            Opened::Decrypted(plain) => OpenResult::Ready(plain),
+            Opened::Plain => OpenResult::PlaintextRejected,
+            Opened::Unreadable => OpenResult::Unreadable,
+        },
+        None => {
+            if is_sealed(&body) {
+                OpenResult::Unreadable
+            } else {
+                OpenResult::Ready(body)
+            }
+        }
+    }
+}
+
 /// Seals `plain` with `key` into a binary ciphertext envelope.
 ///
 /// `name` is authenticated alongside the header as AAD and must match verbatim when calling
@@ -150,5 +199,38 @@ mod tests {
         let sealed = seal(&test_key(1, 7), NAME, BODY).unwrap();
         assert!(std::str::from_utf8(&sealed).is_err());
         assert!(serde_json::from_slice::<serde_json::Value>(&sealed).is_err());
+    }
+
+    #[test]
+    fn open_file_enforces_mode_boundaries() {
+        let key = test_key(1, 7);
+        let sealed = seal_if_needed(Some(&key), NAME, BODY.to_vec()).unwrap();
+        assert!(is_sealed(&sealed));
+        assert!(!is_sealed(BODY));
+
+        // 加密模式：合法密文通过，明文拒收，坏密文跳过
+        assert_eq!(
+            open_file(Some(&key), NAME, sealed.clone()),
+            OpenResult::Ready(BODY.to_vec())
+        );
+        assert_eq!(
+            open_file(Some(&key), NAME, BODY.to_vec()),
+            OpenResult::PlaintextRejected
+        );
+        assert_eq!(
+            open_file(Some(&test_key(2, 7)), NAME, sealed.clone()),
+            OpenResult::Unreadable
+        );
+
+        // 明文模式：明文通过，密文跳过
+        assert_eq!(
+            open_file(None, NAME, BODY.to_vec()),
+            OpenResult::Ready(BODY.to_vec())
+        );
+        assert_eq!(open_file(None, NAME, sealed), OpenResult::Unreadable);
+        assert_eq!(
+            seal_if_needed(None, NAME, BODY.to_vec()).unwrap(),
+            BODY.to_vec()
+        );
     }
 }

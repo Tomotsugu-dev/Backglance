@@ -119,10 +119,18 @@ pub enum Error {
     WebDavManifestVersion(u32),
 
     // ───────────── 同步加密（ADR-0023） ─────────────
-    /// `encryption.json` in the cloud has a `version` this build does not know: a newer
-    /// version wrote it. It is not read with the current format.
-    #[error("encryption.json version {0} is not supported")]
-    EncryptionFileVersion(u32),
+    /// `encryption.json` in the cloud has a `version` this build does not know: a newer version
+    /// wrote it. It is not read with the current format. `min_app_version` is the lowest version
+    /// that can read it. The frontend tells this error by the code in brackets and asks the user
+    /// to update to that version.
+    #[error(
+        "[SYNC_ENCRYPTION_NEWER] needs Backglance {} or later: encryption.json version {version} is not supported",
+        .min_app_version.as_deref().unwrap_or("?")
+    )]
+    EncryptionFileVersion {
+        version: u32,
+        min_app_version: Option<String>,
+    },
 
     /// A sync passphrase set by the user has fewer than 12 characters. The frontend tells
     /// it by the code in brackets.
@@ -133,6 +141,12 @@ pub enum Error {
     /// frontend tells it by the code in brackets.
     #[error("[SYNC_PASSPHRASE_WRONG] the passphrase does not match the cloud")]
     WrongPassphrase,
+
+    /// This device is turning sync encryption on or off, or resetting the passphrase. Until it
+    /// ends, encryption settings, the backend and the device list cannot change. The frontend
+    /// tells it by the code in brackets.
+    #[error("[SYNC_ENCRYPTION_BUSY] sync encryption change is in progress")]
+    EncryptionBusy,
 
     // ───────────── 同步合并阶段 ─────────────
     /// 远端 JSON payload 解析失败（categories.json / app_groups.json 等）
