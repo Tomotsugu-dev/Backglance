@@ -1602,7 +1602,8 @@
       "outOfSpace": "The cloud storage is full. Free up space or upgrade your plan, and sync will continue on its own.",
       "accountExpired": "The cloud account has expired. Renew it, and sync will continue on its own.",
       "serverBusy": "The cloud is limiting access: too many requests in a short time, or the service is briefly unavailable. Sync will continue on its own after a while.",
-      "transient": "Sync hit a transient error; retrying automatically…"
+      "transient": "Sync hit a transient error; retrying automatically…",
+      "encryptionNewer": "The encryption settings in the cloud need Backglance {{version}} or later, so sync is paused. Update to keep syncing."
     },
     "setup": {
       "header": "OAuth credential setup",
