@@ -1596,18 +1596,18 @@
         "state": {
           "off": "Off",
           "on": "On",
-          "keyUnreadable": "Passphrase needed"
+          "keyUnreadable": "Key invalid"
         },
         "desc": {
-          "off": "Data is encrypted on this device before upload, so the cloud provider cannot read it.",
-          "on": "Other devices can read this device's data only after they turn on encryption with the same passphrase.",
-          "keyUnreadable": "The key saved on this device no longer opens (the system was reinstalled, or the user folder changed), so sync is paused. Enter your passphrase to resume."
+          "off": "Data is encrypted locally before upload so your cloud provider cannot read it.",
+          "on": "Other devices must enable encryption with the same passphrase to read this device's data.",
+          "keyUnreadable": "The saved key on this device is no longer valid, so sync is paused. Re-enter your passphrase to resume."
         },
         "hint": {
-          "peerEncrypted": "The cloud has encrypted data from other devices. Turn on encryption with the same passphrase to sync it.",
-          "otherPassphrase": "The cloud has encrypted data this device cannot open. Another device may use a different passphrase."
+          "peerEncrypted": "Encrypted data from other devices is in the cloud. Turn on encryption with the same passphrase to sync it.",
+          "otherPassphrase": "Some cloud data cannot be decrypted. Another device may be using a different passphrase."
         },
-        "reupload": "Uploading this device's data again · {{done}} / {{total}}",
+        "reupload": "Re-uploading this device's data · {{done}} / {{total}}",
         "actions": {
           "enable": "Turn on encryption",
           "change": "Change passphrase",
@@ -1617,32 +1617,32 @@
         "passphrase": {
           "label": "Sync passphrase",
           "custom": "Passphrase (at least {{min}} characters)",
-          "again": "Enter it again",
-          "useCustom": "Use another device's passphrase, or set your own",
+          "again": "Confirm passphrase",
+          "useCustom": "Use an existing or custom passphrase",
           "useGenerated": "Use a random passphrase",
           "copy": "Copy",
           "copied": "Copied",
-          "tooShort": "The passphrase needs at least {{min}} characters",
-          "mismatch": "The two passphrases do not match",
+          "tooShort": "Passphrase must be at least {{min}} characters",
+          "mismatch": "Passphrases do not match",
           "saved": "I have saved this passphrase",
-          "keep": "Keep the passphrase somewhere safe. It cannot be recovered if you forget it. The data on each computer is not affected, and you can upload it again with a new passphrase."
+          "keep": "Lost passphrases cannot be recovered. Local data is unaffected, and you can re-upload with a new passphrase."
         },
         "enableDialog": {
           "title": "Turn on end-to-end encryption",
           "intro": "Other devices need the same passphrase to read this device's data.",
-          "upgrade": "Before you turn it on, update every device to Backglance 0.14.0 or later. Older versions get stuck on encrypted data and download it again and again.",
-          "effect": "This device then deletes its old data in the cloud and uploads all of it again, encrypted. Other devices' data does not change."
+          "upgrade": "Update all devices to the latest version first. Older versions cannot read encrypted data.",
+          "effect": "This device's cloud data will be cleared and re-uploaded encrypted. Other devices are unaffected."
         },
         "changeDialog": {
           "title": "Change sync passphrase",
-          "intro": "Other devices also need this passphrase to keep reading this device's new data.",
-          "effect": "This device then deletes its old data in the cloud and uploads it again with the new passphrase."
+          "intro": "Update other devices to this passphrase to keep reading this device's data.",
+          "effect": "This device's cloud data will be cleared and re-uploaded with the new passphrase."
         },
         "disableDialog": {
           "title": "Turn off end-to-end encryption on this device?",
-          "body": "This device will delete its encrypted data in the cloud and upload it again as plain text. The cloud provider can then read it.",
-          "shared": "Chat history, AI summaries, categories, and app and website assignments that this device got from other devices are uploaded as plain text too, even if those devices keep encryption on.",
-          "others": "Other devices' encryption settings do not change."
+          "body": "This device's encrypted cloud data will be cleared and re-uploaded as plain text, making it readable by your cloud provider.",
+          "shared": "Chat history, AI summaries, categories, and app/site assignments synced from other devices will also be uploaded as plain text, even if those devices keep encryption on.",
+          "others": "Other devices' encryption settings are unaffected."
         }
       },
       "oauthFallback": {
@@ -1657,7 +1657,7 @@
       "accountExpired": "The cloud account has expired. Renew it, and sync will continue on its own.",
       "serverBusy": "The cloud is limiting access: too many requests in a short time, or the service is briefly unavailable. Sync will continue on its own after a while.",
       "transient": "Sync hit a transient error; retrying automatically…",
-      "syncKeyUnreadable": "The sync key saved on this device no longer opens, so sync is paused. Enter your passphrase again under End-to-end encryption."
+      "syncKeyUnreadable": "The saved sync key on this device is no longer valid, so sync is paused. Re-enter your passphrase under End-to-end encryption."
     },
     "setup": {
       "header": "OAuth credential setup",
