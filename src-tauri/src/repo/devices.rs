@@ -21,6 +21,8 @@ pub struct DeviceRow {
     pub last_seen_at: Option<String>,
     /// 是否当前机器
     pub is_self: bool,
+    /// 开启加密后该设备仍上传了明文，需要升级到支持加密的版本（ADR-0023）
+    pub needs_upgrade: bool,
 }
 
 /// Registers this machine's row at startup and queues it for the other devices.
@@ -82,10 +84,12 @@ pub async fn list_all(pool: &DbPool) -> Result<Vec<DeviceRow>> {
         .call(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT device_id, display_name, color, icon, os, last_seen_at, is_self
-                     FROM devices
-                     WHERE deleted_at IS NULL
-                     ORDER BY is_self DESC, last_seen_at DESC NULLS LAST",
+                    "SELECT d.device_id, d.display_name, d.color, d.icon, d.os,
+                            d.last_seen_at, d.is_self, p.device_id IS NOT NULL
+                     FROM devices d
+                     LEFT JOIN sync_plaintext_peers p ON p.device_id = d.device_id
+                     WHERE d.deleted_at IS NULL
+                     ORDER BY d.is_self DESC, d.last_seen_at DESC NULLS LAST",
                 )
                 .db()?;
 
@@ -99,6 +103,7 @@ pub async fn list_all(pool: &DbPool) -> Result<Vec<DeviceRow>> {
                         os: r.get(4)?,
                         last_seen_at: r.get(5)?,
                         is_self: r.get::<_, i64>(6)? != 0,
+                        needs_upgrade: r.get::<_, i64>(7)? != 0,
                     })
                 })
                 .db()?
@@ -163,6 +168,7 @@ pub async fn update_self_meta(
                 os: current.3,
                 last_seen_at: current.4,
                 is_self: true,
+                needs_upgrade: false,
             })
         })
         .await?;

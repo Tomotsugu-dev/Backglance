@@ -291,7 +291,7 @@ pub(crate) async fn purge_cloud_data_impl(
         return Err(crate::error::Error::NotSignedIn.to_string());
     }
 
-    let deleted = cloud
+    let deleted = paused
         .remove_device(self_id, &utc_now_rfc3339())
         .await
         .map_err(|e| e.to_string())?;
@@ -397,7 +397,7 @@ pub(crate) async fn forget_remote_device_impl(
     }
 
     let cleared_at = utc_now_rfc3339();
-    let deleted = cloud
+    let deleted = paused
         .remove_device(target_id, &cleared_at)
         .await
         .map_err(|e| e.to_string())?;

@@ -74,6 +74,19 @@ impl InMemoryDriveStore {
         Ok(out)
     }
 
+    pub async fn find_by_name(&self, name: &str) -> Result<Option<FileMeta>> {
+        let files = self.files.lock().await;
+        Ok(files
+            .iter()
+            .find(|(_, f)| f.name == name)
+            .map(|(id, f)| FileMeta {
+                id: id.clone(),
+                name: f.name.clone(),
+                modified_time: f.modified_time.clone(),
+                size: Some(f.content.len() as u64),
+            }))
+    }
+
     pub async fn download(&self, file_id: &str) -> Result<Vec<u8>> {
         let files = self.files.lock().await;
         match files.get(file_id) {

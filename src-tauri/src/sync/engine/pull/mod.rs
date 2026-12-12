@@ -19,12 +19,14 @@ mod super_categories;
 mod test_util;
 mod tombstone;
 
-use rusqlite::OptionalExtension;
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use rusqlite::OptionalExtension;
 use serde_json::Value;
 
+use super::encryption;
 use super::io;
 use super::Inner;
 use crate::capture::ignore::IgnoreRule;
@@ -32,7 +34,8 @@ use crate::error::{Error, Result};
 use crate::memory::MemoryDb;
 use crate::repo::purge::{purge, PurgeReport, PurgeTarget};
 use crate::storage::{DbPool, SqliteResultExt};
-use crate::sync::cloud::{rewind_cursor, FailureKind};
+use crate::sync::cloud::{rewind_cursor, CloudBackend, FailureKind};
+use crate::sync::encryption::{open_file, OpenResult, SyncKey};
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 
 /// Turns the contents of one sync file into rows waiting to be merged.
@@ -75,13 +78,12 @@ fn is_remote_newer<P: rusqlite::Params>(
     })
 }
 
-pub(super) async fn flush_pull(inner: &Arc<Inner>) -> Result<()> {
-    let _gate = inner.flush_gate.lock().await;
-    // Not signed in is not a failure: there is nothing to pull.
-    if !inner.cloud().ensure_credential().await? {
-        return Ok(());
-    }
-
+/// 在调用方已持有 `flush_gate` 并确认登录的前提下，执行一轮 pull。
+pub(super) async fn pull_locked(
+    inner: &Arc<Inner>,
+    cloud: &CloudBackend,
+    key: Option<&SyncKey>,
+) -> Result<()> {
     let self_id = inner.self_id.as_str();
     if self_id.is_empty() {
         log::debug!("sync pull skipped: self_id is empty (device not initialized)");
@@ -97,7 +99,7 @@ pub(super) async fn flush_pull(inner: &Arc<Inner>) -> Result<()> {
     let mem = inner.mem.get();
     let mut streams: Vec<(Dataset, String)> = Vec::new();
     for dataset in super::enabled_datasets(&cfg, mem.is_some()) {
-        let name = inner.cloud().pull_cursor_name(dataset);
+        let name = cloud.pull_cursor_name(dataset);
         streams.push((dataset, io::read_cursor(&inner.pool, &name).await?));
     }
 
@@ -107,16 +109,26 @@ pub(super) async fn flush_pull(inner: &Arc<Inner>) -> Result<()> {
         .iter()
         .map(|(dataset, cursor)| (*dataset, cursor.as_str()))
         .collect();
-    let files = inner.cloud().list(&cursors).await?;
+    let files = cloud.list(&cursors).await?;
     if files.is_empty() {
         return Ok(());
     }
+
+    // 仅加密模式下需要维护「仍传明文的旧设备」集合，每轮只查一次库
+    let mut plaintext_peers = if key.is_some() {
+        encryption::plaintext_peer_ids(&inner.pool).await?
+    } else {
+        HashSet::new()
+    };
 
     let mut merged: Vec<FileKind> = Vec::new();
     for (dataset, cursor) in &streams {
         merged.extend(
             pull_stream(
                 inner,
+                cloud,
+                key,
+                &mut plaintext_peers,
                 mem,
                 *dataset,
                 cursor,
@@ -166,8 +178,12 @@ async fn purge_private(inner: &Arc<Inner>, self_id: &str) -> Result<()> {
 
 /// Merges the files of one stream: those it owns, newer than its cursor, and
 /// written by another device. Returns the kinds of the files it merged.
+#[allow(clippy::too_many_arguments)]
 async fn pull_stream(
     inner: &Arc<Inner>,
+    cloud: &CloudBackend,
+    key: Option<&SyncKey>,
+    plaintext_peers: &mut HashSet<String>,
     mem: Option<&MemoryDb>,
     dataset: Dataset,
     cursor: &str,
@@ -218,16 +234,50 @@ async fn pull_stream(
             continue;
         }
 
-        let body = match inner.cloud().download(&f.id).await {
+        let raw = match cloud.download(&f.id).await {
             Ok(b) => b,
+            // 加密模式下遇到 404（如并发清空或旧 manifest 残留条目）：跳过并允许游标越过，避免死循环重下（ADR-0023）
+            Err(e) if key.is_some() && cloud.is_not_found(&e) => {
+                log::debug!("pull: {} vanished (404), skipping", f.name);
+                handled[i] = true;
+                continue;
+            }
             // The server asks us to slow down: download nothing more this round,
             // and the cursor stops here.
-            Err(e) if inner.cloud().failure_kind(&e) == FailureKind::ServerBusy => {
+            Err(e) if cloud.failure_kind(&e) == FailureKind::ServerBusy => {
                 log::warn!("download of {} failed, the server is busy: {e}", f.name);
                 break;
             }
             Err(e) => {
                 log::warn!("download of {} failed: {e}", f.name);
+                continue;
+            }
+        };
+
+        let body = match open_file(key, &f.name, raw) {
+            OpenResult::Ready(plain) => {
+                if key.is_some() {
+                    encryption::clear_plaintext_peer_if_listed(
+                        &inner.pool,
+                        &device_id,
+                        plaintext_peers,
+                    )
+                    .await?;
+                }
+                plain
+            }
+            OpenResult::PlaintextRejected => {
+                log::warn!(
+                    "pull: rejected plaintext file {} while encryption is on",
+                    f.name
+                );
+                encryption::mark_plaintext_peer(&inner.pool, &device_id, plaintext_peers).await?;
+                handled[i] = true;
+                continue;
+            }
+            OpenResult::Unreadable => {
+                log::warn!("pull: skipped unreadable file {}", f.name);
+                handled[i] = true;
                 continue;
             }
         };
@@ -286,10 +336,10 @@ async fn pull_stream(
         })
         .last();
     if let Some(t) = cursor_advance {
-        let t = rewind_cursor(&t, inner.cloud().time_precision())?;
+        let t = rewind_cursor(&t, cloud.time_precision())?;
         // Keep this stream's progress when another stream is behind.
         if t.as_str() > cursor {
-            let name = inner.cloud().pull_cursor_name(dataset);
+            let name = cloud.pull_cursor_name(dataset);
             io::write_cursor(&inner.pool, &name, &t).await?;
         }
     }

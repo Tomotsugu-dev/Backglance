@@ -28,7 +28,7 @@ use manifest::{manifest_path, manifest_to_device_id, Manifest};
 
 use crate::error::{Error, Result};
 use crate::storage::{DbPool, SqliteResultExt};
-use crate::sync::cloud::{rewind_cursor, FailureKind, FileMeta};
+use crate::sync::cloud::{rewind_cursor, DeleteScope, FailureKind, FileMeta};
 use crate::sync::file_name::{Dataset, FileName};
 use crate::sync::local_key::{aes_decrypt, derive_master_key};
 
@@ -229,11 +229,115 @@ impl WebDavClient {
         format!("{}push.{}", self.name_prefix, dataset.name())
     }
 
+    pub(crate) fn is_not_found(&self, e: &Error) -> bool {
+        matches!(e, Error::WebDavHttp { status: 404, .. })
+    }
+
+    /// 读取同步根目录下的控制文件；404 时返回 `Ok(None)`。
+    pub(crate) async fn read_root_file(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        match self.dav.get(name).await {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(Error::WebDavHttp { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 原子覆盖写入同步根目录下的控制文件（不经过 manifest）。
+    pub(crate) async fn write_root_file(&self, name: &str, content: &[u8]) -> Result<()> {
+        self.upload(name, content).await
+    }
+
+    /// 扫描根目录所有设备的 manifest，列出云端现存的墓碑文件。
+    pub(crate) async fn list_tombstones(&self) -> Result<Vec<FileMeta>> {
+        let entries = match self.dav.propfind("").await {
+            Ok(entries) => entries,
+            Err(Error::WebDavHttp { status: 404, .. }) => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut out = Vec::new();
+        for entry in entries {
+            if entry.is_dir {
+                continue;
+            }
+            let Some(path) = href_to_relative_path(&entry.href) else {
+                continue;
+            };
+            let Some(device_id) = manifest_to_device_id(&path) else {
+                continue;
+            };
+            let bytes = match self.dav.get(&path).await {
+                Ok(b) => b,
+                Err(Error::WebDavHttp { status: 404, .. }) => continue,
+                Err(e) => return Err(e),
+            };
+            let Ok(manifest) = Manifest::parse(&bytes) else {
+                continue;
+            };
+            if manifest.files.contains_key("tombstone.json") {
+                out.push(FileMeta {
+                    id: format!("{device_id}/tombstone.json"),
+                    name: format!("device.{device_id}.tombstone.json"),
+                    modified_time: entry.modified.unwrap_or_default(),
+                    size: None,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// 按设备目录删除 WebDAV 数据文件，保留根目录下的 `manifest.*.json` 与 `encryption.json`（ADR-0023）。
+    pub(crate) async fn delete_device_files(&self, scope: DeleteScope<'_>) -> Result<u64> {
+        match scope {
+            DeleteScope::AllDeviceFiles => {
+                let entries = match self.dav.propfind("").await {
+                    Ok(entries) => entries,
+                    Err(Error::WebDavHttp { status: 404, .. }) => {
+                        self.clear_pending().await?;
+                        return Ok(0);
+                    }
+                    Err(e) => return Err(e),
+                };
+                let mut deleted = 0u64;
+                for entry in entries {
+                    if !entry.is_dir {
+                        continue;
+                    }
+                    let Some(rel) = href_to_relative_path(&entry.href) else {
+                        continue;
+                    };
+                    let dir = rel.trim_matches('/');
+                    if dir.is_empty() {
+                        continue;
+                    }
+                    self.dav.delete(dir).await?;
+                    deleted += 1;
+                }
+                self.clear_pending().await?;
+                Ok(deleted)
+            }
+            DeleteScope::Device(device_id) => {
+                self.dav.delete(device_id).await?;
+                if device_id == self.self_id {
+                    self.clear_pending().await?;
+                }
+                Ok(1)
+            }
+            DeleteScope::DeviceExcept { .. } => Err(Error::Other(
+                "Clearing cloud data is not supported on WebDAV yet".into(),
+            )),
+        }
+    }
+
     /// WebDAV cannot do it yet: this device's own files cannot be listed, so the
     /// command would delete nothing and still report success; deleting another
     /// device's files means changing its manifest, which only that device may write
     /// (ADR-0008).
-    pub(crate) async fn remove_device(&self, _device_id: &str, _cleared_at: &str) -> Result<u64> {
+    pub(crate) async fn remove_device(
+        &self,
+        _device_id: &str,
+        _tombstone_name: &str,
+        _tombstone_body: &[u8],
+    ) -> Result<u64> {
         Err(Error::Other(
             "Clearing cloud data is not supported on WebDAV yet".into(),
         ))

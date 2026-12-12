@@ -10,12 +10,15 @@
 //!
 //! Push and pull both ask [`enabled_datasets`] which datasets sync this round.
 
+mod encryption;
 mod io;
 mod pull;
 mod push;
 
 #[cfg(test)]
 mod e2e_tests;
+
+pub use encryption::{EnableSource, EncryptionStatus};
 
 use std::sync::Arc;
 
@@ -28,7 +31,10 @@ use crate::error::{Error, Result};
 use crate::repo::settings::Settings;
 use crate::storage::DbPool;
 use crate::sync::cloud::{CloudBackend, FailureKind};
-use crate::sync::file_name::Dataset;
+use crate::sync::encryption::seal_if_needed;
+use crate::sync::file_name::{Dataset, FileKind, FileName};
+use crate::sync::payload::TombstonePayload;
+use encryption::RoundPlan;
 
 /// Prefix of `last_error` when the user has to sign in again. The Devices page
 /// matches these prefixes as written.
@@ -98,6 +104,8 @@ pub struct SyncStatus {
     /// Outbox rows that have failed `FAILED_AFTER_ATTEMPTS` times or more. Push
     /// keeps retrying them; the Devices page counts them as failed.
     pub dead_letter: u64,
+    /// 本机端到端加密状态及全量重传进度（ADR-0023）。
+    pub encryption: EncryptionStatus,
 }
 
 /// The sync engine's state: the two databases, the cloud backend, this device's
@@ -282,7 +290,28 @@ impl SyncEngine {
             .load(std::sync::atomic::Ordering::SeqCst);
         s.pending = io::count_outbox(&self.inner.pool).await.unwrap_or(0);
         s.dead_letter = io::count_dead_letter(&self.inner.pool).await.unwrap_or(0);
+        s.encryption = encryption::status(&self.inner.pool, s.pending + s.dead_letter).await;
         s
+    }
+
+    /// 开启、重置或异常恢复后重新开启端到端加密（纯本地落盘并叫醒后台循环）。
+    pub async fn enable_encryption(&self, source: EnableSource) -> Result<()> {
+        encryption::enable(&self.inner, source).await
+    }
+
+    /// 发起关闭端到端加密（算好关闭证明落盘，后台清空云端密文并切回明文同步）。
+    pub async fn disable_encryption(&self) -> Result<()> {
+        encryption::disable(&self.inner).await
+    }
+
+    /// 在等待态输入口令解锁，通过后按云端状态直接恢复同步或等待清空结束。
+    pub async fn unlock_encryption(&self, passphrase: String) -> Result<()> {
+        encryption::unlock(&self.inner, passphrase).await
+    }
+
+    /// 异常停止态下，用户明确选择仅在本机切回明文同步。
+    pub async fn disable_encryption_locally(&self) -> Result<()> {
+        encryption::disable_locally(&self.inner).await
     }
 
     /// Syncs now, without waiting for the background loop.
@@ -308,11 +337,32 @@ impl SyncEngine {
         let _in_flight = InFlightGuard::set(&self.inner.sync_in_flight);
         // Clear the previous error, or the UI keeps showing it after a success.
         self.inner.status.write().await.last_error = None;
-        if let Err(e) = drain_push(&self.inner).await {
+
+        // 整轮持有 flush_gate，确保 prepare_round、push、pull 使用同一个云后端与密钥。
+        let _gate = self.inner.flush_gate.lock().await;
+        let cloud = self.inner.cloud();
+        match cloud.ensure_credential().await {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(e) => {
+                record_round_failure(&self.inner, "push", &e).await;
+                return Err(e);
+            }
+        }
+        let key = match encryption::prepare_round(&self.inner, &cloud).await {
+            Ok(RoundPlan::Proceed(key)) => key,
+            Ok(RoundPlan::Hold) => return Ok(()),
+            Err(e) => {
+                record_round_failure(&self.inner, "encryption", &e).await;
+                return Err(e);
+            }
+        };
+        if let Err(e) = drain_push_locked(&self.inner, &cloud, key.as_ref()).await {
             record_round_failure(&self.inner, "push", &e).await;
             return Err(e);
         }
-        if let Err(e) = pull::flush_pull(&self.inner).await {
+        clear_reupload_if_empty(&self.inner.pool).await;
+        if let Err(e) = pull::pull_locked(&self.inner, &cloud, key.as_ref()).await {
             record_round_failure(&self.inner, "pull", &e).await;
             return Err(e);
         }
@@ -383,6 +433,30 @@ impl Paused<'_> {
         *self.inner.cloud.lock().unwrap() = Arc::clone(&cloud);
         self.cloud = cloud;
     }
+
+    /// 检查当前是否正在执行加密变更；切换云后端前调用，避免在半途换云端。
+    pub async fn assert_encryption_idle(&self) -> Result<()> {
+        encryption::assert_not_changing(&self.inner.pool).await
+    }
+
+    /// 构造并按当前加密模式封装墓碑后上传，再删除 `device_id` 其余云端数据文件。
+    ///
+    /// 处于加密变更、等待解锁或熔断态时拒绝执行，返回 [`Error::EncryptionBusy`]。
+    pub async fn remove_device(&self, device_id: &str, cleared_at: &str) -> Result<u64> {
+        let key = encryption::active_key_for_tombstone(&self.inner.pool).await?;
+        let tombstone_name = FileName {
+            device_id: device_id.to_string(),
+            kind: FileKind::Tombstone,
+        }
+        .to_file_name();
+        let plain = serde_json::to_vec(&TombstonePayload {
+            cleared_at: cleared_at.to_string(),
+        })?;
+        let body = seal_if_needed(key.as_ref(), &tombstone_name, plain)?;
+        self.cloud
+            .remove_device(device_id, &tombstone_name, &body)
+            .await
+    }
 }
 
 async fn run_loop(inner: Arc<Inner>) {
@@ -394,30 +468,53 @@ async fn run_loop(inner: Arc<Inner>) {
             .is_ok_and(|c| c.sync_paused);
         if !paused {
             let _in_flight = InFlightGuard::set(&inner.sync_in_flight);
-            // TODO: a push or pull that succeeds does not clear `last_error`. A
-            // `[TRANSIENT]` error stays on the Devices page until a push uploads
-            // something.
-            if let Err(e) = push::flush_push(&inner).await {
-                record_round_failure(&inner, "push", &e).await;
-            }
-
-            // Check the interval on every round: the backend may have changed between rounds.
-            let pull_every = chrono::Duration::from_std(inner.cloud().pull_interval())
-                .expect("a backend's pull interval is minutes, not centuries");
-            let now = Utc::now();
-            let should_pull = match last_pull {
-                None => true,
-                Some(t) => now - t >= pull_every,
-            };
-            if should_pull {
-                if let Err(e) = pull::flush_pull(&inner).await {
-                    record_round_failure(&inner, "pull", &e).await;
+            let _gate = inner.flush_gate.lock().await;
+            let cloud = inner.cloud();
+            let signed_in = match cloud.ensure_credential().await {
+                Ok(v) => v,
+                Err(e) => {
+                    record_round_failure(&inner, "push", &e).await;
+                    false
                 }
-                last_pull = Some(now);
+            };
+
+            if signed_in {
+                match encryption::prepare_round(&inner, &cloud).await {
+                    Ok(RoundPlan::Proceed(key)) => {
+                        // TODO: a push or pull that succeeds does not clear `last_error`. A
+                        // `[TRANSIENT]` error stays on the Devices page until a push uploads
+                        // something.
+                        if let Err(e) = push::push_locked(&inner, &cloud, key.as_ref()).await {
+                            record_round_failure(&inner, "push", &e).await;
+                        } else {
+                            clear_reupload_if_empty(&inner.pool).await;
+                        }
+
+                        // Check the interval on every round: the backend may have changed between rounds.
+                        let pull_every = chrono::Duration::from_std(cloud.pull_interval())
+                            .expect("a backend's pull interval is minutes, not centuries");
+                        let now = Utc::now();
+                        let should_pull = match last_pull {
+                            None => true,
+                            Some(t) => now - t >= pull_every,
+                        };
+                        if should_pull {
+                            if let Err(e) = pull::pull_locked(&inner, &cloud, key.as_ref()).await {
+                                record_round_failure(&inner, "pull", &e).await;
+                            }
+                            last_pull = Some(now);
+                        }
+                    }
+                    Ok(RoundPlan::Hold) => {}
+                    Err(e) => {
+                        record_round_failure(&inner, "encryption", &e).await;
+                    }
+                }
             }
 
             // Waiting for the next round is not syncing. Without this, the Devices
             // page would always show "Syncing…", and "Sync now" would always refuse.
+            drop(_gate);
             drop(_in_flight);
         }
         // Sleep until the next round, or until resuming sync wakes the loop.
@@ -428,12 +525,25 @@ async fn run_loop(inner: Arc<Inner>) {
     }
 }
 
-/// Pushes round after round until a round removes no outbox row.
-///
-/// That happens when nothing is left to upload, or the rest waits for a retry.
-async fn drain_push(inner: &Arc<Inner>) -> Result<()> {
-    while push::flush_push(inner).await? > 0 {}
+/// 在持锁状态下反复 push，直到不再有可出队的 outbox 行。
+async fn drain_push_locked(
+    inner: &Arc<Inner>,
+    cloud: &CloudBackend,
+    key: Option<&crate::sync::encryption::SyncKey>,
+) -> Result<()> {
+    while push::push_locked(inner, cloud, key).await? > 0 {}
     Ok(())
+}
+
+/// 若 outbox 与死信均已清零，清理 `On.reupload_total`，避免后续普通同步误显示重传进度条。
+async fn clear_reupload_if_empty(pool: &DbPool) {
+    let pending = io::count_outbox(pool).await.unwrap_or(1);
+    let dead = io::count_dead_letter(pool).await.unwrap_or(1);
+    if pending == 0 && dead == 0 {
+        if let Err(e) = encryption::clear_reupload_if_done(pool).await {
+            log::warn!("sync encryption: clear reupload progress failed: {e}");
+        }
+    }
 }
 
 /// Returns the datasets that sync this round, for push and pull alike. Core,

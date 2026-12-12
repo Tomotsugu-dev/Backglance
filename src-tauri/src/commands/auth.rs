@@ -123,8 +123,12 @@ async fn switch_to_account(
 
     let mut paused = engine.pause_flushes().await;
     match action {
-        ConnectAction::UseThisDatabase => switch_backend(pool, engine.self_id(), to).await?,
+        ConnectAction::UseThisDatabase => {
+            paused.assert_encryption_idle().await?;
+            switch_backend(pool, engine.self_id(), to).await?;
+        }
         ConnectAction::ClaimThisDatabase => {
+            paused.assert_encryption_idle().await?;
             switch_backend(pool, engine.self_id(), to).await?;
             account::set_active_uid(Some(db_uid)).map_err(|e| e.to_string())?;
             account::claim_legacy_for(db_uid).map_err(|e| e.to_string())?;
