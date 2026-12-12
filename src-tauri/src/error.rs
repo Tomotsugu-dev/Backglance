@@ -123,6 +123,11 @@ pub enum Error {
     #[error("[SYNC_PASSPHRASE_TOO_SHORT] the passphrase has fewer than 12 characters")]
     PassphraseTooShort,
 
+    /// 本机存的同步密钥解不开：本机主密钥变了（重装系统、换了用户目录）。重新输入口令能恢复，
+    /// 重新登录不能。前端通过方括号内的错误码识别。
+    #[error("[SYNC_KEY_UNREADABLE] the stored sync key cannot be decrypted")]
+    SyncKeyUnreadable,
+
     // ───────────── 同步合并阶段 ─────────────
     /// 远端 JSON payload 解析失败（categories.json / app_groups.json 等）
     #[error("sync parse {kind} JSON: {source}")]

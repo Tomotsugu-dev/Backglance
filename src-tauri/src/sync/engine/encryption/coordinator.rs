@@ -269,10 +269,12 @@ fn encrypt_sync_key(key: &SyncKey) -> Result<Vec<u8>> {
     aes_encrypt(&derive_master_key()?, key.as_bytes())
 }
 
+/// 解开本机存的同步密钥。
+///
+/// 解不开时报 [`Error::SyncKeyUnreadable`]，不报 [`Error::Crypto`]：后端会把 `Crypto` 当成登录失效，
+/// 用户重新登录也修不好。
 fn decrypt_sync_key(blob: &[u8]) -> Result<SyncKey> {
-    let raw = aes_decrypt(&derive_master_key()?, blob)?;
-    let bytes: [u8; 32] = raw
-        .try_into()
-        .map_err(|_| Error::Crypto("stored sync key length"))?;
+    let raw = aes_decrypt(&derive_master_key()?, blob).map_err(|_| Error::SyncKeyUnreadable)?;
+    let bytes: [u8; 32] = raw.try_into().map_err(|_| Error::SyncKeyUnreadable)?;
     Ok(SyncKey::from_bytes(bytes))
 }

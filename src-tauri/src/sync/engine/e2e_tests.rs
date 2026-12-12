@@ -3708,3 +3708,36 @@ async fn encryption_retries_own_clear_after_transient_failure() {
         }
     }
 }
+
+/// 本机存的同步密钥解不开（重装系统后本机主密钥变了）：报「密钥解不开」，不报「要重新登录」。
+/// 重新登录修不好它，报成登录失效会让用户一直重新登录。
+#[tokio::test]
+async fn unreadable_sync_key_is_not_reported_as_signed_out() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive).await;
+    a.engine
+        .enable_encryption("unreadable-key-passphrase".into())
+        .await
+        .unwrap();
+    // 换成本机主密钥解不开的内容，相当于重装系统后读到旧库
+    a.pool
+        .0
+        .call(|conn| {
+            conn.execute(
+                "UPDATE sync_encryption SET key_enc = zeroblob(60) WHERE id = 1",
+                [],
+            )
+            .db()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    assert!(a.engine.sync_now().await.is_err());
+
+    let status = a.engine.status().await;
+    let last_error = status.last_error.unwrap();
+    assert!(!last_error.starts_with("[CRED_EXPIRED]"), "{last_error}");
+    assert!(last_error.contains("[SYNC_KEY_UNREADABLE]"), "{last_error}");
+    assert!(status.encryption.key_unreadable);
+}
