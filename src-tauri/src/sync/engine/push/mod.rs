@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use super::encryption::{seal_if_needed, SyncKey};
 use super::io::{self, OutboxRow};
 use super::Inner;
 use crate::error::{Error, Result};
@@ -33,39 +34,38 @@ use crate::memory::MemoryDb;
 use crate::repo::outbox::OutboxEntity;
 use crate::repo::settings::Settings;
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
-use crate::sync::cloud::FailureKind;
+use crate::sync::cloud::{CloudBackend, FailureKind};
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 
 const PUSH_BATCH_SIZE: usize = 200;
 
-/// Pushes one round and returns how many outbox rows it removed.
+/// 在调用方已持有 `flush_gate` 并确认登录的前提下，执行一轮 push，返回本轮出队的 outbox 行数。
 ///
-/// Those are the rows uploaded, plus the rows dropped because they will never be
-/// uploaded.
-pub(super) async fn flush_push(inner: &Arc<Inner>) -> Result<usize> {
-    // 串行门：与另一个 flush_push（「立即同步」vs 后台 tick）以及 purge 类命令互斥。
-    // 并发 push 的危害：慢的一方用旧表内容覆盖 Drive、而新行的 outbox 已被快的一方
-    // 删掉 → 那批数据到不了云端；与 purge 并发：读完 outbox 后表被清 → 空内容上云。
-    let _gate = inner.flush_gate.lock().await;
-    // Not signed in is not a failure: there is nothing to push.
-    if !inner.cloud().ensure_credential().await? {
-        return Ok(0);
-    }
-    let round = push_round(inner).await;
-    let ended = inner.cloud().end_push_round().await;
+/// 返回值包含已上传行数与被丢弃的无效/已关闭数据集行数。
+pub(super) async fn push_locked(
+    inner: &Arc<Inner>,
+    cloud: &CloudBackend,
+    key: Option<&SyncKey>,
+) -> Result<usize> {
+    let round = push_round(inner, cloud, key).await;
+    let ended = cloud.end_push_round().await;
     let removed = round?;
     ended?;
     Ok(removed)
 }
 
-async fn push_round(inner: &Arc<Inner>) -> Result<usize> {
+async fn push_round(
+    inner: &Arc<Inner>,
+    cloud: &CloudBackend,
+    key: Option<&SyncKey>,
+) -> Result<usize> {
     // TODO(ADR-0003, ADR-0004): remove once active devices have upgraded past the
     // releases that stopped publishing these files.
     if !inner
         .legacy_cloud_files_checked
         .load(std::sync::atomic::Ordering::SeqCst)
     {
-        match delete_legacy_cloud_files(inner).await {
+        match delete_legacy_cloud_files(inner, cloud).await {
             Ok(()) => inner
                 .legacy_cloud_files_checked
                 .store(true, std::sync::atomic::Ordering::SeqCst),
@@ -82,7 +82,7 @@ async fn push_round(inner: &Arc<Inner>) -> Result<usize> {
     // The optional datasets (AI summaries, chat history and screen memory) are pushed when their
     // fingerprints change. This runs before the early return on an empty outbox, so every push
     // round reaches it.
-    if let Err(e) = push_optional(inner, &cfg, mem).await {
+    if let Err(e) = push_optional(inner, cloud, key, &cfg, mem).await {
         log::warn!("push of the optional datasets failed: {e}");
     }
 
@@ -132,7 +132,10 @@ async fn push_round(inner: &Arc<Inner>) -> Result<usize> {
             kind: kind.clone(),
         }
         .to_file_name();
-        let content = match build_content(&inner.pool, mem, self_id, &kind).await {
+        let content = match build_content(&inner.pool, mem, self_id, &kind)
+            .await
+            .and_then(|plain| seal_if_needed(key, &name, plain))
+        {
             Ok(c) => c,
             Err(e) => {
                 log::warn!("生成 {} 内容失败: {e}", name);
@@ -141,7 +144,7 @@ async fn push_round(inner: &Arc<Inner>) -> Result<usize> {
                 continue;
             }
         };
-        let upsert_res = inner.cloud().upsert_by_name(&name, &content).await;
+        let upsert_res = cloud.upsert_by_name(&name, &content).await;
         match upsert_res {
             Ok(_) => succeeded_ids.extend(&ids),
             Err(e) => {
@@ -151,7 +154,7 @@ async fn push_round(inner: &Arc<Inner>) -> Result<usize> {
                 // invalid credential) stops the other files too: end the round
                 // here instead of sending requests that will fail. So does a
                 // server that asks us to slow down (ServerBusy).
-                let stop = inner.cloud().failure_kind(&e) != FailureKind::Transient;
+                let stop = cloud.failure_kind(&e) != FailureKind::Transient;
                 last_err = Some(e);
                 if stop {
                     break;
@@ -171,7 +174,7 @@ async fn push_round(inner: &Arc<Inner>) -> Result<usize> {
         // Only a Transient failure counts one more failure on these rows and
         // delays their next try. Any other failure leaves the rows as they
         // are: once the problem is fixed, the next round uploads them.
-        if inner.cloud().failure_kind(&e) == FailureKind::Transient {
+        if cloud.failure_kind(&e) == FailureKind::Transient {
             io::bump_outbox_retry(&inner.pool, &failed_ids, &e.to_string()).await?;
         }
         return Err(e);
@@ -192,7 +195,7 @@ const LEGACY_CLOUD_FILE_KINDS: [&str; 2] = ["app_categories", "process_paths"];
 /// own files once it upgrades.
 ///
 /// TODO(ADR-0003, ADR-0004): remove once active devices have upgraded.
-async fn delete_legacy_cloud_files(inner: &Arc<Inner>) -> Result<()> {
+async fn delete_legacy_cloud_files(inner: &Arc<Inner>, cloud: &CloudBackend) -> Result<()> {
     if inner.self_id.is_empty() {
         return Ok(());
     }
@@ -200,9 +203,9 @@ async fn delete_legacy_cloud_files(inner: &Arc<Inner>) -> Result<()> {
         .iter()
         .map(|kind| format!("device.{}.{kind}.json", inner.self_id))
         .collect();
-    let files = inner.cloud().list_all().await?;
+    let files = cloud.list_all().await?;
     for file in files.into_iter().filter(|f| names.contains(&f.name)) {
-        inner.cloud().delete(&file.id).await?;
+        cloud.delete(&file.id).await?;
         log::info!("push: removed {} from the cloud", file.name);
     }
     Ok(())
@@ -323,7 +326,13 @@ where
 /// 开关语义:settings 三挡分别门控各自数据集的**推与拉**。拉取时每一类有自己的
 /// 游标(`pull.ai_summaries` / `pull.chat` / `pull.memory`,见 ADR-0006):开关关着
 /// 那一类不拉、游标不动,打开后从停下的地方接着拉,历史文件自然补上。
-async fn push_optional(inner: &Arc<Inner>, cfg: &Settings, mem: Option<&MemoryDb>) -> Result<()> {
+async fn push_optional(
+    inner: &Arc<Inner>,
+    cloud: &CloudBackend,
+    key: Option<&SyncKey>,
+    cfg: &Settings,
+    mem: Option<&MemoryDb>,
+) -> Result<()> {
     let self_id = inner.self_id.as_str();
     if self_id.is_empty() {
         return Ok(());
@@ -333,9 +342,9 @@ async fn push_optional(inner: &Arc<Inner>, cfg: &Settings, mem: Option<&MemoryDb
         let res = match dataset {
             // The outbox drives these; push_round uploads them.
             Dataset::Core | Dataset::SiteRules | Dataset::SuperCategories => continue,
-            Dataset::AiSummaries => push_ai_summaries(inner).await,
-            Dataset::Chat => push_chat(inner, mem.expect("gated")).await,
-            Dataset::Memory => push_memory(inner, mem.expect("gated")).await,
+            Dataset::AiSummaries => push_ai_summaries(inner, cloud, key).await,
+            Dataset::Chat => push_chat(inner, cloud, key, mem.expect("gated")).await,
+            Dataset::Memory => push_memory(inner, cloud, key, mem.expect("gated")).await,
         };
         if let Err(e) = res {
             log::warn!("push {} 失败: {e}", dataset.name());
@@ -344,46 +353,67 @@ async fn push_optional(inner: &Arc<Inner>, cfg: &Settings, mem: Option<&MemoryDb
     Ok(())
 }
 
-/// Uploads one of this device's files.
-async fn upload(inner: &Arc<Inner>, kind: FileKind, content: Vec<u8>) -> Result<()> {
+/// 按需封装密文后上传本机的单个数据文件。
+async fn upload(
+    inner: &Arc<Inner>,
+    cloud: &CloudBackend,
+    key: Option<&SyncKey>,
+    kind: FileKind,
+    content: Vec<u8>,
+) -> Result<()> {
     let name = FileName {
         device_id: inner.self_id.clone(),
         kind,
     }
     .to_file_name();
-    inner.cloud().upsert_by_name(&name, &content).await?;
+    let body = seal_if_needed(key, &name, content)?;
+    cloud.upsert_by_name(&name, &body).await?;
     Ok(())
 }
 
-async fn push_ai_summaries(inner: &Arc<Inner>) -> Result<()> {
+async fn push_ai_summaries(
+    inner: &Arc<Inner>,
+    cloud: &CloudBackend,
+    key: Option<&SyncKey>,
+) -> Result<()> {
     let watermark = ai_summaries::fingerprint(&inner.pool).await?;
-    let name = inner.cloud().push_fingerprint_name(Dataset::AiSummaries);
+    let name = cloud.push_fingerprint_name(Dataset::AiSummaries);
     if io::read_cursor(&inner.pool, &name).await? == watermark {
         return Ok(());
     }
     let content = ai_summaries::build(&inner.pool).await?;
-    upload(inner, FileKind::AiSummaries, content).await?;
+    upload(inner, cloud, key, FileKind::AiSummaries, content).await?;
     io::write_cursor(&inner.pool, &name, &watermark).await?;
     log::info!("push ai_summaries: uploaded");
     Ok(())
 }
 
-async fn push_chat(inner: &Arc<Inner>, mem: &MemoryDb) -> Result<()> {
+async fn push_chat(
+    inner: &Arc<Inner>,
+    cloud: &CloudBackend,
+    key: Option<&SyncKey>,
+    mem: &MemoryDb,
+) -> Result<()> {
     let watermark = chat::fingerprint(mem).await?;
-    let name = inner.cloud().push_fingerprint_name(Dataset::Chat);
+    let name = cloud.push_fingerprint_name(Dataset::Chat);
     if io::read_cursor(&inner.pool, &name).await? == watermark {
         return Ok(());
     }
     let content = chat::build(mem).await?;
-    upload(inner, FileKind::Chat, content).await?;
+    upload(inner, cloud, key, FileKind::Chat, content).await?;
     io::write_cursor(&inner.pool, &name, &watermark).await?;
     log::info!("push chat: uploaded");
     Ok(())
 }
 
-async fn push_memory(inner: &Arc<Inner>, mem: &MemoryDb) -> Result<()> {
+async fn push_memory(
+    inner: &Arc<Inner>,
+    cloud: &CloudBackend,
+    key: Option<&SyncKey>,
+    mem: &MemoryDb,
+) -> Result<()> {
     let watermark = memory::fingerprint(mem).await?;
-    let name = inner.cloud().push_fingerprint_name(Dataset::Memory);
+    let name = cloud.push_fingerprint_name(Dataset::Memory);
     let prev = io::read_cursor(&inner.pool, &name).await?;
     if prev == watermark || watermark.is_empty() {
         return Ok(());
@@ -398,7 +428,7 @@ async fn push_memory(inner: &Arc<Inner>, mem: &MemoryDb) -> Result<()> {
             continue;
         };
         let content = memory::build(mem, day).await?;
-        upload(inner, FileKind::Memory(date), content).await?;
+        upload(inner, cloud, key, FileKind::Memory(date), content).await?;
     }
     io::write_cursor(&inner.pool, &name, &watermark).await?;
     if !days.is_empty() {

@@ -404,6 +404,9 @@ pub fn run() {
             commands::sync::sync_now,
             commands::sync::sync_retry_failed,
             commands::sync::set_sync_paused,
+            commands::sync::new_sync_passphrase,
+            commands::sync::enable_sync_encryption,
+            commands::sync::disable_sync_encryption,
             // --- ai: endpoint 测试 ---
             commands::ai_endpoint::test_ai_endpoint,
             commands::ai_endpoint::test_ai_chat,

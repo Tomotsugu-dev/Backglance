@@ -885,6 +885,33 @@ export const api = {
   setSyncPaused: async (paused: boolean): Promise<void> => {
     state.syncStatus.paused = paused;
   },
+  newSyncPassphrase: async (): Promise<string> => {
+    const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    const group = () =>
+      Array.from({ length: 4 }, () => alphabet[Math.floor(Math.random() * 32)]).join("");
+    return Array.from({ length: 7 }, group).join("-");
+  },
+  // 开启、关闭都只改内存里的状态；重传进度每跑一轮同步往前走一段，见 syncRound
+  enableSyncEncryption: async (passphrase: string): Promise<void> => {
+    if ([...passphrase].length < 12) {
+      throw new Error("[SYNC_PASSPHRASE_TOO_SHORT] the passphrase has fewer than 12 characters");
+    }
+    state.syncStatus.encryption = {
+      ...state.syncStatus.encryption,
+      enabled: true,
+      keyUnreadable: false,
+      hasUnreadableCiphertext: false,
+      reupload: { done: 0, total: DEMO_REUPLOAD_TOTAL },
+    };
+  },
+  disableSyncEncryption: async (): Promise<void> => {
+    state.syncStatus.encryption = {
+      ...state.syncStatus.encryption,
+      enabled: false,
+      keyUnreadable: false,
+      reupload: { done: 0, total: DEMO_REUPLOAD_TOTAL },
+    };
+  },
 
   // ─── AI external endpoint ──────────────────
   testAiEndpoint: async (_endpoint: string, _apiKey?: string): Promise<TestAiEndpointResp> => ({
@@ -1960,12 +1987,22 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+/** 演示里开启、关闭加密后要重传的文件数。 */
+const DEMO_REUPLOAD_TOTAL = 740;
+
 /** Runs one pretend sync round. Like the app, it returns when the round is over. */
 async function syncRound(): Promise<void> {
   state.syncStatus.syncInFlight = true;
   await sleep(1500);
   state.syncStatus.syncInFlight = false;
   state.syncStatus.lastPushedAt = new Date().toISOString();
+  // 每轮传掉 45%，第三轮传完
+  const reupload = state.syncStatus.encryption.reupload;
+  if (reupload) {
+    const done = reupload.done + Math.ceil(reupload.total * 0.45);
+    state.syncStatus.encryption.reupload =
+      done >= reupload.total ? null : { done, total: reupload.total };
+  }
 }
 
 /**

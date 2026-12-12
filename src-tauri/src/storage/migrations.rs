@@ -1115,6 +1115,19 @@ const DEFAULT_COLORS_SQL: &str = r#"
     UPDATE categories SET color = '#5f6c74' WHERE id = 'private'  AND color = '#475569';
 "#;
 
+/// v51：本机端到端同步加密单行配置表（ADR-0023）。
+/// 仅存本机、不同步、不升结构版本号，旧版本仍可打开主库。
+const SYNC_ENCRYPTION_TABLES_SQL: &str = r#"
+    CREATE TABLE IF NOT EXISTS sync_encryption (
+        id                INTEGER PRIMARY KEY CHECK (id = 1),
+        key_enc           BLOB,
+        pending_clear_own INTEGER NOT NULL DEFAULT 0,
+        reupload_total    INTEGER
+    );
+    INSERT OR IGNORE INTO sync_encryption (id, key_enc, pending_clear_own, reupload_total)
+    VALUES (1, NULL, 0, NULL);
+"#;
+
 /// The main database layout version that this code knows: see
 /// [`crate::storage::downgrade_guard`]. The main database has had no layout change that older
 /// versions cannot read, so it is 0.
@@ -1125,7 +1138,7 @@ pub const LAYOUT_VERSION: i64 = 0;
 pub async fn run(pool: &DbPool) -> Result<()> {
     // v1..v10 是 MIGRATIONS 静态数组，v11+ 平台/运行时拼装放 extras。
     // 顺序就是版本顺序（idx + static_count + 1 = version）。
-    let extras: [&'static str; 40] = [
+    let extras: [&'static str; 41] = [
         CROSS_OS_CLEANUP_SQL,                  // v11
         V12_PLACEHOLDER,                       // v12（occupied，no-op）
         BACKFILL_OUTBOX_SQL,                   // v13
@@ -1166,6 +1179,7 @@ pub async fn run(pool: &DbPool) -> Result<()> {
         CATEGORY_ICONS_SQL,                    // v48
         UI_STATE_TABLE_SQL,                    // v49
         DEFAULT_COLORS_SQL,                    // v50
+        SYNC_ENCRYPTION_TABLES_SQL,            // v51
     ];
     pool.0
         .call(move |conn| {
@@ -1706,7 +1720,7 @@ mod tests {
 
         assert_eq!(
             count(&pool, "SELECT COUNT(*) FROM schema_version").await,
-            50
+            51
         );
 
         let tables = table_names(&pool).await;
@@ -1716,6 +1730,7 @@ mod tests {
             "process_paths",
             "settings_store",
             "devices",
+            "sync_encryption",
             "sync_outbox",
             "sync_cursor",
             "auth_state",
@@ -2080,7 +2095,7 @@ mod tests {
         run(&pool).await.unwrap();
         assert_eq!(
             count(&pool, "SELECT COUNT(*) FROM schema_version").await,
-            50
+            51
         );
         assert_eq!(
             count(&pool, "SELECT COUNT(*) FROM categories WHERE id = 'code'").await,
@@ -2149,7 +2164,7 @@ mod tests {
 
         assert_eq!(
             count(&pool, "SELECT COUNT(*) FROM schema_version").await,
-            50
+            51
         );
         // 正常数据完好,且被 v26 回填了 remote_id
         assert_eq!(

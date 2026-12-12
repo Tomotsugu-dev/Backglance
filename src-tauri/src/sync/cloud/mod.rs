@@ -197,16 +197,40 @@ impl CloudBackend {
         .await
     }
 
-    /// Removes `device_id` from the cloud, so that the other devices drop its
-    /// rows. Returns how many files were deleted.
-    ///
-    /// The tombstone goes first: it is the only thing that tells the other devices
-    /// to drop this device's rows. If its upload fails, nothing has changed yet and
-    /// the user can retry.
-    pub async fn remove_device(&self, device_id: &str, cleared_at: &str) -> Result<u64> {
+    /// 判断一次后端错误是否表示目标文件不存在（404）。
+    /// 加密模式下 pull 遇到对端正在删改的 404 文件时，用来直接跳过并推进游标。
+    pub fn is_not_found(&self, e: &Error) -> bool {
         match &self.0 {
-            Backend::Drive(c) => c.remove_device(device_id, cleared_at).await,
-            Backend::WebDav(c) => c.remove_device(device_id, cleared_at).await,
+            Backend::Drive(c) => c.is_not_found(e),
+            Backend::WebDav(c) => c.is_not_found(e),
+        }
+    }
+
+    /// 删除指定设备在云端的全部数据文件（开启/更换口令/关闭加密时清理本机旧文件用）。
+    /// 不动其他设备的文件，也保留 WebDAV manifest。
+    pub async fn delete_device_files(&self, device_id: &str) -> Result<u64> {
+        match &self.0 {
+            Backend::Drive(c) => c.delete_device_files(device_id).await,
+            Backend::WebDav(c) => c.delete_device_files(device_id).await,
+        }
+    }
+
+    /// 上传已序列化（并按需加密）的墓碑文件，再删除该设备其余云端文件。
+    pub async fn remove_device(
+        &self,
+        device_id: &str,
+        tombstone_name: &str,
+        tombstone_body: &[u8],
+    ) -> Result<u64> {
+        match &self.0 {
+            Backend::Drive(c) => {
+                c.remove_device(device_id, tombstone_name, tombstone_body)
+                    .await
+            }
+            Backend::WebDav(c) => {
+                c.remove_device(device_id, tombstone_name, tombstone_body)
+                    .await
+            }
         }
     }
 
@@ -245,6 +269,19 @@ impl CloudBackend {
             Backend::WebDav(c) => c.end_push_round().await,
         }
     }
+}
+
+/// 清除 `sync_cursor` 中所有云后端的可选数据集推送水位线（Drive 的 `push.*` 与
+/// WebDAV 的 `webdav.<host>.push.*`），使下一轮推送重新上传可选数据集。
+///
+/// 放在 `sync::cloud` 紧邻后端游标命名规则处，避免上层硬编码各后端的命名格式。
+pub(crate) fn clear_all_push_fingerprints(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM sync_cursor
+          WHERE entity LIKE 'push.%' OR entity LIKE 'webdav.%.push.%'",
+        [],
+    )?;
+    Ok(())
 }
 
 /// Rewinds the cursor for backends whose timestamps have only coarse precision.

@@ -229,11 +229,29 @@ impl WebDavClient {
         format!("{}push.{}", self.name_prefix, dataset.name())
     }
 
+    pub(crate) fn is_not_found(&self, e: &Error) -> bool {
+        matches!(e, Error::WebDavHttp { status: 404, .. })
+    }
+
+    /// 删除指定设备在 WebDAV 上的数据目录，保留根目录下的 `manifest.*.json`（ADR-0023）。
+    pub(crate) async fn delete_device_files(&self, device_id: &str) -> Result<u64> {
+        self.dav.delete(&format!("{device_id}/")).await?;
+        if device_id == self.self_id {
+            self.clear_pending().await?;
+        }
+        Ok(1)
+    }
+
     /// WebDAV cannot do it yet: this device's own files cannot be listed, so the
     /// command would delete nothing and still report success; deleting another
     /// device's files means changing its manifest, which only that device may write
     /// (ADR-0008).
-    pub(crate) async fn remove_device(&self, _device_id: &str, _cleared_at: &str) -> Result<u64> {
+    pub(crate) async fn remove_device(
+        &self,
+        _device_id: &str,
+        _tombstone_name: &str,
+        _tombstone_body: &[u8],
+    ) -> Result<u64> {
         Err(Error::Other(
             "Clearing cloud data is not supported on WebDAV yet".into(),
         ))

@@ -1050,6 +1050,12 @@ export const mockSyncStatus: SyncStatus = {
   lastError: null,
   pending: 0,
   deadLetter: 0,
+  encryption: {
+    enabled: false,
+    reupload: null,
+    hasUnreadableCiphertext: false,
+    keyUnreadable: false,
+  },
 };
 
 // ────────────────────────────────────────────

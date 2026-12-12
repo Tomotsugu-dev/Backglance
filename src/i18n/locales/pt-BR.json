@@ -1591,6 +1591,60 @@
         "confirmNote": "Os dados ficam apenas na área de dados de app do seu próprio Google Drive (invisível a outros apps). Você pode desativar a qualquer momento e removê-los com “Limpar dados na nuvem”.",
         "confirmAction": "Entendo o risco, ativar"
       },
+      "encryption": {
+        "title": "Criptografia de ponta a ponta",
+        "state": {
+          "off": "Desativada",
+          "on": "Ativada",
+          "keyUnreadable": "Chave inválida"
+        },
+        "desc": {
+          "off": "Os dados são criptografados neste dispositivo antes do envio; o provedor de nuvem não consegue lê-los.",
+          "on": "Os outros dispositivos precisam ativar a criptografia com a mesma frase secreta para ler os dados deste.",
+          "keyUnreadable": "A chave salva neste dispositivo não é mais válida e a sincronização está pausada. Digite sua frase secreta novamente para retomar."
+        },
+        "hint": {
+          "peerEncrypted": "Há dados criptografados de outros dispositivos na nuvem. Ative a criptografia com a mesma frase secreta para sincronizá-los.",
+          "otherPassphrase": "Há dados na nuvem que não podem ser descriptografados. Outro dispositivo pode estar usando uma frase secreta diferente."
+        },
+        "reupload": "Reenviando dados deste dispositivo · {{done}} / {{total}}",
+        "actions": {
+          "enable": "Ativar criptografia",
+          "change": "Trocar frase secreta",
+          "disable": "Desativar criptografia",
+          "restore": "Retomar sincronização"
+        },
+        "passphrase": {
+          "label": "Frase secreta de sincronização",
+          "custom": "Frase secreta (mínimo de {{min}} caracteres)",
+          "again": "Confirmar frase secreta",
+          "useCustom": "Usar frase existente ou personalizada",
+          "useGenerated": "Usar frase aleatória",
+          "copy": "Copiar",
+          "copied": "Copiada",
+          "tooShort": "A frase secreta deve ter pelo menos {{min}} caracteres",
+          "mismatch": "As frases secretas não coincidem",
+          "saved": "Salvei esta frase secreta",
+          "keep": "Se perdê-la, não há como recuperá-la. Os dados locais não são afetados e você pode reenviá-los com uma nova frase."
+        },
+        "enableDialog": {
+          "title": "Ativar criptografia de ponta a ponta",
+          "intro": "Os outros dispositivos precisam da mesma frase secreta para ler os dados deste.",
+          "upgrade": "Atualize antes todos os dispositivos para a versão mais recente; versões antigas não conseguem ler dados criptografados.",
+          "effect": "Ao ativar, os dados deste dispositivo na nuvem serão apagados e reenviados criptografados. Os outros dispositivos não são afetados."
+        },
+        "changeDialog": {
+          "title": "Trocar frase secreta de sincronização",
+          "intro": "Os outros dispositivos também precisam usar esta frase para continuar lendo os dados deste.",
+          "effect": "Ao trocar, os dados deste dispositivo na nuvem serão apagados e reenviados com a nova frase."
+        },
+        "disableDialog": {
+          "title": "Desativar a criptografia de ponta a ponta neste dispositivo?",
+          "body": "Os dados criptografados deste dispositivo na nuvem serão apagados e reenviados sem criptografia; o provedor de nuvem poderá lê-los.",
+          "shared": "O histórico do chat, os resumos de IA, as categorias e as atribuições de apps e sites sincronizados de outros dispositivos também serão enviados sem criptografia, mesmo que esses dispositivos mantenham a criptografia ativada.",
+          "others": "As configurações de criptografia dos outros dispositivos não mudam."
+        }
+      },
       "oauthFallback": {
         "hint": "O navegador não abriu? Copie o link de login e cole em qualquer navegador.",
         "copy": "Copiar link de login",
@@ -1602,7 +1656,8 @@
       "outOfSpace": "O armazenamento na nuvem está cheio. Libere espaço ou amplie seu plano, e a sincronização continuará sozinha.",
       "accountExpired": "A conta na nuvem expirou. Renove-a, e a sincronização continuará sozinha.",
       "serverBusy": "A nuvem está limitando o acesso: muitas solicitações em pouco tempo, ou o serviço está temporariamente indisponível. A sincronização continuará sozinha depois de um tempo.",
-      "transient": "A sincronização encontrou um erro temporário; tentando novamente de forma automática…"
+      "transient": "A sincronização encontrou um erro temporário; tentando novamente de forma automática…",
+      "syncKeyUnreadable": "A chave de sincronização salva neste dispositivo não é mais válida e a sincronização está pausada. Digite sua frase secreta novamente em Criptografia de ponta a ponta."
     },
     "setup": {
       "header": "Configuração da credencial OAuth",

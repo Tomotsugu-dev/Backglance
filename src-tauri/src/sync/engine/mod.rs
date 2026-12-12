@@ -10,6 +10,7 @@
 //!
 //! Push and pull both ask [`enabled_datasets`] which datasets sync this round.
 
+mod encryption;
 mod io;
 mod pull;
 mod push;
@@ -17,6 +18,9 @@ mod push;
 #[cfg(test)]
 mod e2e_tests;
 
+pub use encryption::{generate_passphrase, EncryptionStatus};
+
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -28,7 +32,9 @@ use crate::error::{Error, Result};
 use crate::repo::settings::Settings;
 use crate::storage::DbPool;
 use crate::sync::cloud::{CloudBackend, FailureKind};
-use crate::sync::file_name::Dataset;
+use crate::sync::file_name::{Dataset, FileKind, FileName};
+use crate::sync::payload::TombstonePayload;
+use encryption::{seal_if_needed, SyncKey};
 
 /// Prefix of `last_error` when the user has to sign in again. The Devices page
 /// matches these prefixes as written.
@@ -98,6 +104,8 @@ pub struct SyncStatus {
     /// Outbox rows that have failed `FAILED_AFTER_ATTEMPTS` times or more. Push
     /// keeps retrying them; the Devices page counts them as failed.
     pub dead_letter: u64,
+    /// 本机端到端加密状态及全量重传进度（ADR-0023）。
+    pub encryption: EncryptionStatus,
 }
 
 /// The sync engine's state: the two databases, the cloud backend, this device's
@@ -144,7 +152,9 @@ pub(super) struct Inner {
     /// Set once this run has deleted, or found absent, this device's cloud copies
     /// of the files it no longer publishes. Push checks it once per launch.
     /// TODO(ADR-0003, ADR-0004): remove together with the cleanup in push.
-    pub(super) legacy_cloud_files_checked: std::sync::atomic::AtomicBool,
+    pub(super) legacy_cloud_files_checked: AtomicBool,
+    /// 最近拉取中是否遇到本机无法解密的密文文件（用于设备页提示用户开启加密或核对口令）。
+    pub(super) unreadable_ciphertext: AtomicBool,
 }
 
 impl Inner {
@@ -203,7 +213,8 @@ impl SyncEngine {
                 sync_in_flight: std::sync::atomic::AtomicBool::new(false),
                 wake: tokio::sync::Notify::new(),
                 flush_gate: Mutex::new(()),
-                legacy_cloud_files_checked: std::sync::atomic::AtomicBool::new(false),
+                legacy_cloud_files_checked: AtomicBool::new(false),
+                unreadable_ciphertext: AtomicBool::new(false),
             }),
         }
     }
@@ -282,7 +293,23 @@ impl SyncEngine {
             .load(std::sync::atomic::Ordering::SeqCst);
         s.pending = io::count_outbox(&self.inner.pool).await.unwrap_or(0);
         s.dead_letter = io::count_dead_letter(&self.inner.pool).await.unwrap_or(0);
+        s.encryption = encryption::status(
+            &self.inner.pool,
+            s.pending + s.dead_letter,
+            self.inner.unreadable_ciphertext.load(Ordering::Relaxed),
+        )
+        .await;
         s
+    }
+
+    /// 开启本机端到端加密或更换同步口令（纯本地落盘并叫醒后台循环）。
+    pub async fn enable_encryption(&self, passphrase: String) -> Result<()> {
+        encryption::enable(&self.inner, passphrase).await
+    }
+
+    /// 关闭本机端到端加密（清空本机云端旧密文并重传明文，不影响其他设备）。
+    pub async fn disable_encryption(&self) -> Result<()> {
+        encryption::disable(&self.inner).await
     }
 
     /// Syncs now, without waiting for the background loop.
@@ -308,11 +335,31 @@ impl SyncEngine {
         let _in_flight = InFlightGuard::set(&self.inner.sync_in_flight);
         // Clear the previous error, or the UI keeps showing it after a success.
         self.inner.status.write().await.last_error = None;
-        if let Err(e) = drain_push(&self.inner).await {
+
+        // 整轮持有 flush_gate，确保 prepare_round、push、pull 使用同一个云后端与密钥。
+        let _gate = self.inner.flush_gate.lock().await;
+        let cloud = self.inner.cloud();
+        match cloud.ensure_credential().await {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(e) => {
+                record_round_failure(&self.inner, "push", &e).await;
+                return Err(e);
+            }
+        }
+        let key = match encryption::prepare_round(&self.inner, &cloud).await {
+            Ok(key) => key,
+            Err(e) => {
+                record_round_failure(&self.inner, "encryption", &e).await;
+                return Err(e);
+            }
+        };
+        if let Err(e) = drain_push_locked(&self.inner, &cloud, key.as_ref()).await {
             record_round_failure(&self.inner, "push", &e).await;
             return Err(e);
         }
-        if let Err(e) = pull::flush_pull(&self.inner).await {
+        clear_reupload_if_empty(&self.inner.pool).await;
+        if let Err(e) = pull::pull_locked(&self.inner, &cloud, key.as_ref()).await {
             record_round_failure(&self.inner, "pull", &e).await;
             return Err(e);
         }
@@ -383,6 +430,23 @@ impl Paused<'_> {
         *self.inner.cloud.lock().unwrap() = Arc::clone(&cloud);
         self.cloud = cloud;
     }
+
+    /// 构造并按本机加密模式封装墓碑后上传，再删除 `device_id` 其余云端数据文件。
+    pub async fn remove_device(&self, device_id: &str, cleared_at: &str) -> Result<u64> {
+        let key = encryption::active_key(&self.inner.pool).await?;
+        let tombstone_name = FileName {
+            device_id: device_id.to_string(),
+            kind: FileKind::Tombstone,
+        }
+        .to_file_name();
+        let plain = serde_json::to_vec(&TombstonePayload {
+            cleared_at: cleared_at.to_string(),
+        })?;
+        let body = seal_if_needed(key.as_ref(), &tombstone_name, plain)?;
+        self.cloud
+            .remove_device(device_id, &tombstone_name, &body)
+            .await
+    }
 }
 
 async fn run_loop(inner: Arc<Inner>) {
@@ -394,30 +458,52 @@ async fn run_loop(inner: Arc<Inner>) {
             .is_ok_and(|c| c.sync_paused);
         if !paused {
             let _in_flight = InFlightGuard::set(&inner.sync_in_flight);
-            // TODO: a push or pull that succeeds does not clear `last_error`. A
-            // `[TRANSIENT]` error stays on the Devices page until a push uploads
-            // something.
-            if let Err(e) = push::flush_push(&inner).await {
-                record_round_failure(&inner, "push", &e).await;
-            }
-
-            // Check the interval on every round: the backend may have changed between rounds.
-            let pull_every = chrono::Duration::from_std(inner.cloud().pull_interval())
-                .expect("a backend's pull interval is minutes, not centuries");
-            let now = Utc::now();
-            let should_pull = match last_pull {
-                None => true,
-                Some(t) => now - t >= pull_every,
-            };
-            if should_pull {
-                if let Err(e) = pull::flush_pull(&inner).await {
-                    record_round_failure(&inner, "pull", &e).await;
+            let _gate = inner.flush_gate.lock().await;
+            let cloud = inner.cloud();
+            let signed_in = match cloud.ensure_credential().await {
+                Ok(v) => v,
+                Err(e) => {
+                    record_round_failure(&inner, "push", &e).await;
+                    false
                 }
-                last_pull = Some(now);
+            };
+
+            if signed_in {
+                match encryption::prepare_round(&inner, &cloud).await {
+                    Ok(key) => {
+                        // TODO: a push or pull that succeeds does not clear `last_error`. A
+                        // `[TRANSIENT]` error stays on the Devices page until a push uploads
+                        // something.
+                        if let Err(e) = push::push_locked(&inner, &cloud, key.as_ref()).await {
+                            record_round_failure(&inner, "push", &e).await;
+                        } else {
+                            clear_reupload_if_empty(&inner.pool).await;
+                        }
+
+                        // Check the interval on every round: the backend may have changed between rounds.
+                        let pull_every = chrono::Duration::from_std(cloud.pull_interval())
+                            .expect("a backend's pull interval is minutes, not centuries");
+                        let now = Utc::now();
+                        let should_pull = match last_pull {
+                            None => true,
+                            Some(t) => now - t >= pull_every,
+                        };
+                        if should_pull {
+                            if let Err(e) = pull::pull_locked(&inner, &cloud, key.as_ref()).await {
+                                record_round_failure(&inner, "pull", &e).await;
+                            }
+                            last_pull = Some(now);
+                        }
+                    }
+                    Err(e) => {
+                        record_round_failure(&inner, "encryption", &e).await;
+                    }
+                }
             }
 
             // Waiting for the next round is not syncing. Without this, the Devices
             // page would always show "Syncing…", and "Sync now" would always refuse.
+            drop(_gate);
             drop(_in_flight);
         }
         // Sleep until the next round, or until resuming sync wakes the loop.
@@ -428,12 +514,25 @@ async fn run_loop(inner: Arc<Inner>) {
     }
 }
 
-/// Pushes round after round until a round removes no outbox row.
-///
-/// That happens when nothing is left to upload, or the rest waits for a retry.
-async fn drain_push(inner: &Arc<Inner>) -> Result<()> {
-    while push::flush_push(inner).await? > 0 {}
+/// 在持锁状态下反复 push，直到不再有可出队的 outbox 行。
+async fn drain_push_locked(
+    inner: &Arc<Inner>,
+    cloud: &CloudBackend,
+    key: Option<&SyncKey>,
+) -> Result<()> {
+    while push::push_locked(inner, cloud, key).await? > 0 {}
     Ok(())
+}
+
+/// 若 outbox 与死信均已清零，清理 `On.reupload_total`，避免后续普通同步误显示重传进度条。
+async fn clear_reupload_if_empty(pool: &DbPool) {
+    let pending = io::count_outbox(pool).await.unwrap_or(1);
+    let dead = io::count_dead_letter(pool).await.unwrap_or(1);
+    if pending == 0 && dead == 0 {
+        if let Err(e) = encryption::clear_reupload_if_done(pool).await {
+            log::warn!("sync encryption: clear reupload progress failed: {e}");
+        }
+    }
 }
 
 /// Returns the datasets that sync this round, for push and pull alike. Core,

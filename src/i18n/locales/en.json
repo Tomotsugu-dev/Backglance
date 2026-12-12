@@ -1591,6 +1591,60 @@
         "confirmNote": "Data is stored only in your own Google Drive app-data area (invisible to other apps). You can turn this off at any time and remove it with “Clear cloud data”.",
         "confirmAction": "I understand the risk, enable"
       },
+      "encryption": {
+        "title": "End-to-end encryption",
+        "state": {
+          "off": "Off",
+          "on": "On",
+          "keyUnreadable": "Key invalid"
+        },
+        "desc": {
+          "off": "Data is encrypted locally before upload so your cloud provider cannot read it.",
+          "on": "Other devices must enable encryption with the same passphrase to read this device's data.",
+          "keyUnreadable": "The saved key on this device is no longer valid, so sync is paused. Re-enter your passphrase to resume."
+        },
+        "hint": {
+          "peerEncrypted": "Encrypted data from other devices is in the cloud. Turn on encryption with the same passphrase to sync it.",
+          "otherPassphrase": "Some cloud data cannot be decrypted. Another device may be using a different passphrase."
+        },
+        "reupload": "Re-uploading this device's data · {{done}} / {{total}}",
+        "actions": {
+          "enable": "Turn on encryption",
+          "change": "Change passphrase",
+          "disable": "Turn off encryption",
+          "restore": "Resume sync"
+        },
+        "passphrase": {
+          "label": "Sync passphrase",
+          "custom": "Passphrase (at least {{min}} characters)",
+          "again": "Confirm passphrase",
+          "useCustom": "Use an existing or custom passphrase",
+          "useGenerated": "Use a random passphrase",
+          "copy": "Copy",
+          "copied": "Copied",
+          "tooShort": "Passphrase must be at least {{min}} characters",
+          "mismatch": "Passphrases do not match",
+          "saved": "I have saved this passphrase",
+          "keep": "Lost passphrases cannot be recovered. Local data is unaffected, and you can re-upload with a new passphrase."
+        },
+        "enableDialog": {
+          "title": "Turn on end-to-end encryption",
+          "intro": "Other devices need the same passphrase to read this device's data.",
+          "upgrade": "Update all devices to the latest version first. Older versions cannot read encrypted data.",
+          "effect": "This device's cloud data will be cleared and re-uploaded encrypted. Other devices are unaffected."
+        },
+        "changeDialog": {
+          "title": "Change sync passphrase",
+          "intro": "Update other devices to this passphrase to keep reading this device's data.",
+          "effect": "This device's cloud data will be cleared and re-uploaded with the new passphrase."
+        },
+        "disableDialog": {
+          "title": "Turn off end-to-end encryption on this device?",
+          "body": "This device's encrypted cloud data will be cleared and re-uploaded as plain text, making it readable by your cloud provider.",
+          "shared": "Chat history, AI summaries, categories, and app/site assignments synced from other devices will also be uploaded as plain text, even if those devices keep encryption on.",
+          "others": "Other devices' encryption settings are unaffected."
+        }
+      },
       "oauthFallback": {
         "hint": "Browser didn’t open? Copy the sign-in link and paste it into any browser.",
         "copy": "Copy sign-in link",
@@ -1602,7 +1656,8 @@
       "outOfSpace": "The cloud storage is full. Free up space or upgrade your plan, and sync will continue on its own.",
       "accountExpired": "The cloud account has expired. Renew it, and sync will continue on its own.",
       "serverBusy": "The cloud is limiting access: too many requests in a short time, or the service is briefly unavailable. Sync will continue on its own after a while.",
-      "transient": "Sync hit a transient error; retrying automatically…"
+      "transient": "Sync hit a transient error; retrying automatically…",
+      "syncKeyUnreadable": "The saved sync key on this device is no longer valid, so sync is paused. Re-enter your passphrase under End-to-end encryption."
     },
     "setup": {
       "header": "OAuth credential setup",

@@ -33,8 +33,7 @@ use serde_json::json;
 use crate::error::{Error, Result};
 use crate::storage::DbPool;
 use crate::sync::cloud::{http_client, FailureKind, FileMeta};
-use crate::sync::file_name::{Dataset, FileKind, FileName};
-use crate::sync::payload::TombstonePayload;
+use crate::sync::file_name::{Dataset, FileName};
 
 const DRIVE_BASE: &str = "https://www.googleapis.com/drive/v3";
 const UPLOAD_BASE: &str = "https://www.googleapis.com/upload/drive/v3";
@@ -216,43 +215,44 @@ impl DriveClient {
         .await
     }
 
+    pub(super) fn is_not_found(&self, e: &Error) -> bool {
+        matches!(e, Error::DriveHttp { status: 404, .. })
+    }
+
+    /// 删除指定设备在 Drive 中的全部 `device.<id>.*` 文件；任意非 404 错误直接返回 `Err` 以便重试。
+    pub(super) async fn delete_device_files(&self, device_id: &str) -> Result<u64> {
+        let prefix = FileName::device_prefix(device_id);
+        let files = self.list(&[]).await?;
+        let mut deleted = 0u64;
+        for f in files.iter().filter(|f| f.name.starts_with(&prefix)) {
+            self.delete(&f.id).await?;
+            deleted += 1;
+        }
+        Ok(deleted)
+    }
+
     pub(super) async fn end_push_round(&self) -> Result<()> {
         Ok(())
     }
 
-    /// Removes `device_id` from Drive and returns how many files were deleted.
-    ///
-    /// A file that cannot be deleted is only logged and is not counted: the
-    /// tombstone is already uploaded, so the other devices still drop the rows of
-    /// `device_id`, and the file left behind only takes up space.
-    ///
-    /// # Errors
-    ///
-    /// The tombstone cannot be uploaded: [`Error::Other`]
-    pub(super) async fn remove_device(&self, device_id: &str, cleared_at: &str) -> Result<u64> {
-        let tombstone_name = FileName {
-            device_id: device_id.to_string(),
-            kind: FileKind::Tombstone,
-        }
-        .to_file_name();
-        let tombstone = serde_json::to_vec(&TombstonePayload {
-            cleared_at: cleared_at.to_string(),
-        })?;
-        self.upsert_by_name(&tombstone_name, &tombstone)
+    /// 上传已准备好的墓碑文件，再删除该设备其余云端文件。
+    pub(super) async fn remove_device(
+        &self,
+        device_id: &str,
+        tombstone_name: &str,
+        tombstone_body: &[u8],
+    ) -> Result<u64> {
+        self.upsert_by_name(tombstone_name, tombstone_body)
             .await
             .map_err(|e| Error::Other(format!("上传 tombstone 失败（云端未动，请重试）: {e}")))?;
 
-        // The tombstone itself stays: it is the signal.
         let prefix = FileName::device_prefix(device_id);
-        // Every file, whatever its modified time.
         let files = self.list(&[]).await?;
-        let device_files: Vec<_> = files
+        let mut deleted = 0u64;
+        for f in files
             .iter()
             .filter(|f| f.name.starts_with(&prefix) && f.name != tombstone_name)
-            .collect();
-
-        let mut deleted = 0u64;
-        for f in &device_files {
+        {
             match self.delete(&f.id).await {
                 Ok(()) => deleted += 1,
                 Err(e) => log::warn!("remove device from cloud: delete {} failed: {e}", f.name),
