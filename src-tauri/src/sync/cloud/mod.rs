@@ -199,6 +199,7 @@ impl CloudBackend {
     /// On WebDAV this lists peers' files, not this device's own.
     pub async fn list_all(&self) -> Result<Vec<FileMeta>> {
         self.list(&[
+            (Dataset::Version, ""),
             (Dataset::Core, ""),
             (Dataset::SiteRules, ""),
             (Dataset::SuperCategories, ""),

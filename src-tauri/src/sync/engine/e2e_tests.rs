@@ -3029,6 +3029,8 @@ async fn site_rules_empty_webdav_stream_remembers_the_manifest_until_rules_arriv
         .await
         .unwrap();
 
+    // 版本流第一轮合并 A 的版本文件，第二轮才记下书签
+    b.engine.sync_now().await.unwrap();
     b.engine.sync_now().await.unwrap();
     let before = dav.calls().await.len();
     b.engine.sync_now().await.unwrap();
@@ -3115,10 +3117,12 @@ async fn site_rules_first_pull_on_webdav_uses_its_own_bookmark_and_retries() {
             .as_str()
             > "1970-01-01T00:00:00Z"
     );
-    assert!(gets_since(&dav, before)
-        .await
-        .iter()
-        .all(|path| path == "manifest.device-a.json" || path == "device-a/site_rules.json"));
+    assert!(gets_since(&dav, before).await.iter().all(|path| [
+        "manifest.device-a.json",
+        "device-a/site_rules.json",
+        "device-a/version.json",
+    ]
+    .contains(&path.as_str())));
 
     b.engine.sync_now().await.unwrap();
     let before = dav.calls().await.len();
@@ -3986,4 +3990,70 @@ async fn a_missing_version_file_does_not_stop_merging() {
         .await;
     b.engine.sync_now().await.unwrap();
     assert!(has_site_rule(&b.pool, "example.com").await);
+}
+
+async fn register_self(dev: &TestDevice) {
+    crate::repo::devices::upsert_self(
+        &dev.pool,
+        dev.self_id.clone(),
+        dev.self_id.clone(),
+        "#000000".into(),
+        "Monitor".into(),
+        "mac".into(),
+    )
+    .await
+    .unwrap();
+}
+
+/// 把本机弄回「0.13.x 拉过一轮、刚升级」的样子：Core 的游标已经越过别的设备的版本文件，
+/// 本机却没记下任何版本，也没有读版本文件的进度。
+async fn forget_versions_like_0_13(dev: &TestDevice) {
+    dev.pool
+        .0
+        .call(|conn| {
+            conn.execute_batch(
+                "DELETE FROM sync_versions;
+                 DELETE FROM sync_cursor WHERE entity LIKE '%pull.version';
+                 UPDATE sync_cursor SET last_pulled_at = json_remove(last_pulled_at, '$.version')
+                  WHERE entity LIKE 'webdav.%peer.%';",
+            )
+            .db()
+        })
+        .await
+        .unwrap();
+}
+
+/// 0.13.x 时游标越过了别的设备的版本文件。升级以后照样读到它，
+/// 不会把同一个同步版本的设备一直标成「需要更新」（ADR-0024）。
+async fn exercise_version_read_after_upgrade(a: &TestDevice, b: &TestDevice) {
+    register_self(a).await;
+    register_self(b).await;
+    a.engine.sync_now().await.unwrap();
+    b.engine.sync_now().await.unwrap();
+    forget_versions_like_0_13(b).await;
+
+    b.engine.sync_now().await.unwrap();
+    let a_card = crate::repo::devices::list_all(&b.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|d| d.device_id == a.self_id)
+        .expect("有 A 的卡片");
+    assert!(!a_card.outdated, "A 和本机是同一个同步版本");
+}
+
+#[tokio::test]
+async fn a_version_file_passed_before_the_upgrade_is_read_on_drive() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let b = make_device("device-b", drive).await;
+    exercise_version_read_after_upgrade(&a, &b).await;
+}
+
+#[tokio::test]
+async fn a_version_file_passed_before_the_upgrade_is_read_on_webdav() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("webdav-a", dav.clone()).await;
+    let b = make_webdav_device("webdav-b", dav).await;
+    exercise_version_read_after_upgrade(&a, &b).await;
 }

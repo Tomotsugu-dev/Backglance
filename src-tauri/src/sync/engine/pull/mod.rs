@@ -116,7 +116,7 @@ pub(super) async fn pull_locked(
     }
 
     let mut merged: Vec<FileKind> = Vec::new();
-    // 版本文件属于 Core，Core 流排第一个：它里面有版本文件没读成功，后面的流就都知道（ADR-0024）。
+    // 版本流排第一个：它有版本文件没读成功，后面的流就都知道（ADR-0024）。
     let mut versions_unread = false;
     for (dataset, cursor) in &streams {
         merged.extend(
@@ -193,8 +193,7 @@ async fn pull_stream(
     // One flag per file: merged, or not this stream's to merge.
     let mut handled = vec![false; files.len()];
 
-    // 版本文件最先：合并完它们才知道本机是不是落后了（ADR-0024）。
-    // Group files go next: `app_group_members.group_id` is a foreign key, so a
+    // Group files go first: `app_group_members.group_id` is a foreign key, so a
     // member merged before its group is rejected, and the cursor then moves past
     // the file for good. Indices are sorted rather than `files` itself because
     // `handled[i]` must stay in the list order the cursor is computed from.
@@ -202,14 +201,10 @@ async fn pull_stream(
         let rank = |name: &str| -> u8 {
             match FileName::parse(name) {
                 Some(FileName {
-                    kind: FileKind::Version,
-                    ..
-                }) => 0,
-                Some(FileName {
                     kind: FileKind::AppGroups,
                     ..
-                }) => 1,
-                _ => 2,
+                }) => 0,
+                _ => 1,
             }
         };
         let mut idx: Vec<usize> = (0..files.len()).collect();

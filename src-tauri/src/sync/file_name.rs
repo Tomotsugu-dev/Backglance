@@ -53,6 +53,8 @@ pub(crate) enum FileKind {
 /// listed there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Dataset {
+    /// 版本文件，总是开着（ADR-0024）。
+    Version,
     Core,
     SiteRules,
     SuperCategories,
@@ -62,7 +64,9 @@ pub(crate) enum Dataset {
 }
 
 impl Dataset {
-    pub(crate) const ALL: [Dataset; 6] = [
+    /// 版本排第一个：一轮先读完版本，别的数据集才知道本机落没落后（ADR-0024）。
+    pub(crate) const ALL: [Dataset; 7] = [
+        Dataset::Version,
         Dataset::Core,
         Dataset::SiteRules,
         Dataset::SuperCategories,
@@ -75,6 +79,7 @@ impl Dataset {
     /// of WebDAV bookmarks. Users' databases hold it, so it must not change.
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Dataset::Version => "version",
             Dataset::Core => "core",
             Dataset::SiteRules => "site_rules",
             Dataset::SuperCategories => "super_categories",
@@ -118,8 +123,8 @@ impl FileKind {
             | FileKind::AppIcons
             | FileKind::AppGroups
             | FileKind::AppGroupMembers
-            | FileKind::Tombstone
-            | FileKind::Version => Dataset::Core,
+            | FileKind::Tombstone => Dataset::Core,
+            FileKind::Version => Dataset::Version,
         }
     }
 
@@ -306,6 +311,7 @@ mod tests {
             Dataset::Core
         );
         assert_eq!(FileKind::Tombstone.dataset(), Dataset::Core);
+        assert_eq!(FileKind::Version.dataset(), Dataset::Version);
         assert_eq!(FileKind::SiteRules.dataset(), Dataset::SiteRules);
         assert_eq!(
             FileKind::SuperCategories.dataset(),
