@@ -107,6 +107,12 @@ async fn inject_fake_auth(pool: &DbPool) {
         .unwrap();
 }
 
+/// 先同步一次，把版本文件传上去（ADR-0024）。每轮最先传版本文件，不先传掉，
+/// 之后注入的上传失败就会落在它身上，而不是要测的文件上。
+async fn publish_version_file(dev: &TestDevice) {
+    dev.engine.sync_now().await.unwrap();
+}
+
 /// 插一行 sealed activity（origin='local'）+ 入一条对应 outbox，
 /// 模拟 capture loop seal 完一个 session 后的 DB 状态。
 async fn insert_sealed(
@@ -1562,6 +1568,7 @@ async fn enqueue_entity(dev: &TestDevice, entity: &str, pk: &str) {
 async fn push_transient_failure_keeps_outbox_then_recovers() {
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive.clone()).await;
+    publish_version_file(&a).await;
 
     let captured = Local::now();
     let day = captured.format("%Y-%m-%d").to_string();
@@ -1579,9 +1586,14 @@ async fn push_transient_failure_keeps_outbox_then_recovers() {
         "sync_now 应原样返回上传时的 500，实际: {err:?}"
     );
 
-    // Drive 上不能出现任何文件：唯一一次 upsert 已被注入打断
+    // Drive 上只有先传上去的版本文件：唯一一次 upsert 已被注入打断
     assert!(
-        drive.list_appdata_files("").await.unwrap().is_empty(),
+        drive
+            .list_appdata_files("")
+            .await
+            .unwrap()
+            .iter()
+            .all(|f| f.name == "device.device-a.version.json"),
         "失败的 push 不应在 Drive 留下半写文件"
     );
 
@@ -1752,8 +1764,8 @@ async fn metadata_seven_entities_cross_device_roundtrip() {
     assert_eq!(outbox_count(&a.pool).await, 0, "A 推完 outbox 应清空");
     assert_eq!(
         drive.list_appdata_files("").await.unwrap().len(),
-        5,
-        "5 类 entity 各一个文件"
+        6,
+        "5 类 entity 各一个文件，加上版本文件"
     );
 
     b.engine.sync_now().await.expect("B sync 应成功");
@@ -1924,6 +1936,7 @@ async fn first_push_deletes_own_legacy_cloud_files() {
     assert_eq!(
         names,
         vec![
+            "device.device-a.version.json".to_string(),
             "device.device-b.app_categories.json".to_string(),
             "device.device-b.process_paths.json".to_string(),
         ],
@@ -1967,12 +1980,13 @@ async fn peer_process_paths_file_is_ignored() {
         .await
         .unwrap();
     assert_eq!(rows, 0, "对端的路径文件不应再被合并进本机");
-    assert_eq!(
-        super::io::read_cursor(&dev.pool, "drive_files")
-            .await
-            .unwrap(),
-        file_time,
-        "认不出的文件应被越过,游标推进到它的 modifiedTime"
+    // 本机的版本文件排在它后面，游标会走到版本文件，所以比较「不早于」
+    let cursor = super::io::read_cursor(&dev.pool, "drive_files")
+        .await
+        .unwrap();
+    assert!(
+        cursor.as_str() >= file_time.as_str(),
+        "认不出的文件应被越过,游标至少推进到它的 modifiedTime: {cursor} < {file_time}"
     );
 }
 
@@ -2350,6 +2364,7 @@ async fn rows_that_failed_10_times_upload_once_the_server_recovers() {
 
     let dav = Arc::new(FakeDav::new());
     let a = make_webdav_device("device-a", dav.clone()).await;
+    publish_version_file(&a).await;
     let today = Local::now();
     let yesterday = today - Duration::days(1);
     insert_sealed(&a, "Code", yesterday, 30).await;
@@ -2384,6 +2399,7 @@ async fn rows_that_failed_10_times_upload_once_the_server_recovers() {
 async fn retry_uploads_failed_rows_without_waiting() {
     let dav = Arc::new(FakeDav::new());
     let a = make_webdav_device("device-a", dav.clone()).await;
+    publish_version_file(&a).await;
     let today = Local::now();
     insert_sealed(&a, "Code", today, 30).await;
 
@@ -2931,12 +2947,11 @@ async fn site_rules_pull_retries_database_failures_without_blocking_core() {
         super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap(),
         "1970-01-01T00:00:00Z"
     );
-    assert_eq!(
-        super::io::read_cursor(&b.pool, "drive_files")
-            .await
-            .unwrap(),
-        core_file.modified_time
-    );
+    // core 不被卡住。本机的版本文件排在后面，游标会走到它，所以比较「不早于」
+    let core_cursor = super::io::read_cursor(&b.pool, "drive_files")
+        .await
+        .unwrap();
+    assert!(core_cursor.as_str() >= core_file.modified_time.as_str());
     b.pool
         .0
         .call(|conn| conn.execute_batch("DROP TRIGGER reject_second_rule").db())
@@ -3040,6 +3055,7 @@ async fn site_rules_first_pull_on_webdav_uses_its_own_bookmark_and_retries() {
     let dav = Arc::new(FakeDav::new());
     let a = make_webdav_device("device-a", dav.clone()).await;
     let b = make_webdav_device("device-b", dav.clone()).await;
+    publish_version_file(&b).await;
     insert_sealed(&a, "Code", Local::now(), 30).await;
     crate::repo::site_rules::set(&a.pool, "example.com", "code")
         .await
@@ -3395,11 +3411,12 @@ async fn encryption_asymmetric_encrypted_a_reads_plain_b_then_same_passphrase_sy
     insert_sealed(&a, "SecretA", today, 120).await;
     a.engine.sync_now().await.unwrap();
 
-    // 云上 A 的所有文件（含 ai_summaries）都是密文，B 的旧明文文件原封不动
+    // 云上 A 的所有文件（含 ai_summaries）都是密文，B 的旧明文文件原封不动。
+    // 版本文件按 ADR-0024 是明文，不算
     let all_files = drive.list_appdata_files("").await.unwrap();
     let a_files: Vec<_> = all_files
         .iter()
-        .filter(|f| f.name.starts_with("device.device-a."))
+        .filter(|f| f.name.starts_with("device.device-a.") && !f.name.ends_with(".version.json"))
         .collect();
     let b_files: Vec<_> = all_files
         .iter()
@@ -3446,7 +3463,8 @@ async fn encryption_asymmetric_encrypted_a_reads_plain_b_then_same_passphrase_sy
     assert_eq!(ai_summary_count(&b).await, 1);
 
     for f in drive.list_appdata_files("").await.unwrap() {
-        if f.name.starts_with("device.device-b.") {
+        // 版本文件按 ADR-0024 是明文，不算
+        if f.name.starts_with("device.device-b.") && !f.name.ends_with(".version.json") {
             let bytes = drive.download(&f.id).await.unwrap();
             assert!(
                 serde_json::from_slice::<serde_json::Value>(&bytes).is_err(),
@@ -3500,7 +3518,7 @@ async fn encryption_different_passphrases_isolate_and_disable_only_affects_self(
                 "A 关闭后应恢复明文: {}",
                 f.name
             );
-        } else if f.name.starts_with("device.device-b.") {
+        } else if f.name.starts_with("device.device-b.") && !f.name.ends_with(".version.json") {
             assert!(
                 serde_json::from_slice::<serde_json::Value>(&bytes).is_err(),
                 "A 关闭不应影响 B 的密文: {}",
@@ -3702,7 +3720,7 @@ async fn encryption_retries_own_clear_after_transient_failure() {
     assert_eq!(a.engine.status().await.pending, 0);
     assert!(a.engine.status().await.encryption.reupload.is_none());
     for f in drive.list_appdata_files("").await.unwrap() {
-        if f.name.starts_with("device.device-a.") {
+        if f.name.starts_with("device.device-a.") && !f.name.ends_with(".version.json") {
             let bytes = drive.download(&f.id).await.unwrap();
             assert!(serde_json::from_slice::<serde_json::Value>(&bytes).is_err());
         }
@@ -3765,4 +3783,118 @@ async fn unreadable_sync_key_is_not_reported_as_signed_out() {
     assert!(!last_error.starts_with("[CRED_EXPIRED]"), "{last_error}");
     assert!(last_error.contains("[SYNC_KEY_UNREADABLE]"), "{last_error}");
     assert!(status.encryption.key_unreadable);
+}
+
+/// 把 `device_id` 在 Drive 上的版本文件换成给定的同步版本号和 app 版本。
+async fn set_version_file(
+    drive: &InMemoryDriveStore,
+    device_id: &str,
+    sync_version: u32,
+    app_version: &str,
+) {
+    let body = serde_json::to_vec(&crate::sync::payload::VersionPayload {
+        sync_version,
+        app_version: app_version.into(),
+    })
+    .unwrap();
+    drive
+        .upsert_by_name(&format!("device.{device_id}.version.json"), &body)
+        .await
+        .unwrap();
+}
+
+/// 别的设备的同步版本号比本机大：本机不上传、不合并它的其他文件，提示要更新到它的版本。
+/// 它的版本号和本机一样以后，本机自动恢复，等着的文件照常合并（ADR-0024）。
+#[tokio::test]
+async fn a_newer_peer_stops_sync_until_the_versions_match() {
+    use crate::repo::sync_versions::UpdateRequired;
+    use crate::sync::payload::SYNC_VERSION;
+
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let b = make_device("device-b", drive.clone()).await;
+    a.engine.sync_now().await.unwrap();
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(b.engine.status().await.update_required, None);
+
+    set_version_file(&drive, "device-a", SYNC_VERSION + 1, "9.9.9").await;
+    insert_sealed(&a, "AfterUpgrade", Local::now(), 60).await;
+    a.engine.sync_now().await.unwrap();
+
+    // 每轮先推后拉：B 在这一轮的拉取里才读到 A 的新版本，从下一轮起不上传
+    b.engine.sync_now().await.unwrap();
+    insert_sealed(&b, "WhileBehind", Local::now(), 60).await;
+    b.engine.sync_now().await.unwrap();
+    let status = b.engine.status().await;
+    assert_eq!(
+        status.update_required,
+        Some(UpdateRequired {
+            device_name: "device-a".into(),
+            app_version: "9.9.9".into(),
+        })
+    );
+    assert_eq!(count_for_device(&b, "device-a").await, 0, "落后时不合并");
+    assert!(status.pending > 0, "落后时不上传");
+
+    // 同样先推后拉：这一轮的拉取读到版本一致、合并等着的文件，下一轮上传
+    set_version_file(&drive, "device-a", SYNC_VERSION, "0.14.0").await;
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(b.engine.status().await.update_required, None);
+    assert_eq!(
+        count_for_device(&b, "device-a").await,
+        1,
+        "恢复后合并等着的文件"
+    );
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(b.engine.status().await.pending, 0, "恢复后上传");
+}
+
+/// 开着加密，版本文件也是明文；内容没变就不重传（ADR-0024）。
+#[tokio::test]
+async fn the_version_file_is_plain_and_uploaded_once() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    a.engine
+        .enable_encryption("version-file-passphrase".into())
+        .await
+        .unwrap();
+    a.engine.sync_now().await.unwrap();
+
+    let name = "device.device-a.version.json";
+    let first = drive.find_by_name(name).await.unwrap().expect("已上传");
+    let body = drive.download(&first.id).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<crate::sync::payload::VersionPayload>(&body).unwrap(),
+        crate::sync::payload::VersionPayload::this_app()
+    );
+
+    a.engine.sync_now().await.unwrap();
+    let again = drive.find_by_name(name).await.unwrap().unwrap();
+    assert_eq!(again.modified_time, first.modified_time, "内容没变不重传");
+}
+
+/// WebDAV 上版本文件放在 `<id>/version.json`，别的设备拉到后记下它的版本（ADR-0024）。
+#[tokio::test]
+async fn webdav_peers_read_each_others_version_file() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("webdav-a", dav.clone()).await;
+    let b = make_webdav_device("webdav-b", dav.clone()).await;
+    a.engine.sync_now().await.unwrap();
+    assert!(dav.file("webdav-a/version.json").await.is_some());
+
+    b.engine.sync_now().await.unwrap();
+    let saved: i64 = b
+        .pool
+        .0
+        .call(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM sync_versions WHERE device_id = 'webdav-a'",
+                [],
+                |r| r.get(0),
+            )
+            .db()
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved, 1);
 }

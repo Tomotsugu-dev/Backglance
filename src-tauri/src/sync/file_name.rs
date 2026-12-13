@@ -41,6 +41,8 @@ pub(crate) enum FileKind {
     Chat,
     /// Opt-in upload: screen-memory full text, one file per day.
     Memory(NaiveDate),
+    /// 这台设备的同步版本和 app 版本（ADR-0024）。开着加密也是明文。
+    Version,
 }
 
 /// Which dataset a file belongs to. A dataset is a group of files pulled together,
@@ -99,6 +101,7 @@ impl FileKind {
             FileKind::AiSummaries => "ai_summaries",
             FileKind::Chat => "chat",
             FileKind::Memory(_) => "memory",
+            FileKind::Version => "version",
         }
     }
 
@@ -115,7 +118,8 @@ impl FileKind {
             | FileKind::AppIcons
             | FileKind::AppGroups
             | FileKind::AppGroupMembers
-            | FileKind::Tombstone => Dataset::Core,
+            | FileKind::Tombstone
+            | FileKind::Version => Dataset::Core,
         }
     }
 
@@ -132,7 +136,8 @@ impl FileKind {
             | FileKind::AppGroupMembers
             | FileKind::Tombstone
             | FileKind::AiSummaries
-            | FileKind::Chat => None,
+            | FileKind::Chat
+            | FileKind::Version => None,
         }
     }
 }
@@ -167,6 +172,7 @@ impl FileName {
                     "tombstone" => FileKind::Tombstone,
                     "ai_summaries" => FileKind::AiSummaries,
                     "chat" => FileKind::Chat,
+                    "version" => FileKind::Version,
                     _ => return None,
                 };
                 (id, kind)
@@ -224,6 +230,7 @@ mod tests {
             FileKind::AiSummaries,
             FileKind::Chat,
             FileKind::Memory(date("2026-09-23")),
+            FileKind::Version,
         ];
         for kind in kinds {
             let f = file(kind);
@@ -261,6 +268,10 @@ mod tests {
         assert_eq!(
             file(FileKind::SiteRules).to_file_name(),
             "device.abc.site_rules.json"
+        );
+        assert_eq!(
+            file(FileKind::Version).to_file_name(),
+            "device.abc.version.json"
         );
         assert_eq!(FileName::device_prefix("abc"), "device.abc.");
     }

@@ -30,6 +30,7 @@ use tokio::task::JoinHandle;
 
 use crate::error::{Error, Result};
 use crate::repo::settings::Settings;
+use crate::repo::sync_versions::{self, UpdateRequired};
 use crate::storage::DbPool;
 use crate::sync::cloud::{CloudBackend, FailureKind};
 use crate::sync::file_name::{Dataset, FileKind, FileName};
@@ -106,6 +107,8 @@ pub struct SyncStatus {
     pub dead_letter: u64,
     /// 本机端到端加密状态及全量重传进度（ADR-0023）。
     pub encryption: EncryptionStatus,
+    /// 有设备的同步版本比本机新时，要把本机更新到哪个版本；这时本机不上传、不合并（ADR-0024）。
+    pub update_required: Option<UpdateRequired>,
 }
 
 /// The sync engine's state: the two databases, the cloud backend, this device's
@@ -299,6 +302,9 @@ impl SyncEngine {
             self.inner.unreadable_ciphertext.load(Ordering::Relaxed),
         )
         .await;
+        s.update_required = sync_versions::update_required(&self.inner.pool)
+            .await
+            .unwrap_or(None);
         s
     }
 

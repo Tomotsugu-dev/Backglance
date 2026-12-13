@@ -33,9 +33,11 @@ use crate::error::{Error, Result};
 use crate::memory::MemoryDb;
 use crate::repo::outbox::OutboxEntity;
 use crate::repo::settings::Settings;
+use crate::repo::sync_versions;
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 use crate::sync::cloud::{CloudBackend, FailureKind};
 use crate::sync::file_name::{Dataset, FileKind, FileName};
+use crate::sync::payload::VersionPayload;
 
 const PUSH_BATCH_SIZE: usize = 200;
 
@@ -73,6 +75,15 @@ async fn push_round(
                 log::warn!("push: old cloud files not removed, retrying next tick: {e}")
             }
         }
+    }
+
+    // 版本文件每轮最先传，落后的设备也传：别的设备要靠它知道这台设备的版本（ADR-0024）。
+    // 传不上就结束这一轮，下一轮再试：后面的文件多半也会失败，比如空间满了。
+    publish_version(inner, cloud).await?;
+    // 本机落后时不上传别的文件：旧版本改过的共享数据会丢掉新版本加的字段。
+    // 待上传的行留在队列里，更新以后照常上传。
+    if sync_versions::update_required(&inner.pool).await?.is_some() {
+        return Ok(0);
     }
 
     let cfg = crate::repo::settings::load(&inner.pool).await?;
@@ -281,10 +292,31 @@ async fn build_content(
             Some(mem) => memory::build(mem, &date.to_string()).await,
             None => Err(Error::Other("the memory database is not open".into())),
         },
-        FileKind::Tombstone | FileKind::AiSummaries | FileKind::Chat => {
+        FileKind::Tombstone | FileKind::AiSummaries | FileKind::Chat | FileKind::Version => {
             Err(Error::Other(format!("{kind:?} is not an outbox file")))
         }
     }
+}
+
+/// 版本文件和上次上传的不一样时上传它（ADR-0024）。文件内容就是推送指纹，所以开关加密、
+/// 清掉推送指纹以后会重传。不加密：没有口令的设备也要读到它。
+async fn publish_version(inner: &Arc<Inner>, cloud: &CloudBackend) -> Result<()> {
+    if inner.self_id.is_empty() {
+        return Ok(());
+    }
+    let content = serde_json::to_string(&VersionPayload::this_app())?;
+    let fingerprint = cloud.version_fingerprint_name();
+    if io::read_cursor(&inner.pool, &fingerprint).await? == content {
+        return Ok(());
+    }
+    let name = FileName {
+        device_id: inner.self_id.clone(),
+        kind: FileKind::Version,
+    }
+    .to_file_name();
+    cloud.upsert_by_name(&name, content.as_bytes()).await?;
+    io::write_cursor(&inner.pool, &fingerprint, &content).await?;
+    Ok(())
 }
 
 /// 把一张表全量 SELECT 出来 → 每行映射成 `T` → 整体序列化成 JSON 字节。

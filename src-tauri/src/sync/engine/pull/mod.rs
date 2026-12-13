@@ -18,6 +18,7 @@ mod super_categories;
 #[cfg(test)]
 mod test_util;
 mod tombstone;
+mod version;
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -33,6 +34,7 @@ use crate::capture::ignore::IgnoreRule;
 use crate::error::{Error, Result};
 use crate::memory::MemoryDb;
 use crate::repo::purge::{purge, PurgeReport, PurgeTarget};
+use crate::repo::sync_versions;
 use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::cloud::{rewind_cursor, CloudBackend, FailureKind};
 use crate::sync::file_name::{Dataset, FileKind, FileName};
@@ -185,7 +187,8 @@ async fn pull_stream(
     // One flag per file: merged, or not this stream's to merge.
     let mut handled = vec![false; files.len()];
 
-    // Group files go first: `app_group_members.group_id` is a foreign key, so a
+    // 版本文件最先：合并完它们才知道本机是不是落后了（ADR-0024）。
+    // Group files go next: `app_group_members.group_id` is a foreign key, so a
     // member merged before its group is rejected, and the cursor then moves past
     // the file for good. Indices are sorted rather than `files` itself because
     // `handled[i]` must stay in the list order the cursor is computed from.
@@ -193,16 +196,21 @@ async fn pull_stream(
         let rank = |name: &str| -> u8 {
             match FileName::parse(name) {
                 Some(FileName {
-                    kind: FileKind::AppGroups,
+                    kind: FileKind::Version,
                     ..
                 }) => 0,
-                _ => 1,
+                Some(FileName {
+                    kind: FileKind::AppGroups,
+                    ..
+                }) => 1,
+                _ => 2,
             }
         };
         let mut idx: Vec<usize> = (0..files.len()).collect();
         idx.sort_by_key(|&i| rank(&files[i].name));
         idx
     };
+    let mut behind_checked = false;
     for &i in &order {
         let f = &files[i];
         let Some(FileName { device_id, kind }) = FileName::parse(&f.name) else {
@@ -222,6 +230,14 @@ async fn pull_stream(
         if device_id == self_id {
             handled[i] = true;
             continue;
+        }
+        // 版本文件合并完，本机落后就停（ADR-0024）：剩下的文件不合并，拉取进度停在它们前面，
+        // 更新以后再合并。
+        if kind != FileKind::Version && !behind_checked {
+            behind_checked = true;
+            if sync_versions::update_required(&inner.pool).await?.is_some() {
+                break;
+            }
         }
 
         let raw = match cloud.download(&f.id).await {
@@ -282,6 +298,7 @@ async fn pull_stream(
                 memory::merge(&inner.pool, mem, &device_id, &day, &body).await
             }
             FileKind::Tombstone => tombstone::merge(&inner.pool, &device_id, &body).await,
+            FileKind::Version => version::merge(&inner.pool, &device_id, &body).await,
         };
         if let Err(e) = res {
             log::warn!("merge of {} failed: {e}", f.name);
