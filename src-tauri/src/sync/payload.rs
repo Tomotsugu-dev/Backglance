@@ -138,7 +138,8 @@ pub struct DeviceMetaPayload {
     pub updated_at: String,
 }
 
-/// 这个版本的同步版本号（ADR-0024）。旧版本会读错或写坏新数据时加 1。
+/// 这个版本的同步版本号（ADR-0024）。旧版本会读错或写坏新数据时加 1，
+/// 主库的 `LAYOUT_VERSION` 也同时加 1。
 pub const SYNC_VERSION: u32 = 1;
 
 /// 版本文件 `device.<id>.version.json` 的内容（ADR-0024）。开着加密也是明文。
@@ -253,4 +254,19 @@ pub struct MemorySessionPayload {
     pub app_id: Option<String>,
     pub title: Option<String>,
     pub text: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 升 `SYNC_VERSION` 时也升主库的 `LAYOUT_VERSION`（ADR-0022）：装回旧版本的设备打不开库，
+    /// 就不会把版本号降回去，让别的设备按旧格式合并它在新版本时写的文件（ADR-0024）。
+    #[test]
+    fn sync_version_moves_with_the_layout_version() {
+        assert_eq!(
+            (SYNC_VERSION, crate::storage::migrations::LAYOUT_VERSION),
+            (1, 0)
+        );
+    }
 }
