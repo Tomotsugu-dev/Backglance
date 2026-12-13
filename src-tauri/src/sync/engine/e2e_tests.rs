@@ -3898,3 +3898,92 @@ async fn webdav_peers_read_each_others_version_file() {
         .unwrap();
     assert_eq!(saved, 1);
 }
+
+async fn has_site_rule(pool: &DbPool, host: &str) -> bool {
+    let host = host.to_string();
+    let n: i64 = pool
+        .0
+        .call(move |conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM site_rules WHERE host = ?1",
+                [host],
+                |r| r.get(0),
+            )
+            .db()
+        })
+        .await
+        .unwrap();
+    n > 0
+}
+
+/// 版本文件这一轮没下载到：本机不知道对方是不是更新了，这一轮不合并它的文件；
+/// 下一轮读到版本，才知道自己落后（ADR-0024）。
+#[tokio::test]
+async fn a_version_file_that_fails_to_download_stops_merging_for_the_round() {
+    use crate::sync::payload::SYNC_VERSION;
+
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let b = make_device("device-b", drive.clone()).await;
+    a.engine.sync_now().await.unwrap();
+    b.engine.sync_now().await.unwrap();
+
+    set_version_file(&drive, "device-a", SYNC_VERSION + 1, "9.9.9").await;
+    insert_sealed(&a, "AfterUpgrade", Local::now(), 60).await;
+    a.engine.sync_now().await.unwrap();
+
+    drive
+        .fail_next_download_of("device.device-a.version.json")
+        .await;
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(
+        count_for_device(&b, "device-a").await,
+        0,
+        "版本没读到，不合并"
+    );
+
+    b.engine.sync_now().await.unwrap();
+    assert!(b.engine.status().await.update_required.is_some());
+    assert_eq!(count_for_device(&b, "device-a").await, 0);
+}
+
+/// WebDAV 上版本文件这一轮回 503：网站规则这些别的流也不合并，下一轮读到版本再合并（ADR-0024）。
+#[tokio::test]
+async fn a_busy_version_file_stops_every_stream_for_the_round() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("webdav-a", dav.clone()).await;
+    let b = make_webdav_device("webdav-b", dav.clone()).await;
+    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+        .await
+        .unwrap();
+    a.engine.sync_now().await.unwrap();
+
+    dav.fail_gets_under(Some(("webdav-a/version.json", 503)))
+        .await;
+    b.engine.sync_now().await.unwrap();
+    assert!(
+        !has_site_rule(&b.pool, "example.com").await,
+        "版本没读到，别的流也不合并"
+    );
+
+    dav.fail_gets_under(None).await;
+    b.engine.sync_now().await.unwrap();
+    assert!(has_site_rule(&b.pool, "example.com").await);
+}
+
+/// 版本文件 404（已经不在了）不算没读到：别的文件照常合并，不会因为一个不在的文件一直停着。
+#[tokio::test]
+async fn a_missing_version_file_does_not_stop_merging() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("webdav-a", dav.clone()).await;
+    let b = make_webdav_device("webdav-b", dav.clone()).await;
+    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+        .await
+        .unwrap();
+    a.engine.sync_now().await.unwrap();
+
+    dav.fail_gets_under(Some(("webdav-a/version.json", 404)))
+        .await;
+    b.engine.sync_now().await.unwrap();
+    assert!(has_site_rule(&b.pool, "example.com").await);
+}
