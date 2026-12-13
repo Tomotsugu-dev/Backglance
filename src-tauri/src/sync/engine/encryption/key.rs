@@ -120,9 +120,12 @@ pub fn generate_passphrase() -> String {
 
 /// 校验口令长度并用 Argon2id 确定性派生 [`SyncKey`]。
 ///
+/// 口令先去掉所有空白、a–z 转大写：多了空格、大小写不同，还是同一把密钥。
+/// 设备页的口令输入框按同一条规则过滤，用户看到的就是这里用的口令。
+///
 /// # Errors
 ///
-/// 口令少于 [`MIN_PASSPHRASE_CHARS`] 个字符时返回 [`Error::PassphraseTooShort`]。
+/// 去掉空白后少于 [`MIN_PASSPHRASE_CHARS`] 个字符时返回 [`Error::PassphraseTooShort`]。
 pub(crate) fn derive_key(passphrase: &str) -> Result<SyncKey> {
     derive_key_with(passphrase, KDF_MEMORY_KIB, KDF_ITERATIONS, KDF_PARALLELISM)
 }
@@ -133,6 +136,12 @@ fn derive_key_with(
     iterations: u32,
     parallelism: u32,
 ) -> Result<SyncKey> {
+    // 只转 a–z：别的字母转大写的结果随 Unicode 版本变，密钥不能跟着变。
+    let passphrase: String = passphrase
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
     if passphrase.chars().count() < MIN_PASSPHRASE_CHARS {
         return Err(Error::PassphraseTooShort);
     }
@@ -176,6 +185,35 @@ mod tests {
             Err(Error::PassphraseTooShort)
         ));
         assert!(derive_key_with("一二三四五六七八九十甲乙", 64, 1, 1).is_ok());
+    }
+
+    /// 空白不算、英文字母不分大小写：粘贴多了空格、手打成小写，还是同一把密钥。
+    #[test]
+    fn spaces_and_letter_case_do_not_change_the_key() {
+        let typed = derive_key_with(" 7k2m-qx9p-0abc-defg-hjkm-npqr-stvw \n", 64, 1, 1).unwrap();
+        let shown = derive_key_with("7K2M-QX9P-0ABC-DEFG-HJKM-NPQR-STVW", 64, 1, 1).unwrap();
+        assert_eq!(typed.bytes, shown.bytes);
+
+        let spaced = derive_key_with("correct horse battery", 64, 1, 1).unwrap();
+        let joined = derive_key_with("CORRECTHORSEBATTERY", 64, 1, 1).unwrap();
+        assert_eq!(spaced.bytes, joined.bytes);
+    }
+
+    /// 只有 a–z 转大写，别的字母不动：各平台转大写的结果不一定一样。
+    #[test]
+    fn only_ascii_letters_ignore_case() {
+        let lower = derive_key_with("äöü-passphrase", 64, 1, 1).unwrap();
+        let upper = derive_key_with("ÄÖÜ-PASSPHRASE", 64, 1, 1).unwrap();
+        assert_ne!(lower.bytes, upper.bytes);
+    }
+
+    /// 去掉空白以后再数字符：11 个字母加空格还是太短。
+    #[test]
+    fn spaces_do_not_count_toward_the_length() {
+        assert!(matches!(
+            derive_key_with("a b c d e f g h i j k", 64, 1, 1),
+            Err(Error::PassphraseTooShort)
+        ));
     }
 
     /// 同一句口令确定性派生出完全相同的密钥与 KeyId，不同口令不同。
