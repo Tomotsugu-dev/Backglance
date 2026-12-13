@@ -29,6 +29,8 @@ pub struct InMemoryDriveStore {
     /// 瞬时故障），每失败一次消耗一次配额，归零后自动恢复正常。默认 0 = 不注入，
     /// 生产路径（HTTP 分支）完全不经过这里，默认行为不变。
     fail_next_upserts: AtomicU64,
+    /// 测试注入：这些文件名下一次 `download` 返回 500，失败一次就从表里删掉。
+    fail_next_downloads: Mutex<Vec<String>>,
 }
 
 #[cfg(test)]
@@ -39,7 +41,13 @@ impl InMemoryDriveStore {
             next_id: AtomicU64::new(1),
             clock: Mutex::new(0),
             fail_next_upserts: AtomicU64::new(0),
+            fail_next_downloads: Mutex::new(Vec::new()),
         }
+    }
+
+    /// 注入：让文件 `name` 的下一次 [`Self::download`] 失败（500 瞬时错误）。
+    pub async fn fail_next_download_of(&self, name: &str) {
+        self.fail_next_downloads.lock().await.push(name.to_string());
     }
 
     /// 注入：让接下来 `n` 次 [`Self::upsert_by_name`] 失败（500 瞬时错误）。
@@ -89,6 +97,17 @@ impl InMemoryDriveStore {
 
     pub async fn download(&self, file_id: &str) -> Result<Vec<u8>> {
         let files = self.files.lock().await;
+        if let Some(f) = files.get(file_id) {
+            let mut failing = self.fail_next_downloads.lock().await;
+            if let Some(pos) = failing.iter().position(|name| *name == f.name) {
+                failing.remove(pos);
+                return Err(Error::DriveHttp {
+                    stage: "InMemory download (injected failure)",
+                    status: 500,
+                    body: "injected transient failure".into(),
+                });
+            }
+        }
         match files.get(file_id) {
             Some(f) => Ok(f.content.clone()),
             None => Err(Error::DriveHttp {

@@ -374,6 +374,8 @@ async fn push_optional(
         let res = match dataset {
             // The outbox drives these; push_round uploads them.
             Dataset::Core | Dataset::SiteRules | Dataset::SuperCategories => continue,
+            // publish_version 每轮开头上传。
+            Dataset::Version => continue,
             Dataset::AiSummaries => push_ai_summaries(inner, cloud, key).await,
             Dataset::Chat => push_chat(inner, cloud, key, mem.expect("gated")).await,
             Dataset::Memory => push_memory(inner, cloud, key, mem.expect("gated")).await,

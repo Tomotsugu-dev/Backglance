@@ -544,11 +544,15 @@ async fn clear_reupload_if_empty(pool: &DbPool) {
 /// Returns the datasets that sync this round, for push and pull alike. Core,
 /// website rules and super-categories always do; the optional ones follow their
 /// switches, and chat and screen memory also need the memory database.
+///
+/// 版本也总在（ADR-0024）。
 fn enabled_datasets(cfg: &Settings, has_mem: bool) -> Vec<Dataset> {
     Dataset::ALL
         .into_iter()
         .filter(|dataset| match dataset {
-            Dataset::Core | Dataset::SiteRules | Dataset::SuperCategories => true,
+            Dataset::Version | Dataset::Core | Dataset::SiteRules | Dataset::SuperCategories => {
+                true
+            }
             Dataset::AiSummaries => cfg.sync_ai_summaries,
             Dataset::Chat => cfg.sync_chat_history && has_mem,
             Dataset::Memory => cfg.sync_screen_memory && has_mem,
@@ -560,14 +564,14 @@ fn enabled_datasets(cfg: &Settings, has_mem: bool) -> Vec<Dataset> {
 mod tests {
     use super::*;
 
-    /// 开关和记忆库决定哪些数据集同步：核心三类总在；聊天和屏幕记忆还要有记忆库。
+    /// 开关和记忆库决定哪些数据集同步：版本和核心三类总在，版本排第一；聊天和屏幕记忆还要有记忆库。
     #[test]
     fn enabled_datasets_follow_the_switches() {
-        use Dataset::{AiSummaries, Chat, Core, Memory, SiteRules, SuperCategories};
+        use Dataset::{AiSummaries, Chat, Core, Memory, SiteRules, SuperCategories, Version};
         let mut cfg = Settings::default();
         assert_eq!(
             enabled_datasets(&cfg, true),
-            vec![Core, SiteRules, SuperCategories]
+            vec![Version, Core, SiteRules, SuperCategories]
         );
 
         cfg.sync_ai_summaries = true;
@@ -575,12 +579,20 @@ mod tests {
         cfg.sync_screen_memory = true;
         assert_eq!(
             enabled_datasets(&cfg, true),
-            vec![Core, SiteRules, SuperCategories, AiSummaries, Chat, Memory]
+            vec![
+                Version,
+                Core,
+                SiteRules,
+                SuperCategories,
+                AiSummaries,
+                Chat,
+                Memory
+            ]
         );
         // 没有记忆库：聊天和屏幕记忆开着也不同步
         assert_eq!(
             enabled_datasets(&cfg, false),
-            vec![Core, SiteRules, SuperCategories, AiSummaries]
+            vec![Version, Core, SiteRules, SuperCategories, AiSummaries]
         );
     }
 

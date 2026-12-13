@@ -136,14 +136,14 @@ Each backend keeps its own rows, so one backend never reads another's progress, 
 
 | Rows | Drive | A WebDAV server |
 |---|---|---|
-| Pull cursors | `drive_files`, `pull.ai_summaries`, `pull.chat`, `pull.memory` | `webdav.<host>.pull.core`, `webdav.<host>.pull.ai_summaries`, … |
+| Pull cursors | `pull.version`, `drive_files`, `pull.ai_summaries`, `pull.chat`, `pull.memory` | `webdav.<host>.pull.version`, `webdav.<host>.pull.core`, `webdav.<host>.pull.ai_summaries`, … |
 | Push fingerprints | `push.ai_summaries`, `push.chat`, `push.memory`, `push.version` | `webdav.<host>.push.ai_summaries`, …, `webdav.<host>.push.version` |
 | Bookmarks | — | `webdav.<host>.peer.<device id>` |
 | Pending changes | — | `webdav.<host>.pending` |
 
 Drive's names are the ones it had before WebDAV. Existing databases hold them, so they must not change. `<host>` is the server's host, with the port only when it is not the default, e.g. `dav.jianguoyun.com`.
 
-The pull cursors are one per stream: the core one (`drive_files` on Drive) covers activities, categories, app groups, members, icons, device meta and tombstones. Website rules and super-categories each have their own always-on stream, so a device that upgrades still fetches the files its older version skipped (ADR-0013). Each other `pull.*` row covers one optional dataset (ADR-0006). For its own kind of file, a cursor says that every cloud file modified at or before this time (UTC, as the backend reports it: Drive's `modifiedTime`, or a WebDAV manifest's server time) has been merged or deliberately skipped. A stream runs only while its dataset's switch is on; while it is off its cursor stays put, so turning the switch on resumes from there instead of re-merging everything.
+The pull cursors are one per stream: the core one (`drive_files` on Drive) covers activities, categories, app groups, members, icons, device meta and tombstones. Website rules and super-categories each have their own always-on stream, so a device that upgrades still fetches the files its older version skipped (ADR-0013). Version files have one too, for the same reason, and it runs first in each round: the other streams merge nothing while this device is behind, or while a version file failed to download (ADR-0024). Each other `pull.*` row covers one optional dataset (ADR-0006). For its own kind of file, a cursor says that every cloud file modified at or before this time (UTC, as the backend reports it: Drive's `modifiedTime`, or a WebDAV manifest's server time) has been merged or deliberately skipped. A stream runs only while its dataset's switch is on; while it is off its cursor stays put, so turning the switch on resumes from there instead of re-merging everything.
 
 Each round lists files once, from the earliest cursor among the streams that run, and a stream's cursor may move only across the files it has handled, stopping strictly before the first file of its own kind that failed: a failed file at or before the cursor would never be listed again.
 

@@ -33,7 +33,7 @@ use serde_json::json;
 use crate::error::{Error, Result};
 use crate::storage::DbPool;
 use crate::sync::cloud::{http_client, FailureKind, FileMeta};
-use crate::sync::file_name::{Dataset, FileName};
+use crate::sync::file_name::{Dataset, FileKind, FileName};
 
 const DRIVE_BASE: &str = "https://www.googleapis.com/drive/v3";
 const UPLOAD_BASE: &str = "https://www.googleapis.com/upload/drive/v3";
@@ -224,11 +224,21 @@ impl DriveClient {
     }
 
     /// 删除指定设备在 Drive 中的全部 `device.<id>.*` 文件；任意非 404 错误直接返回 `Err` 以便重试。
+    ///
+    /// 墓碑留着：还没拉到它的设备要靠它删掉这台设备的旧记录。
     pub(super) async fn delete_device_files(&self, device_id: &str) -> Result<u64> {
         let prefix = FileName::device_prefix(device_id);
+        let tombstone = FileName {
+            device_id: device_id.to_string(),
+            kind: FileKind::Tombstone,
+        }
+        .to_file_name();
         let files = self.list(&[]).await?;
         let mut deleted = 0u64;
-        for f in files.iter().filter(|f| f.name.starts_with(&prefix)) {
+        for f in files
+            .iter()
+            .filter(|f| f.name.starts_with(&prefix) && f.name != tombstone)
+        {
             self.delete(&f.id).await?;
             deleted += 1;
         }

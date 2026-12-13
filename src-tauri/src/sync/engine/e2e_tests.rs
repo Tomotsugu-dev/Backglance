@@ -290,6 +290,44 @@ async fn tombstone_clear_cloud() {
     );
 }
 
+/// A 从云端移除本设备并一并清空，再登回同一账号开启加密：清理本机云端文件时墓碑留着，
+/// 一直离线的 C 上线后照样删掉 A 的旧记录（ADR-0023）。
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn clearing_own_files_for_encryption_keeps_the_tombstone() {
+    let _env_lock = crate::repo::test_util::lock_data_dir_env();
+    let _data_dir = DataDirOverride::unique_temp();
+    let _digest = crate::memory::digest::drain_lock().await;
+
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let c = make_device("device-c", drive.clone()).await;
+    for p in ["Code", "Chrome"] {
+        insert_sealed(&a, p, Local::now(), 30).await;
+    }
+    a.engine.sync_now().await.unwrap();
+    c.engine.sync_now().await.unwrap();
+    assert_eq!(count_for_device(&c, "device-a").await, 2);
+
+    crate::commands::storage::purge_cloud_data_impl(&a.pool, &a.engine, None, Some(&a.mem), false)
+        .await
+        .expect("purge_cloud_data");
+    inject_fake_auth(&a.pool).await;
+    a.engine
+        .enable_encryption("tombstone-passphrase".into())
+        .await
+        .unwrap();
+    a.engine.sync_now().await.unwrap();
+    assert!(drive
+        .find_by_name("device.device-a.tombstone.json")
+        .await
+        .unwrap()
+        .is_some());
+
+    c.engine.sync_now().await.unwrap();
+    assert_eq!(count_for_device(&c, "device-a").await, 0);
+}
+
 /// 没登录时「从云端移除本设备」直接报错，本机什么都不动。
 #[tokio::test]
 async fn remove_device_requires_sign_in() {
@@ -3029,6 +3067,8 @@ async fn site_rules_empty_webdav_stream_remembers_the_manifest_until_rules_arriv
         .await
         .unwrap();
 
+    // 版本流第一轮合并 A 的版本文件，第二轮才记下书签
+    b.engine.sync_now().await.unwrap();
     b.engine.sync_now().await.unwrap();
     let before = dav.calls().await.len();
     b.engine.sync_now().await.unwrap();
@@ -3115,10 +3155,12 @@ async fn site_rules_first_pull_on_webdav_uses_its_own_bookmark_and_retries() {
             .as_str()
             > "1970-01-01T00:00:00Z"
     );
-    assert!(gets_since(&dav, before)
-        .await
-        .iter()
-        .all(|path| path == "manifest.device-a.json" || path == "device-a/site_rules.json"));
+    assert!(gets_since(&dav, before).await.iter().all(|path| [
+        "manifest.device-a.json",
+        "device-a/site_rules.json",
+        "device-a/version.json",
+    ]
+    .contains(&path.as_str())));
 
     b.engine.sync_now().await.unwrap();
     let before = dav.calls().await.len();
@@ -3897,4 +3939,159 @@ async fn webdav_peers_read_each_others_version_file() {
         .await
         .unwrap();
     assert_eq!(saved, 1);
+}
+
+async fn has_site_rule(pool: &DbPool, host: &str) -> bool {
+    let host = host.to_string();
+    let n: i64 = pool
+        .0
+        .call(move |conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM site_rules WHERE host = ?1",
+                [host],
+                |r| r.get(0),
+            )
+            .db()
+        })
+        .await
+        .unwrap();
+    n > 0
+}
+
+/// 版本文件这一轮没下载到：本机不知道对方是不是更新了，这一轮不合并它的文件；
+/// 下一轮读到版本，才知道自己落后（ADR-0024）。
+#[tokio::test]
+async fn a_version_file_that_fails_to_download_stops_merging_for_the_round() {
+    use crate::sync::payload::SYNC_VERSION;
+
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let b = make_device("device-b", drive.clone()).await;
+    a.engine.sync_now().await.unwrap();
+    b.engine.sync_now().await.unwrap();
+
+    set_version_file(&drive, "device-a", SYNC_VERSION + 1, "9.9.9").await;
+    insert_sealed(&a, "AfterUpgrade", Local::now(), 60).await;
+    a.engine.sync_now().await.unwrap();
+
+    drive
+        .fail_next_download_of("device.device-a.version.json")
+        .await;
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(
+        count_for_device(&b, "device-a").await,
+        0,
+        "版本没读到，不合并"
+    );
+
+    b.engine.sync_now().await.unwrap();
+    assert!(b.engine.status().await.update_required.is_some());
+    assert_eq!(count_for_device(&b, "device-a").await, 0);
+}
+
+/// WebDAV 上版本文件这一轮回 503：网站规则这些别的流也不合并，下一轮读到版本再合并（ADR-0024）。
+#[tokio::test]
+async fn a_busy_version_file_stops_every_stream_for_the_round() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("webdav-a", dav.clone()).await;
+    let b = make_webdav_device("webdav-b", dav.clone()).await;
+    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+        .await
+        .unwrap();
+    a.engine.sync_now().await.unwrap();
+
+    dav.fail_gets_under(Some(("webdav-a/version.json", 503)))
+        .await;
+    b.engine.sync_now().await.unwrap();
+    assert!(
+        !has_site_rule(&b.pool, "example.com").await,
+        "版本没读到，别的流也不合并"
+    );
+
+    dav.fail_gets_under(None).await;
+    b.engine.sync_now().await.unwrap();
+    assert!(has_site_rule(&b.pool, "example.com").await);
+}
+
+/// 版本文件 404（已经不在了）不算没读到：别的文件照常合并，不会因为一个不在的文件一直停着。
+#[tokio::test]
+async fn a_missing_version_file_does_not_stop_merging() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("webdav-a", dav.clone()).await;
+    let b = make_webdav_device("webdav-b", dav.clone()).await;
+    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+        .await
+        .unwrap();
+    a.engine.sync_now().await.unwrap();
+
+    dav.fail_gets_under(Some(("webdav-a/version.json", 404)))
+        .await;
+    b.engine.sync_now().await.unwrap();
+    assert!(has_site_rule(&b.pool, "example.com").await);
+}
+
+async fn register_self(dev: &TestDevice) {
+    crate::repo::devices::upsert_self(
+        &dev.pool,
+        dev.self_id.clone(),
+        dev.self_id.clone(),
+        "#000000".into(),
+        "Monitor".into(),
+        "mac".into(),
+    )
+    .await
+    .unwrap();
+}
+
+/// 把本机弄回「0.13.x 拉过一轮、刚升级」的样子：Core 的游标已经越过别的设备的版本文件，
+/// 本机却没记下任何版本，也没有读版本文件的进度。
+async fn forget_versions_like_0_13(dev: &TestDevice) {
+    dev.pool
+        .0
+        .call(|conn| {
+            conn.execute_batch(
+                "DELETE FROM sync_versions;
+                 DELETE FROM sync_cursor WHERE entity LIKE '%pull.version';
+                 UPDATE sync_cursor SET last_pulled_at = json_remove(last_pulled_at, '$.version')
+                  WHERE entity LIKE 'webdav.%peer.%';",
+            )
+            .db()
+        })
+        .await
+        .unwrap();
+}
+
+/// 0.13.x 时游标越过了别的设备的版本文件。升级以后照样读到它，
+/// 不会把同一个同步版本的设备一直标成「需要更新」（ADR-0024）。
+async fn exercise_version_read_after_upgrade(a: &TestDevice, b: &TestDevice) {
+    register_self(a).await;
+    register_self(b).await;
+    a.engine.sync_now().await.unwrap();
+    b.engine.sync_now().await.unwrap();
+    forget_versions_like_0_13(b).await;
+
+    b.engine.sync_now().await.unwrap();
+    let a_card = crate::repo::devices::list_all(&b.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|d| d.device_id == a.self_id)
+        .expect("有 A 的卡片");
+    assert!(!a_card.outdated, "A 和本机是同一个同步版本");
+}
+
+#[tokio::test]
+async fn a_version_file_passed_before_the_upgrade_is_read_on_drive() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let b = make_device("device-b", drive).await;
+    exercise_version_read_after_upgrade(&a, &b).await;
+}
+
+#[tokio::test]
+async fn a_version_file_passed_before_the_upgrade_is_read_on_webdav() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("webdav-a", dav.clone()).await;
+    let b = make_webdav_device("webdav-b", dav).await;
+    exercise_version_read_after_upgrade(&a, &b).await;
 }
