@@ -1128,6 +1128,15 @@ const SYNC_ENCRYPTION_TABLES_SQL: &str = r#"
     VALUES (1, NULL, 0, NULL);
 "#;
 
+/// v52：别的设备上传的同步版本（ADR-0024）。不同步，不升结构版本号。
+const SYNC_VERSIONS_TABLE_SQL: &str = r#"
+    CREATE TABLE IF NOT EXISTS sync_versions (
+        device_id    TEXT PRIMARY KEY,
+        sync_version INTEGER NOT NULL,
+        app_version  TEXT NOT NULL
+    );
+"#;
+
 /// The main database layout version that this code knows: see
 /// [`crate::storage::downgrade_guard`]. The main database has had no layout change that older
 /// versions cannot read, so it is 0.
@@ -1138,7 +1147,7 @@ pub const LAYOUT_VERSION: i64 = 0;
 pub async fn run(pool: &DbPool) -> Result<()> {
     // v1..v10 是 MIGRATIONS 静态数组，v11+ 平台/运行时拼装放 extras。
     // 顺序就是版本顺序（idx + static_count + 1 = version）。
-    let extras: [&'static str; 41] = [
+    let extras: [&'static str; 42] = [
         CROSS_OS_CLEANUP_SQL,                  // v11
         V12_PLACEHOLDER,                       // v12（occupied，no-op）
         BACKFILL_OUTBOX_SQL,                   // v13
@@ -1180,6 +1189,7 @@ pub async fn run(pool: &DbPool) -> Result<()> {
         UI_STATE_TABLE_SQL,                    // v49
         DEFAULT_COLORS_SQL,                    // v50
         SYNC_ENCRYPTION_TABLES_SQL,            // v51
+        SYNC_VERSIONS_TABLE_SQL,               // v52
     ];
     pool.0
         .call(move |conn| {
@@ -1720,7 +1730,7 @@ mod tests {
 
         assert_eq!(
             count(&pool, "SELECT COUNT(*) FROM schema_version").await,
-            51
+            52
         );
 
         let tables = table_names(&pool).await;
@@ -1731,6 +1741,7 @@ mod tests {
             "settings_store",
             "devices",
             "sync_encryption",
+            "sync_versions",
             "sync_outbox",
             "sync_cursor",
             "auth_state",
@@ -2095,7 +2106,7 @@ mod tests {
         run(&pool).await.unwrap();
         assert_eq!(
             count(&pool, "SELECT COUNT(*) FROM schema_version").await,
-            51
+            52
         );
         assert_eq!(
             count(&pool, "SELECT COUNT(*) FROM categories WHERE id = 'code'").await,
@@ -2164,7 +2175,7 @@ mod tests {
 
         assert_eq!(
             count(&pool, "SELECT COUNT(*) FROM schema_version").await,
-            51
+            52
         );
         // 正常数据完好,且被 v26 回填了 remote_id
         assert_eq!(

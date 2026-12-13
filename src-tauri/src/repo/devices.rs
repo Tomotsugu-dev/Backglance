@@ -3,6 +3,7 @@ use serde::Serialize;
 use crate::error::Result;
 use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
+use crate::sync::payload::SYNC_VERSION;
 
 /// 设备表的一行（前端「设备」页面渲染用）。包含本机和同步看到的远端设备。
 #[derive(Debug, Clone, Serialize)]
@@ -21,6 +22,9 @@ pub struct DeviceRow {
     pub last_seen_at: Option<String>,
     /// 是否当前机器
     pub is_self: bool,
+    /// 这台设备的同步版本比本机旧，或者没上传过版本文件（0.13.x 及更早），要更新（ADR-0024）。
+    /// 本机永远是 false。
+    pub outdated: bool,
 }
 
 /// Registers this machine's row at startup and queues it for the other devices.
@@ -82,15 +86,18 @@ pub async fn list_all(pool: &DbPool) -> Result<Vec<DeviceRow>> {
         .call(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT device_id, display_name, color, icon, os, last_seen_at, is_self
-                     FROM devices
-                     WHERE deleted_at IS NULL
-                     ORDER BY is_self DESC, last_seen_at DESC NULLS LAST",
+                    "SELECT d.device_id, d.display_name, d.color, d.icon, d.os, d.last_seen_at,
+                            d.is_self,
+                            d.is_self = 0 AND (v.sync_version IS NULL OR v.sync_version < ?1)
+                     FROM devices d
+                     LEFT JOIN sync_versions v ON v.device_id = d.device_id
+                     WHERE d.deleted_at IS NULL
+                     ORDER BY d.is_self DESC, d.last_seen_at DESC NULLS LAST",
                 )
                 .db()?;
 
             let rows = stmt
-                .query_map([], |r| {
+                .query_map([SYNC_VERSION], |r| {
                     Ok(DeviceRow {
                         device_id: r.get(0)?,
                         display_name: r.get(1)?,
@@ -99,6 +106,7 @@ pub async fn list_all(pool: &DbPool) -> Result<Vec<DeviceRow>> {
                         os: r.get(4)?,
                         last_seen_at: r.get(5)?,
                         is_self: r.get::<_, i64>(6)? != 0,
+                        outdated: r.get::<_, i64>(7)? != 0,
                     })
                 })
                 .db()?
@@ -163,6 +171,7 @@ pub async fn update_self_meta(
                 os: current.3,
                 last_seen_at: current.4,
                 is_self: true,
+                outdated: false,
             })
         })
         .await?;

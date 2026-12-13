@@ -138,6 +138,27 @@ pub struct DeviceMetaPayload {
     pub updated_at: String,
 }
 
+/// 这个版本的同步版本号（ADR-0024）。旧版本会读错或写坏新数据时加 1。
+pub const SYNC_VERSION: u32 = 1;
+
+/// 版本文件 `device.<id>.version.json` 的内容（ADR-0024）。开着加密也是明文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionPayload {
+    pub sync_version: u32,
+    pub app_version: String,
+}
+
+impl VersionPayload {
+    /// 这个版本的程序要上传的内容。
+    pub fn this_app() -> Self {
+        Self {
+            sync_version: SYNC_VERSION,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+        }
+    }
+}
+
 /// 设备 tombstone 文件 (`device.<self_id>.tombstone.json`) 的 JSON 形式。
 ///
 /// 由 [`crate::commands::storage::purge_cloud_data`] 在删完本机 Drive 文件之后上传一个，
