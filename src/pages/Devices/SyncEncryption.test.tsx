@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { EncryptionStatus } from "../../api/hindsight";
 import { SyncEncryption } from "./SyncEncryption";
-import { passphraseProblem } from "./syncPassphrase";
+import { cleanPassphrase, passphraseProblem } from "./syncPassphrase";
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("../../api/hindsight", () => ({
@@ -41,6 +41,17 @@ describe("passphraseProblem", () => {
 
   it("两次输入不一样时提示", () => {
     expect(passphraseProblem("correct horse battery", "correct horse battary")).toBe("mismatch");
+  });
+});
+
+describe("cleanPassphrase", () => {
+  it("去掉所有空白，a–z 转大写，和后端派生密钥前的处理一致", () => {
+    expect(cleanPassphrase(" 7k2m-qx9p \n0abc\t")).toBe("7K2M-QX9P0ABC");
+    expect(cleanPassphrase("correct horse")).toBe("CORRECTHORSE");
+  });
+
+  it("只转 a–z，别的字母不动", () => {
+    expect(cleanPassphrase("äöü-pass")).toBe("äöü-PASS");
   });
 });
 

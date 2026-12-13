@@ -8,7 +8,7 @@ import { ConfirmDialog } from "../../components/ConfirmDialog/ConfirmDialog";
 import { TextInput } from "../../components/TextInput/TextInput";
 import { logError } from "../../lib/logger";
 import styles from "./SyncEncryption.module.css";
-import { MIN_PASSPHRASE_CHARS, passphraseProblem } from "./syncPassphrase";
+import { cleanPassphrase, MIN_PASSPHRASE_CHARS, passphraseProblem } from "./syncPassphrase";
 
 /** 后端报口令太短时带这个码，换成 `tooShort` 这句；其余错误原样显示。 */
 function errorText(e: unknown, tooShort: string): string {
@@ -239,7 +239,7 @@ function PassphraseDialog({
                 <TextInput
                   type="password"
                   value={value}
-                  onChange={(e) => setValue(e.target.value)}
+                  onChange={(e) => setValue(cleanPassphrase(e.target.value))}
                   autoComplete="new-password"
                   className={styles.fieldInput}
                 />
@@ -249,7 +249,7 @@ function PassphraseDialog({
                 <TextInput
                   type="password"
                   value={again}
-                  onChange={(e) => setAgain(e.target.value)}
+                  onChange={(e) => setAgain(cleanPassphrase(e.target.value))}
                   autoComplete="new-password"
                   className={styles.fieldInput}
                 />
@@ -342,7 +342,7 @@ function RestoreForm({ onRestored, onDisable }: { onRestored: () => void; onDisa
           <TextInput
             type="password"
             value={value}
-            onChange={(e) => setValue(e.target.value)}
+            onChange={(e) => setValue(cleanPassphrase(e.target.value))}
             autoComplete="current-password"
             className={styles.restoreInput}
           />
