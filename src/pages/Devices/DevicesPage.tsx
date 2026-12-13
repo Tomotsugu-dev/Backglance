@@ -649,6 +649,14 @@ function CloudSyncCard({
         <SyncEncryption status={sync.encryption} onChanged={refreshSync} />
       )}
 
+      {signedIn && sync?.updateRequired && (
+        <div className={styles.syncError}>
+          {t("devices.errors.updateRequired", {
+            device: sync.updateRequired.deviceName,
+            version: sync.updateRequired.appVersion,
+          })}
+        </div>
+      )}
       {error && <div className={styles.syncError}>{error}</div>}
       {!error && signedIn && sync?.lastError && (
         <div className={styles.syncError}>
@@ -1240,6 +1248,14 @@ function OtherRow({
       <div className={styles.deviceBody}>
         <div className={styles.deviceNameRow}>
           <span className={styles.deviceName}>{device.name}</span>
+          {device.outdated && (
+            <span
+              className={`${styles.tag} ${styles.tagOutdated}`}
+              title={t("devices.other.outdatedTitle")}
+            >
+              {t("devices.other.outdated")}
+            </span>
+          )}
         </div>
         <div className={styles.metaRow}>
           <span>{t("devices.other.lastSync", { when })}</span>

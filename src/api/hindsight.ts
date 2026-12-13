@@ -672,6 +672,8 @@ export interface DeviceRow {
   os: string | null;
   lastSeenAt: string | null;
   isSelf: boolean;
+  /** 这台设备的同步版本比本机旧，或没上传过版本文件，要更新（ADR-0024）。本机永远 false */
+  outdated: boolean;
 }
 
 export interface AuthState {
@@ -699,6 +701,8 @@ export interface SyncStatus {
   pending: number;
   deadLetter: number;
   encryption: EncryptionStatus;
+  /** 有设备的同步版本比本机新：本机暂停同步，要更新到这个版本（ADR-0024）；否则 null */
+  updateRequired: { deviceName: string; appVersion: string } | null;
 }
 
 /** 本机的端到端加密状态（后端 `EncryptionStatus`）。 */

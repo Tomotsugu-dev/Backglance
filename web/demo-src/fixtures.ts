@@ -1020,6 +1020,7 @@ export const mockDevices: DeviceRow[] = [
     os: "windows",
     lastSeenAt: new Date().toISOString(),
     isSelf: true,
+    outdated: false,
   },
   {
     deviceId: "demo-mac",
@@ -1029,6 +1030,7 @@ export const mockDevices: DeviceRow[] = [
     os: "macos",
     lastSeenAt: new Date(Date.now() - 1000 * 60 * 45).toISOString(),
     isSelf: false,
+    outdated: false,
   },
 ];
 
@@ -1056,6 +1058,7 @@ export const mockSyncStatus: SyncStatus = {
     hasUnreadableCiphertext: false,
     keyUnreadable: false,
   },
+  updateRequired: null,
 };
 
 // ────────────────────────────────────────────

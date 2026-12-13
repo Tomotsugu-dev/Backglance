@@ -1652,7 +1652,8 @@
       "accountExpired": "云端账号已过期。续费后，同步会自动继续。",
       "serverBusy": "云端限制了访问：短时间内请求太多，或服务暂时不可用。过一阵同步会自动继续。",
       "transient": "同步暂时失败，正在自动重试…",
-      "syncKeyUnreadable": "本机同步密钥已失效，同步已暂停。请在「端到端加密」中重新输入口令。"
+      "syncKeyUnreadable": "本机同步密钥已失效，同步已暂停。请在「端到端加密」中重新输入口令。",
+      "updateRequired": "同步已暂停：「{{device}}」用的是 Backglance {{version}}。请把本机更新到 {{version}} 或更新的版本。"
     },
     "setup": {
       "header": "OAuth 凭证设置",
@@ -1703,7 +1704,9 @@
     "other": {
       "lastSync": "上次同步: {{when}}",
       "forgetAria": "从云端移除 {{name}}",
-      "forgetTitle": "从云端永久移除这台设备"
+      "forgetTitle": "从云端永久移除这台设备",
+      "outdated": "需要更新",
+      "outdatedTitle": "这台设备的 Backglance 版本较旧，请更新到最新版本。"
     },
     "forgetDialog": {
       "title": "从云端移除「{{name}}」？",
