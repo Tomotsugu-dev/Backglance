@@ -1657,7 +1657,8 @@
       "accountExpired": "The cloud account has expired. Renew it, and sync will continue on its own.",
       "serverBusy": "The cloud is limiting access: too many requests in a short time, or the service is briefly unavailable. Sync will continue on its own after a while.",
       "transient": "Sync hit a transient error; retrying automatically…",
-      "syncKeyUnreadable": "The saved sync key on this device is no longer valid, so sync is paused. Re-enter your passphrase under End-to-end encryption."
+      "syncKeyUnreadable": "The saved sync key on this device is no longer valid, so sync is paused. Re-enter your passphrase under End-to-end encryption.",
+      "updateRequired": "Sync is paused: \"{{device}}\" runs Backglance {{version}}. Update this device to {{version}} or later."
     },
     "setup": {
       "header": "OAuth credential setup",
@@ -1708,7 +1709,9 @@
     "other": {
       "lastSync": "Last synced: {{when}}",
       "forgetAria": "Forget {{name}} from the cloud",
-      "forgetTitle": "Permanently remove this device from the cloud"
+      "forgetTitle": "Permanently remove this device from the cloud",
+      "outdated": "Update needed",
+      "outdatedTitle": "This device runs an older version of Backglance. Update it to the latest version."
     },
     "forgetDialog": {
       "title": "Forget \"{{name}}\" from the cloud?",

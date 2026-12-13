@@ -1652,7 +1652,8 @@
       "accountExpired": "雲端帳號已過期。續費後，同步會自動繼續。",
       "serverBusy": "雲端限制了存取：短時間內請求太多，或服務暫時無法使用。過一陣子同步會自動繼續。",
       "transient": "同步暫時失敗，正在自動重試…",
-      "syncKeyUnreadable": "本機同步金鑰已失效，同步已暫停。請在「端對端加密」中重新輸入通關密語。"
+      "syncKeyUnreadable": "本機同步金鑰已失效，同步已暫停。請在「端對端加密」中重新輸入通關密語。",
+      "updateRequired": "同步已暫停：「{{device}}」使用的是 Backglance {{version}}。請將本機更新到 {{version}} 或更新的版本。"
     },
     "setup": {
       "header": "OAuth 憑證設定",
@@ -1703,7 +1704,9 @@
     "other": {
       "lastSync": "上次同步: {{when}}",
       "forgetAria": "從雲端移除 {{name}}",
-      "forgetTitle": "從雲端永久移除這臺裝置"
+      "forgetTitle": "從雲端永久移除這臺裝置",
+      "outdated": "需要更新",
+      "outdatedTitle": "這臺裝置的 Backglance 版本較舊，請更新到最新版本。"
     },
     "forgetDialog": {
       "title": "從雲端移除「{{name}}」？",

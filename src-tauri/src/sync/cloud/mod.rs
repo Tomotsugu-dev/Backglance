@@ -173,6 +173,15 @@ impl CloudBackend {
         }
     }
 
+    /// 本机版本文件的推送指纹名（ADR-0024）。和可选数据集的一样以 `push.` 开头，
+    /// 所以 [`clear_all_push_fingerprints`] 也会清掉它。
+    pub fn version_fingerprint_name(&self) -> String {
+        match &self.0 {
+            Backend::Drive(c) => c.version_fingerprint_name(),
+            Backend::WebDav(c) => c.version_fingerprint_name(),
+        }
+    }
+
     /// Lists the files the running datasets still have to merge, oldest first.
     /// `streams` lists each running dataset with the cursor it got to. Drive
     /// lists everything modified strictly after the earliest cursor; WebDAV

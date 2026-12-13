@@ -174,6 +174,10 @@ impl DriveClient {
         push_fingerprint_name(dataset)
     }
 
+    pub(super) fn version_fingerprint_name(&self) -> String {
+        "push.version".into()
+    }
+
     pub(super) async fn list(&self, streams: &[(Dataset, &str)]) -> Result<Vec<FileMeta>> {
         let modified_after = earliest_cursor(streams);
         self.with_token_retry(|tok| {

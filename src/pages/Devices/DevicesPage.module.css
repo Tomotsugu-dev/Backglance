@@ -772,6 +772,12 @@
   letter-spacing: 0.02em;
 }
 
+/* 需要更新：琥珀色，和加密的提示一样 */
+.tagOutdated {
+  background: var(--status-pending-soft);
+  color: var(--status-pending);
+}
+
 .metaRow {
   display: flex;
   align-items: center;

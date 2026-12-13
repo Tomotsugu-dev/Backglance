@@ -137,7 +137,7 @@ Each backend keeps its own rows, so one backend never reads another's progress, 
 | Rows | Drive | A WebDAV server |
 |---|---|---|
 | Pull cursors | `drive_files`, `pull.ai_summaries`, `pull.chat`, `pull.memory` | `webdav.<host>.pull.core`, `webdav.<host>.pull.ai_summaries`, … |
-| Push fingerprints | `push.ai_summaries`, `push.chat`, `push.memory` | `webdav.<host>.push.ai_summaries`, … |
+| Push fingerprints | `push.ai_summaries`, `push.chat`, `push.memory`, `push.version` | `webdav.<host>.push.ai_summaries`, …, `webdav.<host>.push.version` |
 | Bookmarks | — | `webdav.<host>.peer.<device id>` |
 | Pending changes | — | `webdav.<host>.pending` |
 
@@ -147,7 +147,7 @@ The pull cursors are one per stream: the core one (`drive_files` on Drive) cover
 
 Each round lists files once, from the earliest cursor among the streams that run, and a stream's cursor may move only across the files it has handled, stopping strictly before the first file of its own kind that failed: a failed file at or before the cursor would never be listed again.
 
-The `push.*` rows record what each optional dataset looked like at its last upload. Before each push the value is computed again from the tables; unchanged means nothing is uploaded.
+The `push.*` rows record what each optional dataset looked like at its last upload. Before each push the value is computed again from the tables; unchanged means nothing is uploaded. `push.version` holds the content of this device's version file at its last upload (ADR-0024).
 
 - `push.ai_summaries`: `<max generated_at>:<row count>` of `ai_summaries`.
 - `push.chat`: `<max updated_ts>:<row count>` of `chat_conversations`, then `|`, then `<max created_ts>:<row count>` of `chat_messages`. Both tables are in the memory database.
@@ -161,6 +161,21 @@ The bookmark and pending rows exist only on WebDAV, and the engine never reads t
 On WebDAV the listing does not go by time: the engine passes every stream's cursor, and the bookmarks decide which files are reported.
 
 A missing row reads as the epoch, meaning "never": a row appears the first time that cursor or fingerprint is written. So a new install, or a backend used for the first time, pulls every cloud file, a dataset switched on for the first time pulls its whole history, and the first push of a dataset uploads it. Nothing sets a cursor back.
+
+Indexes: none beyond the primary key.
+Foreign keys: none.
+
+## sync_versions
+
+The sync version of each other device, read from its `device.<id>.version.json` (ADR-0024). Not synced. This device's own version is not kept here: the `push.version` row of `sync_cursor` holds what it last uploaded.
+
+| Field | Type | Constraints | Description |
+|---|---|---|---|
+| device_id | TEXT | Primary key | The device that uploaded the file |
+| sync_version | INTEGER | NOT NULL | Its `SYNC_VERSION` |
+| app_version | TEXT | NOT NULL | Its app version, such as `0.14.0` |
+
+When a device that is not removed has a higher `sync_version` than this device, this device uploads nothing but its own version file and merges nothing but version files, and the Devices page asks the user to update. A device with a lower `sync_version`, or with no row, is shown as "Update needed".
 
 Indexes: none beyond the primary key.
 Foreign keys: none.

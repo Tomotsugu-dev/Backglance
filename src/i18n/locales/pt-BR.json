@@ -1657,7 +1657,8 @@
       "accountExpired": "A conta na nuvem expirou. Renove-a, e a sincronização continuará sozinha.",
       "serverBusy": "A nuvem está limitando o acesso: muitas solicitações em pouco tempo, ou o serviço está temporariamente indisponível. A sincronização continuará sozinha depois de um tempo.",
       "transient": "A sincronização encontrou um erro temporário; tentando novamente de forma automática…",
-      "syncKeyUnreadable": "A chave de sincronização salva neste dispositivo não é mais válida e a sincronização está pausada. Digite sua frase secreta novamente em Criptografia de ponta a ponta."
+      "syncKeyUnreadable": "A chave de sincronização salva neste dispositivo não é mais válida e a sincronização está pausada. Digite sua frase secreta novamente em Criptografia de ponta a ponta.",
+      "updateRequired": "A sincronização está pausada: \"{{device}}\" usa o Backglance {{version}}. Atualize este dispositivo para a versão {{version}} ou mais recente."
     },
     "setup": {
       "header": "Configuração da credencial OAuth",
@@ -1708,7 +1709,9 @@
     "other": {
       "lastSync": "Última sincronização: {{when}}",
       "forgetAria": "Esquecer {{name}} da nuvem",
-      "forgetTitle": "Remover permanentemente este dispositivo da nuvem"
+      "forgetTitle": "Remover permanentemente este dispositivo da nuvem",
+      "outdated": "Precisa atualizar",
+      "outdatedTitle": "Este dispositivo usa uma versão antiga do Backglance. Atualize para a versão mais recente."
     },
     "forgetDialog": {
       "title": "Esquecer \"{{name}}\" da nuvem?",

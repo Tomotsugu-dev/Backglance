@@ -1657,7 +1657,8 @@
       "accountExpired": "La cuenta en la nube ha caducado. Renuévala y la sincronización continuará sola.",
       "serverBusy": "La nube está limitando el acceso: demasiadas solicitudes en poco tiempo, o el servicio no está disponible temporalmente. La sincronización continuará sola en un rato.",
       "transient": "La sincronización encontró un error temporal; reintentando automáticamente…",
-      "syncKeyUnreadable": "La clave de sincronización guardada en este dispositivo ya no es válida y la sincronización está en pausa. Vuelve a introducir tu frase de contraseña en Cifrado de extremo a extremo."
+      "syncKeyUnreadable": "La clave de sincronización guardada en este dispositivo ya no es válida y la sincronización está en pausa. Vuelve a introducir tu frase de contraseña en Cifrado de extremo a extremo.",
+      "updateRequired": "La sincronización está en pausa: «{{device}}» usa Backglance {{version}}. Actualiza este dispositivo a la versión {{version}} o posterior."
     },
     "setup": {
       "header": "Configuración de la credencial OAuth",
@@ -1708,7 +1709,9 @@
     "other": {
       "lastSync": "Última sincronización: {{when}}",
       "forgetAria": "Olvidar {{name}} de la nube",
-      "forgetTitle": "Quitar este dispositivo de la nube de forma permanente"
+      "forgetTitle": "Quitar este dispositivo de la nube de forma permanente",
+      "outdated": "Necesita actualizarse",
+      "outdatedTitle": "Este dispositivo usa una versión antigua de Backglance. Actualízalo a la última versión."
     },
     "forgetDialog": {
       "title": "¿Olvidar «{{name}}» de la nube?",

@@ -229,6 +229,10 @@ impl WebDavClient {
         format!("{}push.{}", self.name_prefix, dataset.name())
     }
 
+    pub(crate) fn version_fingerprint_name(&self) -> String {
+        format!("{}push.version", self.name_prefix)
+    }
+
     pub(crate) fn is_not_found(&self, e: &Error) -> bool {
         matches!(e, Error::WebDavHttp { status: 404, .. })
     }
