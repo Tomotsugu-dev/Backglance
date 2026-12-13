@@ -290,6 +290,44 @@ async fn tombstone_clear_cloud() {
     );
 }
 
+/// A 从云端移除本设备并一并清空，再登回同一账号开启加密：清理本机云端文件时墓碑留着，
+/// 一直离线的 C 上线后照样删掉 A 的旧记录（ADR-0023）。
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn clearing_own_files_for_encryption_keeps_the_tombstone() {
+    let _env_lock = crate::repo::test_util::lock_data_dir_env();
+    let _data_dir = DataDirOverride::unique_temp();
+    let _digest = crate::memory::digest::drain_lock().await;
+
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let c = make_device("device-c", drive.clone()).await;
+    for p in ["Code", "Chrome"] {
+        insert_sealed(&a, p, Local::now(), 30).await;
+    }
+    a.engine.sync_now().await.unwrap();
+    c.engine.sync_now().await.unwrap();
+    assert_eq!(count_for_device(&c, "device-a").await, 2);
+
+    crate::commands::storage::purge_cloud_data_impl(&a.pool, &a.engine, None, Some(&a.mem), false)
+        .await
+        .expect("purge_cloud_data");
+    inject_fake_auth(&a.pool).await;
+    a.engine
+        .enable_encryption("tombstone-passphrase".into())
+        .await
+        .unwrap();
+    a.engine.sync_now().await.unwrap();
+    assert!(drive
+        .find_by_name("device.device-a.tombstone.json")
+        .await
+        .unwrap()
+        .is_some());
+
+    c.engine.sync_now().await.unwrap();
+    assert_eq!(count_for_device(&c, "device-a").await, 0);
+}
+
 /// 没登录时「从云端移除本设备」直接报错，本机什么都不动。
 #[tokio::test]
 async fn remove_device_requires_sign_in() {

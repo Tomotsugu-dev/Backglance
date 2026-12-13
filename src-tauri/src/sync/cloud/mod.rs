@@ -217,7 +217,7 @@ impl CloudBackend {
     }
 
     /// 删除指定设备在云端的全部数据文件（开启/更换口令/关闭加密时清理本机旧文件用）。
-    /// 不动其他设备的文件，也保留 WebDAV manifest。
+    /// 不动其他设备的文件，也保留 WebDAV manifest 和墓碑。
     pub async fn delete_device_files(&self, device_id: &str) -> Result<u64> {
         match &self.0 {
             Backend::Drive(c) => c.delete_device_files(device_id).await,
