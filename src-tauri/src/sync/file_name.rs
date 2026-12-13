@@ -112,6 +112,8 @@ impl FileKind {
 
     pub(crate) fn dataset(&self) -> Dataset {
         match self {
+            // 已有的数据集不能加新种类，新种类单开一个数据集（ADR-0013）：旧版本的拉取进度
+            // 会越过它不认识的文件，升级以后也不回头读。
             FileKind::SiteRules => Dataset::SiteRules,
             FileKind::SuperCategories => Dataset::SuperCategories,
             FileKind::AiSummaries => Dataset::AiSummaries,
