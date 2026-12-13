@@ -17,7 +17,8 @@ use crate::error::{Error, Result};
 pub(crate) const MIN_PASSPHRASE_CHARS: usize = 12;
 
 // 固定域分离盐与 Argon2id 参数（参照 OWASP 基线：64 MiB、3 次迭代、1 线程）。
-// 后续若要调高参数，可通过递增密文信封的 `FORMAT_VERSION` 平滑升级。
+// 改参数就换了密钥：每台设备要重新输入口令，还要升 `SYNC_VERSION`，否则旧版本解不开新文件，
+// 拉取进度直接越过它们（ADR-0024）。
 const KDF_SALT: &[u8] = b"hindsight-sync-encryption-v1";
 const KDF_MEMORY_KIB: u32 = 64 * 1024;
 const KDF_ITERATIONS: u32 = 3;
