@@ -445,6 +445,9 @@ def sanitize_main(db, demo_root):
     # 靠它连接每台设备的条目,删了整页断链;保留行、只脱敏设备名。
     for table in ("auth_state", "sync_outbox", "sync_cursor"):
         cur.execute(f"DELETE FROM {table}")
+    # auth_state 的 id=1 这一行 app 默认一直在(登录只 UPDATE 它),清完要插回空行,
+    # 否则演示库登录 Google 时报 Query returned no rows。
+    cur.execute("INSERT INTO auth_state(id) VALUES(1)")
     devs = cur.execute(
         "SELECT device_id FROM devices ORDER BY is_self DESC, device_id"
     ).fetchall()
