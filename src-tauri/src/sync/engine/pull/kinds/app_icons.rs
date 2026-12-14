@@ -1,4 +1,4 @@
-use super::{is_remote_newer, parse_rows};
+use super::lww::{is_remote_newer, parse_rows};
 use crate::error::Result;
 use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::payload::AppIconPayload;

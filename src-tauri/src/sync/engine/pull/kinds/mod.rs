@@ -11,6 +11,7 @@ mod app_icons;
 mod categories;
 mod chat;
 mod device_meta;
+mod lww;
 mod memory;
 mod site_rules;
 mod super_categories;
@@ -19,7 +20,6 @@ mod test_util;
 mod tombstone;
 mod version;
 
-use super::{is_remote_newer, merge_lww_simple, parse_rows};
 use crate::capture::ignore::IgnoreRule;
 use crate::error::Result;
 use crate::memory::MemoryDb;

@@ -1,4 +1,4 @@
-use super::{is_remote_newer, merge_lww_simple};
+use super::lww::{is_remote_newer, merge_lww_simple};
 use crate::error::Result;
 use crate::storage::DbPool;
 use crate::sync::payload::AppGroupPayload;

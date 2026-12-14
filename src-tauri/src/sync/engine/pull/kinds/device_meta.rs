@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::is_remote_newer;
+use super::lww::is_remote_newer;
 use crate::error::{Error, Result};
 use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::payload::DeviceMetaPayload;
