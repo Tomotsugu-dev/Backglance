@@ -54,58 +54,15 @@ impl PullRound<'_> {
                 }
             }
 
-            let downloaded = cloud.download(&f.id).await;
-            // Ignore 404s when marking version files unread: a deleted version file
-            // will keep returning 404 and would otherwise stall sync indefinitely.
-            if let Err(e) = &downloaded {
-                if name.kind == FileKind::Version && !cloud.is_not_found(e) {
-                    gate.version_file_failed();
-                }
-            }
-            let raw = match downloaded {
-                Ok(b) => b,
-                // In encrypted mode, skip 404s (e.g. concurrent clears or stale
-                // manifest entries) and advance past them to avoid retrying forever
-                // (ADR-0023).
-                // TODO: unencrypted 404s are still retried per ADR-0008, which can
-                // loop on stale WebDAV manifest entries; update ADR-0008 before
-                // relaxing that case.
-                Err(e) if self.key.is_some() && cloud.is_not_found(&e) => {
-                    log::debug!("pull: {} vanished (404), skipping", f.name);
+            match self.pull_file(&merger, f, &name, gate).await {
+                Outcome::Merged => {
                     handled[i] = true;
-                    continue;
+                    merged.push(name.kind);
                 }
-                // The server asks us to slow down: download nothing more this round,
-                // and the cursor stops here.
-                Err(e) if cloud.failure_kind(&e) == FailureKind::ServerBusy => {
-                    log::warn!("download of {} failed, the server is busy: {e}", f.name);
-                    break;
-                }
-                Err(e) => {
-                    log::warn!("download of {} failed: {e}", f.name);
-                    continue;
-                }
-            };
-
-            let body = match open_file(self.key, &f.name, raw) {
-                OpenResult::Ready(plain) => plain,
-                OpenResult::Unreadable => {
-                    log::warn!("pull: skipped unreadable ciphertext {}", f.name);
-                    inner.unreadable_ciphertext.store(true, Ordering::Relaxed);
-                    handled[i] = true;
-                    continue;
-                }
-            };
-
-            if let Err(e) = merger.merge(&name, &body).await {
-                log::warn!("merge of {} failed: {e}", f.name);
-                if name.kind == FileKind::Version {
-                    gate.version_file_failed();
-                }
-                continue;
+                Outcome::Skipped => handled[i] = true,
+                Outcome::Failed => {}
+                Outcome::Throttled => break,
             }
-            handled[i] = true;
-            merged.push(name.kind);
         }
 
         if let Some(t) = next_cursor(files, &handled) {
@@ -118,6 +75,85 @@ impl PullRound<'_> {
         }
         Ok(merged)
     }
+
+    /// Downloads, opens, and merges a single file, returning its [`Outcome`].
+    ///
+    /// Records any non-404 version-file download or merge failure on `gate`.
+    async fn pull_file(
+        &self,
+        merger: &Merger<'_>,
+        f: &FileMeta,
+        name: &FileName,
+        gate: &mut VersionGate,
+    ) -> Outcome {
+        let cloud = self.cloud;
+        let downloaded = cloud.download(&f.id).await;
+        // Ignore 404s when marking version files unread: a deleted version file
+        // will keep returning 404 and would otherwise stall sync indefinitely.
+        if let Err(e) = &downloaded {
+            if name.kind == FileKind::Version && !cloud.is_not_found(e) {
+                gate.version_file_failed();
+            }
+        }
+        let raw = match downloaded {
+            Ok(b) => b,
+            // In encrypted mode, skip 404s (e.g. concurrent clears or stale
+            // manifest entries) and advance past them to avoid retrying forever
+            // (ADR-0023).
+            // TODO: unencrypted 404s are still retried per ADR-0008, which can
+            // loop on stale WebDAV manifest entries; update ADR-0008 before
+            // relaxing that case.
+            Err(e) if self.key.is_some() && cloud.is_not_found(&e) => {
+                log::debug!("pull: {} vanished (404), skipping", f.name);
+                return Outcome::Skipped;
+            }
+            // The server asks us to slow down: download nothing more this round,
+            // and the cursor stops here.
+            Err(e) if cloud.failure_kind(&e) == FailureKind::ServerBusy => {
+                log::warn!("download of {} failed, the server is busy: {e}", f.name);
+                return Outcome::Throttled;
+            }
+            Err(e) => {
+                log::warn!("download of {} failed: {e}", f.name);
+                return Outcome::Failed;
+            }
+        };
+
+        let body = match open_file(self.key, &f.name, raw) {
+            OpenResult::Ready(plain) => plain,
+            OpenResult::Unreadable => {
+                log::warn!("pull: skipped unreadable ciphertext {}", f.name);
+                self.inner
+                    .unreadable_ciphertext
+                    .store(true, Ordering::Relaxed);
+                return Outcome::Skipped;
+            }
+        };
+
+        if let Err(e) = merger.merge(name, &body).await {
+            log::warn!("merge of {} failed: {e}", f.name);
+            if name.kind == FileKind::Version {
+                gate.version_file_failed();
+            }
+            return Outcome::Failed;
+        }
+        Outcome::Merged
+    }
+}
+
+/// Result of pulling a single file; determines whether the cursor may advance
+/// past it and whether this dataset continues processing remaining files.
+enum Outcome {
+    /// Merged successfully; the cursor may pass.
+    Merged,
+    /// No merge needed and will not be retried; the cursor may pass.
+    Skipped,
+    /// Failed this round and will retry next round; the cursor stops before
+    /// this file, while remaining files continue.
+    Failed,
+    /// Server is rate-limiting or busy; the cursor stops before this file and
+    /// the rest of this dataset is skipped for this round.
+    Throttled,
 }
 
 /// Per-round version gate shared across datasets (ADR-0024).
