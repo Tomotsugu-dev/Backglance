@@ -841,7 +841,7 @@ async fn pull_does_nothing_without_a_device_id() {
             .unwrap()
     };
     let before = cursors(b.pool.clone()).await;
-    super::pull::pull_locked(&b.engine.inner, &b.engine.cloud(), None)
+    super::pull::PullRound::run(&b.engine.inner, &b.engine.cloud(), None)
         .await
         .unwrap();
 
@@ -889,7 +889,7 @@ async fn pull_uses_default_settings_when_settings_cannot_be_read() {
 
     // sync_now 先推，推的时候读不出设置就报错，所以直接调 pull
     let cloud = b.engine.cloud();
-    super::pull::pull_locked(&b.engine.inner, &cloud, None)
+    super::pull::PullRound::run(&b.engine.inner, &cloud, None)
         .await
         .unwrap();
 

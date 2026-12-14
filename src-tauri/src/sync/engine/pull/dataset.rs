@@ -1,12 +1,188 @@
-//! Pure helpers for pulling a single dataset: ordering files for merge,
-//! filtering files to merge, and computing the next pull cursor.
+//! Single-dataset pull flow: [`PullRound::pull_dataset`] filters the round's
+//! shared file listing, downloads, opens, and merges matching files in order,
+//! and advances the dataset's pull cursor.
 
-use crate::sync::cloud::FileMeta;
+use std::sync::atomic::Ordering;
+
+use super::kinds::Merger;
+use super::PullRound;
+use crate::error::Result;
+use crate::repo::sync_versions;
+use crate::storage::DbPool;
+use crate::sync::cloud::{rewind_cursor, FailureKind, FileMeta};
+use crate::sync::engine::encryption::{open_file, OpenResult};
+use crate::sync::engine::io;
 use crate::sync::file_name::{Dataset, FileKind, FileName};
+
+impl PullRound<'_> {
+    /// Pulls one dataset from the shared `files` listing: merges remote files
+    /// belonging to `dataset` that are newer than `cursor`, advances its cursor,
+    /// and returns the merged [`FileKind`]s.
+    ///
+    /// Records any non-404 version-file download or merge failure on `gate`.
+    /// When `gate` is closed, data files are not merged so the cursor stops
+    /// before them (ADR-0024).
+    pub(super) async fn pull_dataset(
+        &self,
+        dataset: Dataset,
+        cursor: &str,
+        gate: &mut VersionGate,
+    ) -> Result<Vec<FileKind>> {
+        let inner = self.inner;
+        let cloud = self.cloud;
+        let files = &self.files;
+        let merger = Merger::new(&inner.pool, self.mem, &self.settings.ignore_rules);
+        let mut merged: Vec<FileKind> = Vec::new();
+        // Parallel to `files`: `true` once merged or safely skipped for this dataset.
+        let mut handled = vec![false; files.len()];
+
+        let mut behind_checked = false;
+        for i in merge_order(files) {
+            let f = &files[i];
+            let Some(name) = file_to_merge(f, dataset, cursor, &inner.self_id) else {
+                handled[i] = true;
+                continue;
+            };
+            // Version gate (ADR-0024): check once before the first data file (version files are not
+            // gated, and datasets with nothing to merge skip the DB query). Stop if a peer is newer
+            // or a version file failed this round; remaining files stay unhandled so the cursor
+            // stops before them until this device upgrades or reads the version file next round.
+            if name.kind != FileKind::Version && !behind_checked {
+                behind_checked = true;
+                if gate.is_closed(&inner.pool).await? {
+                    break;
+                }
+            }
+
+            match self.pull_file(&merger, f, &name, gate).await {
+                Outcome::Merged => {
+                    handled[i] = true;
+                    merged.push(name.kind);
+                }
+                Outcome::Skipped => handled[i] = true,
+                Outcome::Failed => {}
+                Outcome::Throttled => break,
+            }
+        }
+
+        if let Some(t) = next_cursor(files, &handled) {
+            let t = rewind_cursor(t, cloud.time_precision())?;
+            // Never move this dataset's cursor backward when another dataset is behind.
+            if t.as_str() > cursor {
+                let name = cloud.pull_cursor_name(dataset);
+                io::write_cursor(&inner.pool, &name, &t).await?;
+            }
+        }
+        Ok(merged)
+    }
+
+    /// Downloads, opens, and merges a single file, returning its [`Outcome`].
+    ///
+    /// Records any non-404 version-file download or merge failure on `gate`.
+    async fn pull_file(
+        &self,
+        merger: &Merger<'_>,
+        f: &FileMeta,
+        name: &FileName,
+        gate: &mut VersionGate,
+    ) -> Outcome {
+        let cloud = self.cloud;
+        let downloaded = cloud.download(&f.id).await;
+        // Ignore 404s when marking version files unread: a deleted version file
+        // will keep returning 404 and would otherwise stall sync indefinitely.
+        if let Err(e) = &downloaded {
+            if name.kind == FileKind::Version && !cloud.is_not_found(e) {
+                gate.version_file_failed();
+            }
+        }
+        let raw = match downloaded {
+            Ok(b) => b,
+            // In encrypted mode, skip 404s (e.g. concurrent clears or stale
+            // manifest entries) and advance past them to avoid retrying forever
+            // (ADR-0023).
+            // TODO: unencrypted 404s are still retried per ADR-0008, which can
+            // loop on stale WebDAV manifest entries; update ADR-0008 before
+            // relaxing that case.
+            Err(e) if self.key.is_some() && cloud.is_not_found(&e) => {
+                log::debug!("pull: {} vanished (404), skipping", f.name);
+                return Outcome::Skipped;
+            }
+            // The server asks us to slow down: download nothing more this round,
+            // and the cursor stops here.
+            Err(e) if cloud.failure_kind(&e) == FailureKind::ServerBusy => {
+                log::warn!("download of {} failed, the server is busy: {e}", f.name);
+                return Outcome::Throttled;
+            }
+            Err(e) => {
+                log::warn!("download of {} failed: {e}", f.name);
+                return Outcome::Failed;
+            }
+        };
+
+        let body = match open_file(self.key, &f.name, raw) {
+            OpenResult::Ready(plain) => plain,
+            OpenResult::Unreadable => {
+                log::warn!("pull: skipped unreadable ciphertext {}", f.name);
+                self.inner
+                    .unreadable_ciphertext
+                    .store(true, Ordering::Relaxed);
+                return Outcome::Skipped;
+            }
+        };
+
+        if let Err(e) = merger.merge(name, &body).await {
+            log::warn!("merge of {} failed: {e}", f.name);
+            if name.kind == FileKind::Version {
+                gate.version_file_failed();
+            }
+            return Outcome::Failed;
+        }
+        Outcome::Merged
+    }
+}
+
+/// Result of pulling a single file; determines whether the cursor may advance
+/// past it and whether this dataset continues processing remaining files.
+enum Outcome {
+    /// Merged successfully; the cursor may pass.
+    Merged,
+    /// No merge needed and will not be retried; the cursor may pass.
+    Skipped,
+    /// Failed this round and will retry next round; the cursor stops before
+    /// this file, while remaining files continue.
+    Failed,
+    /// Server is rate-limiting or busy; the cursor stops before this file and
+    /// the rest of this dataset is skipped for this round.
+    Throttled,
+}
+
+/// Per-round version gate shared across datasets (ADR-0024).
+///
+/// When closed, data-file merges are blocked so this device will not merge
+/// files written by a newer client version.
+#[derive(Default)]
+pub(super) struct VersionGate {
+    versions_unread: bool,
+}
+
+impl VersionGate {
+    /// Marks that a peer's version file failed to download or merge this round,
+    /// closing the gate so data merges fail closed until the next round.
+    fn version_file_failed(&mut self) {
+        self.versions_unread = true;
+    }
+
+    /// Returns `true` when the gate is closed and data-file merges must stop:
+    /// either a peer's version file failed this round, or a known peer has a
+    /// higher sync version than this device.
+    async fn is_closed(&self, pool: &DbPool) -> Result<bool> {
+        Ok(self.versions_unread || sync_versions::update_required(pool).await?.is_some())
+    }
+}
 
 /// Returns indices into `files` in merge order: `AppGroups` files come first,
 /// and all other files keep their original relative order.
-pub(super) fn merge_order(files: &[FileMeta]) -> Vec<usize> {
+fn merge_order(files: &[FileMeta]) -> Vec<usize> {
     // Group files go first: `app_group_members.group_id` is a foreign key, so a
     // member merged before its group is rejected, and the cursor then moves past
     // the file for good. Indices are sorted rather than `files` itself because
@@ -27,12 +203,7 @@ pub(super) fn merge_order(files: &[FileMeta]) -> Vec<usize> {
 
 /// Returns the parsed [`FileName`] if `f` should be merged by `dataset`, or
 /// `None` if it can be skipped and passed by the cursor.
-pub(super) fn file_to_merge(
-    f: &FileMeta,
-    dataset: Dataset,
-    cursor: &str,
-    self_id: &str,
-) -> Option<FileName> {
+fn file_to_merge(f: &FileMeta, dataset: Dataset, cursor: &str, self_id: &str) -> Option<FileName> {
     // Unknown file name (likely from a newer version): skip and let the cursor pass.
     let name = FileName::parse(&f.name)?;
     // Belongs to another dataset or already merged in an earlier round.
@@ -53,7 +224,7 @@ pub(super) fn file_to_merge(
 ///
 /// `handled[i]` corresponds to `files[i]` and is `true` when the cursor may
 /// pass that file.
-pub(super) fn next_cursor<'f>(files: &'f [FileMeta], handled: &[bool]) -> Option<&'f str> {
+fn next_cursor<'f>(files: &'f [FileMeta], handled: &[bool]) -> Option<&'f str> {
     // The next list asks for files modified after the cursor, so it may only move
     // past handled files, and only to a time strictly before the first unhandled
     // one: a failed file sharing that time would never be listed again.
