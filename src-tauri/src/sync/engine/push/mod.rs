@@ -5,21 +5,9 @@
 //! decide the optional datasets. Deleting sessions from a screen-memory day may
 //! not change the fingerprint, so the outbox marks that day dirty.
 //!
-//! Each kind of file has a submodule that reads its whole content from the local
-//! tables. A submodule only reads tables: it does not touch the cloud, the
-//! outbox or the cursors.
+//! The per-kind builders live under `kinds/` behind [`Builder`](kinds::Builder).
 
-mod activities;
-mod ai_summaries;
-mod app_group_members;
-mod app_groups;
-mod app_icons;
-mod categories;
-mod chat;
-mod device_meta;
-mod memory;
-mod site_rules;
-mod super_categories;
+mod kinds;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -38,6 +26,7 @@ use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 use crate::sync::cloud::{CloudBackend, FailureKind};
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 use crate::sync::payload::VersionPayload;
+use kinds::Builder;
 
 const PUSH_BATCH_SIZE: usize = 200;
 
@@ -137,13 +126,15 @@ async fn push_round(
     let mut failed_ids: Vec<i64> = Vec::new();
     let mut last_err: Option<Error> = None;
 
+    let builder = Builder::new(&inner.pool, mem, self_id);
     for (kind, ids) in groups {
         let name = FileName {
             device_id: self_id.to_string(),
             kind: kind.clone(),
         }
         .to_file_name();
-        let content = match build_content(&inner.pool, mem, self_id, &kind)
+        let content = match builder
+            .build(&kind)
             .await
             .and_then(|plain| seal_if_needed(key, &name, plain))
         {
@@ -270,34 +261,6 @@ fn local_date(row: &OutboxRow) -> Option<chrono::NaiveDate> {
     date
 }
 
-/// Builds the whole content of a file the outbox marked dirty, from the tables.
-/// A screen-memory day is built from `mem`. AI summaries and chat do not go
-/// through the outbox; `push_optional` builds them.
-async fn build_content(
-    pool: &DbPool,
-    mem: Option<&MemoryDb>,
-    self_id: &str,
-    kind: &FileKind,
-) -> Result<Vec<u8>> {
-    match kind {
-        FileKind::Activities(date) => activities::build(pool, self_id, &date.to_string()).await,
-        FileKind::Categories => categories::build(pool).await,
-        FileKind::SuperCategories => super_categories::build(pool).await,
-        FileKind::SiteRules => site_rules::build(pool).await,
-        FileKind::DeviceMeta => device_meta::build(pool, self_id).await,
-        FileKind::AppIcons => app_icons::build(pool).await,
-        FileKind::AppGroups => app_groups::build(pool).await,
-        FileKind::AppGroupMembers => app_group_members::build(pool).await,
-        FileKind::Memory(date) => match mem {
-            Some(mem) => memory::build(mem, &date.to_string()).await,
-            None => Err(Error::Other("the memory database is not open".into())),
-        },
-        FileKind::Tombstone | FileKind::AiSummaries | FileKind::Chat | FileKind::Version => {
-            Err(Error::Other(format!("{kind:?} is not an outbox file")))
-        }
-    }
-}
-
 /// 版本文件和上次上传的不一样时上传它（ADR-0024）。文件内容就是推送指纹，所以开关加密、
 /// 清掉推送指纹以后会重传。不加密：没有口令的设备也要读到它。
 async fn publish_version(inner: &Arc<Inner>, cloud: &CloudBackend) -> Result<()> {
@@ -370,15 +333,16 @@ async fn push_optional(
         return Ok(());
     }
 
+    let builder = Builder::new(&inner.pool, mem, self_id);
     for dataset in super::enabled_datasets(cfg, mem.is_some()) {
         let res = match dataset {
             // The outbox drives these; push_round uploads them.
             Dataset::Core | Dataset::SiteRules | Dataset::SuperCategories => continue,
             // publish_version 每轮开头上传。
             Dataset::Version => continue,
-            Dataset::AiSummaries => push_ai_summaries(inner, cloud, key).await,
-            Dataset::Chat => push_chat(inner, cloud, key, mem.expect("gated")).await,
-            Dataset::Memory => push_memory(inner, cloud, key, mem.expect("gated")).await,
+            Dataset::AiSummaries => push_ai_summaries(inner, cloud, key, &builder).await,
+            Dataset::Chat => push_chat(inner, cloud, key, &builder).await,
+            Dataset::Memory => push_memory(inner, cloud, key, &builder).await,
         };
         if let Err(e) = res {
             log::warn!("push {} 失败: {e}", dataset.name());
@@ -409,13 +373,14 @@ async fn push_ai_summaries(
     inner: &Arc<Inner>,
     cloud: &CloudBackend,
     key: Option<&SyncKey>,
+    builder: &Builder<'_>,
 ) -> Result<()> {
-    let watermark = ai_summaries::fingerprint(&inner.pool).await?;
+    let watermark = builder.fingerprint(Dataset::AiSummaries).await?;
     let name = cloud.push_fingerprint_name(Dataset::AiSummaries);
     if io::read_cursor(&inner.pool, &name).await? == watermark {
         return Ok(());
     }
-    let content = ai_summaries::build(&inner.pool).await?;
+    let content = builder.build(&FileKind::AiSummaries).await?;
     upload(inner, cloud, key, FileKind::AiSummaries, content).await?;
     io::write_cursor(&inner.pool, &name, &watermark).await?;
     log::info!("push ai_summaries: uploaded");
@@ -426,14 +391,14 @@ async fn push_chat(
     inner: &Arc<Inner>,
     cloud: &CloudBackend,
     key: Option<&SyncKey>,
-    mem: &MemoryDb,
+    builder: &Builder<'_>,
 ) -> Result<()> {
-    let watermark = chat::fingerprint(mem).await?;
+    let watermark = builder.fingerprint(Dataset::Chat).await?;
     let name = cloud.push_fingerprint_name(Dataset::Chat);
     if io::read_cursor(&inner.pool, &name).await? == watermark {
         return Ok(());
     }
-    let content = chat::build(mem).await?;
+    let content = builder.build(&FileKind::Chat).await?;
     upload(inner, cloud, key, FileKind::Chat, content).await?;
     io::write_cursor(&inner.pool, &name, &watermark).await?;
     log::info!("push chat: uploaded");
@@ -444,9 +409,9 @@ async fn push_memory(
     inner: &Arc<Inner>,
     cloud: &CloudBackend,
     key: Option<&SyncKey>,
-    mem: &MemoryDb,
+    builder: &Builder<'_>,
 ) -> Result<()> {
-    let watermark = memory::fingerprint(mem).await?;
+    let watermark = builder.fingerprint(Dataset::Memory).await?;
     let name = cloud.push_fingerprint_name(Dataset::Memory);
     let prev = io::read_cursor(&inner.pool, &name).await?;
     if prev == watermark || watermark.is_empty() {
@@ -455,14 +420,15 @@ async fn push_memory(
     // TODO: the fingerprint is written only after the last day, so one failed
     // day makes the next round upload every day again. The first push sends
     // every day, so a rate-limited server gets the same uploads each round.
-    let days = memory::changed_days(mem, prev).await?;
+    let days = builder.changed_memory_days(prev).await?;
     for day in &days {
         let Ok(date) = day.parse::<chrono::NaiveDate>() else {
             log::warn!("push memory: local_date {day:?} is not a date, skipped");
             continue;
         };
-        let content = memory::build(mem, day).await?;
-        upload(inner, cloud, key, FileKind::Memory(date), content).await?;
+        let kind = FileKind::Memory(date);
+        let content = builder.build(&kind).await?;
+        upload(inner, cloud, key, kind, content).await?;
     }
     io::write_cursor(&inner.pool, &name, &watermark).await?;
     if !days.is_empty() {
@@ -558,7 +524,8 @@ mod tests {
             })
             .await
             .unwrap();
-        let bytes = build_content(&pool, None, TEST_SELF_ID, &FileKind::SuperCategories)
+        let bytes = Builder::new(&pool, None, TEST_SELF_ID)
+            .build(&FileKind::SuperCategories)
             .await
             .unwrap();
         let rows: Vec<SuperCategoryPayload> = serde_json::from_slice(&bytes).unwrap();
