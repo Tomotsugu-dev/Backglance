@@ -264,6 +264,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn gecko_browser_aliases_map_to_canonical_browse_apps() {
+        for (raw, canonical) in [
+            ("firefox-esr", "Firefox"),
+            ("zen", "Zen Browser"),
+            ("zen.exe", "Zen Browser"),
+            ("zen-browser", "Zen Browser"),
+            ("app.zen_browser.zen", "Zen Browser"),
+            ("librewolf.exe", "LibreWolf"),
+            ("io.gitlab.librewolf-community", "LibreWolf"),
+            ("waterfox.exe", "Waterfox"),
+            ("net.waterfox.waterfox", "Waterfox"),
+            ("floorp.exe", "Floorp"),
+            ("one.ablaze.floorp", "Floorp"),
+            ("tor browser.exe", "Tor Browser"),
+        ] {
+            assert_eq!(lookup_canonical(raw), Some(canonical), "{raw}");
+            assert_eq!(
+                crate::repo::builtin_categories::match_builtin_category(canonical),
+                Some("browse"),
+                "canonical {canonical} must match browse"
+            );
+        }
+    }
+
     /// 测 [`pair_existing`]：把两个跨 OS 别名（默认 solo 组）合并到 canonical 组。
     /// 别名表已嵌入二进制：`Code` 和 `Code.exe` 都映射到 `"Visual Studio Code"`。
     #[tokio::test]

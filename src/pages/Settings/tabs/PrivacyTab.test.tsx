@@ -7,6 +7,10 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import zhCN from "../../../i18n/locales/zh-CN.json";
 
 // node 环境没有 Tauri；设置也不从后端读，直接给一份空的关键词
+let mockPlatform: string = "windows";
+vi.mock("@tauri-apps/plugin-os", () => ({
+  platform: () => mockPlatform,
+}));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: () => Promise.resolve(null),
 }));
@@ -55,5 +59,23 @@ describe("PrivacyTab", () => {
     const screenshotsAt = html.indexOf(">只跳过截图<");
     expect(nothingAt).toBeGreaterThanOrEqual(0);
     expect(screenshotsAt).toBeGreaterThan(nothingAt);
+  });
+
+  it("hides Firefox Accessibility row on non-macOS", () => {
+    mockPlatform = "windows";
+    const html = render();
+    expect(html).not.toContain(zhCN.settings.privacy.browser.firefoxAccessLabel);
+    expect(html).not.toContain(zhCN.settings.privacy.browser.firefoxAccessOpen);
+  });
+
+  it("renders Firefox Accessibility row and button on macOS", () => {
+    mockPlatform = "macos";
+    try {
+      const html = render();
+      expect(html).toContain(zhCN.settings.privacy.browser.firefoxAccessLabel);
+      expect(html).toContain(zhCN.settings.privacy.browser.firefoxAccessOpen);
+    } finally {
+      mockPlatform = "windows";
+    }
   });
 });

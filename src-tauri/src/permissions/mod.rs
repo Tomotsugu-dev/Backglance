@@ -17,6 +17,14 @@ mod stub_impl {
     pub fn ensure_screen_recording() -> super::ScreenRecordingState {
         super::ScreenRecordingState::Granted
     }
+
+    pub fn is_accessibility_granted() -> bool {
+        true
+    }
+
+    pub fn open_accessibility_settings() -> crate::error::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -43,4 +51,15 @@ pub enum ScreenRecordingState {
 /// 返回值 = 当前最终的状态。
 pub fn ensure_screen_recording() -> ScreenRecordingState {
     imp::ensure_screen_recording()
+}
+
+/// Returns whether Accessibility permission is granted on macOS (always `true` elsewhere).
+pub fn is_accessibility_granted() -> bool {
+    imp::is_accessibility_granted()
+}
+
+/// Opens macOS Accessibility settings (and prompts/registers Backglance once if not yet granted).
+/// No-op on other platforms.
+pub fn open_accessibility_settings() -> crate::error::Result<()> {
+    imp::open_accessibility_settings()
 }

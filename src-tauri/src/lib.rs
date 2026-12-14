@@ -314,6 +314,8 @@ pub fn run() {
             commands::gnome_extension::get_gnome_extension_status,
             #[cfg(target_os = "linux")]
             commands::gnome_extension::enable_gnome_extension,
+            commands::permissions::get_accessibility_permission,
+            commands::permissions::open_accessibility_settings,
             // --- data: 报表查询 ---
             commands::data::get_day_hours,
             commands::data::get_day_apps,

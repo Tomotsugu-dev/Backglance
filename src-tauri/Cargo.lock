@@ -1859,6 +1859,7 @@ dependencies = [
  "auto-launch",
  "base64 0.22.1",
  "chrono",
+ "core-foundation-sys",
  "dirs 5.0.1",
  "env_logger",
  "fast_image_resize",
