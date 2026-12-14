@@ -1,24 +1,17 @@
-//! Pull: merges the files other devices wrote to the cloud into the local
-//! database.
+//! Pulls remote sync files written by other devices and merges them into the
+//! local databases.
 //!
-//! Every `merge` must be idempotent: the cursor stops before the first file
-//! that failed, so the files merged after it are merged again next round.
+//! Each round lists cloud files once, processes enabled datasets in order
+//! (version dataset first; ADR-0024), advances per-dataset cursors, and purges
+//! newly-private data. Per-file-kind merges live under `kinds/` behind [`Merger`].
+//!
+//! # Invariants
+//!
+//! Every per-kind `merge` must be idempotent: a dataset's cursor stops strictly
+//! before the first failed or unhandled file, so files merged after it are
+//! merged again on the next round.
 
-mod activities;
-mod ai_summaries;
-mod app_group_members;
-mod app_groups;
-mod app_icons;
-mod categories;
-mod chat;
-mod device_meta;
-mod memory;
-mod site_rules;
-mod super_categories;
-#[cfg(test)]
-mod test_util;
-mod tombstone;
-mod version;
+mod kinds;
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -38,14 +31,13 @@ use crate::repo::sync_versions;
 use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::cloud::{rewind_cursor, CloudBackend, FailureKind};
 use crate::sync::file_name::{Dataset, FileKind, FileName};
+use kinds::Merger;
 
-/// Turns the contents of one sync file into rows waiting to be merged.
+/// Deserializes a JSON-array sync file into rows of `T`.
 ///
-/// The whole body is not a JSON array → return an error, no rows at all.
-/// A single element does not fit `T` → log it, drop it, carry on.
-///
-/// Dropping is permanent. The split is there so one bad row cannot stall the
-/// whole file.
+/// Returns an error if the top-level body is not a JSON array. Individual
+/// elements that fail to deserialize into `T` are logged and permanently
+/// dropped so one bad row cannot stall the whole file.
 fn parse_rows<T: serde::de::DeserializeOwned>(kind: &'static str, body: &[u8]) -> Result<Vec<T>> {
     let arr: Vec<Value> =
         serde_json::from_slice(body).map_err(|e| Error::SyncParse { kind, source: e })?;
@@ -59,11 +51,12 @@ fn parse_rows<T: serde::de::DeserializeOwned>(kind: &'static str, body: &[u8]) -
     Ok(out)
 }
 
-/// Timestamps are fixed-format RFC3339 forced to UTC, so comparing the strings
-/// is comparing the times; there is nothing to parse.
+/// Returns `true` if no local row exists or `new` is strictly newer than the
+/// local `updated_at` returned by `select_updated_at_sql`.
 ///
-/// Strictly `>`: on equal timestamps the local row wins. That is what keeps two
-/// devices pulling from each other from overwriting one another in circles.
+/// Timestamps are fixed-format UTC RFC3339 strings, so lexicographical
+/// comparison matches chronological order. Ties favor the local row (`>`) so
+/// two peers do not overwrite each other in circles.
 fn is_remote_newer<P: rusqlite::Params>(
     conn: &rusqlite::Connection,
     select_updated_at_sql: &str,
@@ -79,7 +72,18 @@ fn is_remote_newer<P: rusqlite::Params>(
     })
 }
 
-/// 在调用方已持有 `flush_gate` 并确认登录的前提下，执行一轮 pull。
+/// Runs one pull round: lists remote files once for all enabled datasets,
+/// merges each dataset in order (version dataset first; ADR-0024), advances
+/// cursors, and purges newly-private data if classification rules changed.
+///
+/// Returns `Ok(())` immediately if `inner.self_id` is empty (uninitialized).
+///
+/// # Preconditions
+///
+/// - Caller holds `Inner::flush_gate` (non-reentrant; keeps `cloud` and `key`
+///   fixed for the round).
+/// - Credentials are ready via [`CloudBackend::ensure_credential`], and `key`
+///   comes from this round's encryption preparation.
 pub(super) async fn pull_locked(
     inner: &Arc<Inner>,
     cloud: &CloudBackend,
@@ -90,13 +94,13 @@ pub(super) async fn pull_locked(
         log::debug!("sync pull skipped: self_id is empty (device not initialized)");
         return Ok(());
     }
-    // Settings: pull reads the optional-dataset switches and the ignore rules.
-    // Settings that cannot be read count as the defaults: every switch off.
+    // Read optional-dataset switches and ignore rules; fall back to defaults
+    // (all optional datasets off) if settings cannot be loaded.
     let cfg = crate::repo::settings::load(&inner.pool)
         .await
         .unwrap_or_default();
-    // Take the memory database once for this round. It can be turned off during the round, so a
-    // second `get` could disagree with the datasets chosen here
+    // Snapshot the memory database handle once; if it closes mid-round, a second
+    // lookup could disagree with the datasets enabled here.
     let mem = inner.mem.get();
     let mut streams: Vec<(Dataset, String)> = Vec::new();
     for dataset in super::enabled_datasets(&cfg, mem.is_some()) {
@@ -104,8 +108,8 @@ pub(super) async fn pull_locked(
         streams.push((dataset, io::read_cursor(&inner.pool, &name).await?));
     }
 
-    // One listing per round for all the running streams; each stream then
-    // takes the files after its own cursor.
+    // List cloud files once for all enabled datasets; each dataset then filters
+    // for files newer than its own cursor.
     let cursors: Vec<(Dataset, &str)> = streams
         .iter()
         .map(|(dataset, cursor)| (*dataset, cursor.as_str()))
@@ -116,7 +120,8 @@ pub(super) async fn pull_locked(
     }
 
     let mut merged: Vec<FileKind> = Vec::new();
-    // 版本流排第一个：它有版本文件没读成功，后面的流就都知道（ADR-0024）。
+    // The version dataset runs first; if any peer's version file fails to load,
+    // subsequent datasets observe `versions_unread` and stop merging (ADR-0024).
     let mut versions_unread = false;
     for (dataset, cursor) in &streams {
         merged.extend(
@@ -138,23 +143,23 @@ pub(super) async fn pull_locked(
     if !merged.is_empty() {
         log::info!("sync pull done, merged {} remote files", merged.len());
     }
-    let rules_merged = merged.iter().any(|kind| {
+    let should_purge_private = merged.iter().any(|kind| {
         matches!(
             kind,
             FileKind::AppGroups | FileKind::AppGroupMembers | FileKind::SiteRules
         )
     });
-    if rules_merged {
+    if should_purge_private {
         purge_private(inner, self_id).await?;
     }
     Ok(())
 }
 
-/// Deletes the data that is now in the `private` category. Merged app groups and website rules
-/// may have made an app or a website private.
+/// Purges local data newly classified under the `private` category after
+/// merging app groups or website rules.
 async fn purge_private(inner: &Arc<Inner>, self_id: &str) -> Result<()> {
-    // Not the defaults when settings cannot be read, as above: the default screenshot folder is
-    // empty, so deleting screenshots would delete in the wrong place.
+    // Propagate settings errors instead of falling back to defaults: an empty
+    // default screenshot path would target the wrong directory.
     let root = crate::repo::settings::load(&inner.pool)
         .await?
         .screenshot_path;
@@ -172,10 +177,13 @@ async fn purge_private(inner: &Arc<Inner>, self_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Merges the files of one stream: those it owns, newer than its cursor, and
-/// written by another device. Returns the kinds of the files it merged.
+/// Pulls one dataset from the shared `files` listing: merges remote files
+/// belonging to `dataset` that are newer than `cursor`, advances its cursor,
+/// and returns the merged [`FileKind`]s.
 ///
-/// 有别的设备的版本文件没读成功时设上 `versions_unread`；它设上了，本流就不合并数据文件。
+/// Sets `versions_unread` if a peer's version file fails to download (other
+/// than 404) or merge; when set, data files are skipped so the cursor stops
+/// before them (ADR-0024).
 #[allow(clippy::too_many_arguments)]
 async fn pull_stream(
     inner: &Arc<Inner>,
@@ -189,8 +197,9 @@ async fn pull_stream(
     ignore_rules: &[IgnoreRule],
     versions_unread: &mut bool,
 ) -> Result<Vec<FileKind>> {
+    let merger = Merger::new(&inner.pool, mem, ignore_rules);
     let mut merged: Vec<FileKind> = Vec::new();
-    // One flag per file: merged, or not this stream's to merge.
+    // Parallel to `files`: `true` once merged or safely skipped for this dataset.
     let mut handled = vec![false; files.len()];
 
     // Group files go first: `app_group_members.group_id` is a foreign key, so a
@@ -214,27 +223,28 @@ async fn pull_stream(
     let mut behind_checked = false;
     for &i in &order {
         let f = &files[i];
-        let Some(FileName { device_id, kind }) = FileName::parse(&f.name) else {
-            // A file name this version does not know is not ours to merge; let the cursor pass it.
+        let Some(name) = FileName::parse(&f.name) else {
+            // Unknown file name (likely from a newer version): skip and let the cursor pass.
             handled[i] = true;
             continue;
         };
-        // Another stream's file, or one this stream merged in an earlier round:
-        // nothing to do, but its cursor may pass.
-        if kind.dataset() != dataset || f.modified_time.as_str() <= cursor {
+        // Belongs to another dataset or already merged in an earlier round.
+        if name.kind.dataset() != dataset || f.modified_time.as_str() <= cursor {
             handled[i] = true;
             continue;
         }
         // This device's own files are never merged: its rows are the originals. Its
         // own tombstone in particular must not be: removing this device while keeping
         // local data uploads one, and applying it would delete that data here.
-        if device_id == self_id {
+        if name.device_id == self_id {
             handled[i] = true;
             continue;
         }
-        // 版本文件合并完，本机落后就停（ADR-0024）：剩下的文件不合并，拉取进度停在它们前面，
-        // 更新以后再合并。版本文件没读全时不知道落没落后，同样停，下一轮再读。
-        if kind != FileKind::Version && !behind_checked {
+        // Version gate (ADR-0024): check once before the first data file (version files are not
+        // gated, and datasets with nothing to merge skip the DB query). Stop if a peer is newer
+        // or a version file failed this round; remaining files stay unhandled so the cursor
+        // stops before them until this device upgrades or reads the version file next round.
+        if name.kind != FileKind::Version && !behind_checked {
             behind_checked = true;
             if *versions_unread || sync_versions::update_required(&inner.pool).await?.is_some() {
                 break;
@@ -242,17 +252,21 @@ async fn pull_stream(
         }
 
         let downloaded = cloud.download(&f.id).await;
-        // 不在了的版本文件不算：它会一直 404，算进去同步就一直停着。
+        // Ignore 404s when marking version files unread: a deleted version file
+        // will keep returning 404 and would otherwise stall sync indefinitely.
         if let Err(e) = &downloaded {
-            if kind == FileKind::Version && !cloud.is_not_found(e) {
+            if name.kind == FileKind::Version && !cloud.is_not_found(e) {
                 *versions_unread = true;
             }
         }
         let raw = match downloaded {
             Ok(b) => b,
-            // TODO: 没开加密时 404 不放行。WebDAV 上别的设备清空过自己的目录以后，它的 manifest
-            // 里留下的旧条目会让这里每轮重下。ADR-0008 定的是下载失败就重试，要改先改那条决定。
-            // 加密模式下遇到 404（如并发清空或旧 manifest 残留条目）：跳过并允许游标越过，避免死循环重下（ADR-0023）
+            // In encrypted mode, skip 404s (e.g. concurrent clears or stale
+            // manifest entries) and advance past them to avoid retrying forever
+            // (ADR-0023).
+            // TODO: unencrypted 404s are still retried per ADR-0008, which can
+            // loop on stale WebDAV manifest entries; update ADR-0008 before
+            // relaxing that case.
             Err(e) if key.is_some() && cloud.is_not_found(&e) => {
                 log::debug!("pull: {} vanished (404), skipping", f.name);
                 handled[i] = true;
@@ -280,43 +294,15 @@ async fn pull_stream(
             }
         };
 
-        let res = match &kind {
-            FileKind::DeviceMeta => device_meta::merge(&inner.pool, &device_id, &body).await,
-            FileKind::Activities(local_date) => {
-                activities::merge(
-                    &inner.pool,
-                    &device_id,
-                    &local_date.to_string(),
-                    &body,
-                    ignore_rules,
-                )
-                .await
-            }
-            FileKind::Categories => categories::merge(&inner.pool, &body).await,
-            FileKind::SuperCategories => super_categories::merge(&inner.pool, &body).await,
-            FileKind::SiteRules => site_rules::merge(&inner.pool, &body).await,
-            FileKind::AppIcons => app_icons::merge(&inner.pool, &body).await,
-            FileKind::AppGroups => app_groups::merge(&inner.pool, &body).await,
-            FileKind::AppGroupMembers => app_group_members::merge(&inner.pool, &body).await,
-            FileKind::AiSummaries => ai_summaries::merge(&inner.pool, &body).await,
-            FileKind::Chat => chat::merge(mem.expect("gated"), &body).await,
-            FileKind::Memory(local_date) => {
-                let mem = mem.expect("gated");
-                let day = local_date.to_string();
-                memory::merge(&inner.pool, mem, &device_id, &day, &body).await
-            }
-            FileKind::Tombstone => tombstone::merge(&inner.pool, &device_id, &body).await,
-            FileKind::Version => version::merge(&inner.pool, &device_id, &body).await,
-        };
-        if let Err(e) = res {
+        if let Err(e) = merger.merge(&name, &body).await {
             log::warn!("merge of {} failed: {e}", f.name);
-            if kind == FileKind::Version {
+            if name.kind == FileKind::Version {
                 *versions_unread = true;
             }
             continue;
         }
         handled[i] = true;
-        merged.push(kind);
+        merged.push(name.kind);
     }
 
     // The next list asks for files modified after the cursor, so it may only move
@@ -339,7 +325,7 @@ async fn pull_stream(
         .last();
     if let Some(t) = cursor_advance {
         let t = rewind_cursor(&t, cloud.time_precision())?;
-        // Keep this stream's progress when another stream is behind.
+        // Never move this dataset's cursor backward when another dataset is behind.
         if t.as_str() > cursor {
             let name = cloud.pull_cursor_name(dataset);
             io::write_cursor(&inner.pool, &name, &t).await?;

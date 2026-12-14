@@ -815,6 +815,98 @@ async fn flush_pull_cursor_stops_at_failed_file() {
     );
 }
 
+/// 本机还没有设备 id：pull 什么都不做，不合并，也不记进度。
+#[tokio::test]
+async fn pull_does_nothing_without_a_device_id() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    insert_sealed(&a, "Code", Local::now(), 30).await;
+    a.engine.sync_now().await.unwrap();
+
+    let b = make_device("", drive).await;
+    let cursors = |pool: DbPool| async move {
+        pool.0
+            .call(|conn| {
+                let mut stmt = conn
+                    .prepare("SELECT entity, last_pulled_at FROM sync_cursor ORDER BY entity")
+                    .db()?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .db()?
+                    .collect::<rusqlite::Result<Vec<(String, String)>>>()
+                    .db()?;
+                Ok(rows)
+            })
+            .await
+            .unwrap()
+    };
+    let before = cursors(b.pool.clone()).await;
+    super::pull::pull_locked(&b.engine.inner, &b.engine.cloud(), None)
+        .await
+        .unwrap();
+
+    assert_eq!(count_for_device(&b, "device-a").await, 0);
+    assert_eq!(cursors(b.pool.clone()).await, before);
+}
+
+/// 设置读不出来：pull 按默认值走，可选数据集算关着，核心数据照常合并。
+#[tokio::test]
+async fn pull_uses_default_settings_when_settings_cannot_be_read() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let b = make_device("device-b", drive.clone()).await;
+    enable_ai_summaries_sync(&a).await;
+    insert_sealed(&a, "Code", Local::now(), 30).await;
+    a.pool
+        .0
+        .call(|conn| {
+            conn.execute(
+                "INSERT INTO ai_summaries(source, local_date, segment_idx, label, start_hour,
+                                          end_hour, content, model, status, error, generated_at)
+                 VALUES ('daily','2026-07-05',0,'上午',9,12,'A 的日报','m','ok',NULL,
+                         '2026-07-05T10:00:00Z')",
+                [],
+            )
+            .db()
+        })
+        .await
+        .unwrap();
+    a.engine.sync_now().await.unwrap();
+    assert!(drive
+        .find_by_name("device.device-a.ai_summaries.json")
+        .await
+        .unwrap()
+        .is_some());
+
+    // B 打开过 AI 总结同步，之后设置那一行丢了
+    enable_ai_summaries_sync(&b).await;
+    b.pool
+        .0
+        .call(|conn| conn.execute("DELETE FROM settings_store", []).db())
+        .await
+        .unwrap();
+    assert!(crate::repo::settings::load(&b.pool).await.is_err());
+
+    // sync_now 先推，推的时候读不出设置就报错，所以直接调 pull
+    let cloud = b.engine.cloud();
+    super::pull::pull_locked(&b.engine.inner, &cloud, None)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        count_for_device(&b, "device-a").await,
+        1,
+        "核心数据照常合并"
+    );
+    assert_eq!(ai_summary_count(&b).await, 0, "AI 总结算关着");
+    let ai_cursor = cloud.pull_cursor_name(Dataset::AiSummaries);
+    assert_eq!(
+        super::io::read_cursor(&b.pool, &ai_cursor).await.unwrap(),
+        "1970-01-01T00:00:00Z",
+        "没有记下 AI 总结的进度"
+    );
+}
+
 /// Test 4：跑完 Test 1 的 setup 后连续 sync_now 多次，两端 DB 行 hash 不变。
 /// 钉死"不重复 INSERT、不重复 DELETE、cursor 不抖"。
 #[tokio::test]
@@ -1185,6 +1277,102 @@ async fn pull_purges_private_data_after_merging_groups() {
     b.engine.sync_now().await.unwrap();
 
     assert_eq!(count_for_device(&b, "device-a").await, 0, "从 A 拉来的 Tor");
+    assert_eq!(count_for_device(&b, "device-b").await, 1, "只剩 B 的 Code");
+}
+
+/// 这一轮只合并到分组文件、成员文件没变：分组改成隐私，照样删掉这个应用的数据。
+#[tokio::test]
+async fn pull_purges_private_data_after_merging_only_app_groups() {
+    let drive = Arc::new(InMemoryDriveStore::default());
+    let a = make_device("device-a", Arc::clone(&drive)).await;
+    let b = make_device("device-b", Arc::clone(&drive)).await;
+    let captured = Local::now();
+    insert_sealed(&a, "Tor", captured, 30).await;
+    insert_sealed(&b, "Tor", captured, 30).await;
+    insert_sealed(&b, "Code", captured, 30).await;
+    // A 先建好 Tor 的分组和成员。updated_at 是秒级、合并用严格 `>`：把分组的时间拨回过去，
+    // 后面改分类时就不会和它落在同一秒
+    crate::repo::app_groups::ensure_group(&a.pool, "Tor")
+        .await
+        .unwrap();
+    a.pool
+        .0
+        .call(|conn| {
+            conn.execute(
+                "UPDATE app_groups SET updated_at = '2026-01-01T00:00:00Z'
+                  WHERE id = (SELECT group_id FROM app_group_members WHERE process_name = 'Tor')",
+                [],
+            )
+            .db()
+        })
+        .await
+        .unwrap();
+    a.engine.sync_now().await.unwrap();
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(count_for_device(&b, "device-a").await, 1);
+
+    crate::repo::categories::assign_app(&a.pool, "Tor", "private")
+        .await
+        .unwrap();
+    a.engine.sync_now().await.unwrap();
+    // B 这一轮要合并的只有分组文件：成员文件在 B 的游标之前
+    let cursor = super::io::read_cursor(&b.pool, "drive_files")
+        .await
+        .unwrap();
+    let groups = drive
+        .find_by_name("device.device-a.app_groups.json")
+        .await
+        .unwrap()
+        .unwrap();
+    let members = drive
+        .find_by_name("device.device-a.app_group_members.json")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(groups.modified_time > cursor);
+    assert!(members.modified_time <= cursor);
+    b.engine.sync_now().await.unwrap();
+
+    assert_eq!(count_for_device(&b, "device-a").await, 0, "从 A 拉来的 Tor");
+    assert_eq!(count_for_device(&b, "device-b").await, 1, "只剩 B 的 Code");
+}
+
+/// 这一轮只合并到网站规则文件：网站设成隐私，照样删掉这个网站的数据。
+#[tokio::test]
+async fn pull_purges_private_data_after_merging_only_site_rules() {
+    let drive = Arc::new(InMemoryDriveStore::default());
+    let a = make_device("device-a", Arc::clone(&drive)).await;
+    let b = make_device("device-b", Arc::clone(&drive)).await;
+    // 先交换一次版本文件，下面 B 那一轮就只拉到网站规则
+    a.engine.sync_now().await.unwrap();
+    b.engine.sync_now().await.unwrap();
+    let captured = Local::now();
+    let visit = insert_sealed(&b, "Chrome", captured, 30).await;
+    b.pool
+        .0
+        .call(move |conn| {
+            conn.execute(
+                "UPDATE activities SET url_host = 'example.com' WHERE id = ?1",
+                [visit],
+            )
+            .db()
+        })
+        .await
+        .unwrap();
+    insert_sealed(&b, "Code", captured, 30).await;
+
+    crate::repo::site_rules::set(&a.pool, "example.com", "private")
+        .await
+        .unwrap();
+    a.engine.sync_now().await.unwrap();
+    for name in [
+        "device.device-a.app_groups.json",
+        "device.device-a.app_group_members.json",
+    ] {
+        assert!(drive.find_by_name(name).await.unwrap().is_none(), "{name}");
+    }
+    b.engine.sync_now().await.unwrap();
+
     assert_eq!(count_for_device(&b, "device-b").await, 1, "只剩 B 的 Code");
 }
 
@@ -2378,6 +2566,103 @@ async fn webdav_a_busy_server_ends_the_round() {
     dav.fail_gets_under(None).await;
     b.engine.sync_now().await.unwrap();
     assert_eq!(count_for_device(&b, "device-a").await, 2);
+}
+
+/// A 推上去昨天、今天两个日文件，返回服务器、B 和这两个文件的路径。
+///
+/// 同一份清单里的文件都报清单的时间，清单按路径排序，所以列表里昨天的在今天前面。
+async fn webdav_peer_with_two_day_files() -> (Arc<FakeDav>, TestDevice, String, String) {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("device-a", dav.clone()).await;
+    let b = make_webdav_device("device-b", dav.clone()).await;
+    let today = Local::now();
+    let yesterday = today - Duration::days(1);
+    insert_sealed(&a, "Code", yesterday, 30).await;
+    insert_sealed(&a, "Code", today, 30).await;
+    a.engine.sync_now().await.unwrap();
+    (
+        dav,
+        b,
+        webdav_day_file("device-a", yesterday),
+        webdav_day_file("device-a", today),
+    )
+}
+
+/// 调用记录里第 `from` 条往后、A 的日文件的 GET 路径。
+async fn day_file_gets_since(dav: &FakeDav, from: usize) -> Vec<String> {
+    gets_since(dav, from)
+        .await
+        .into_iter()
+        .filter(|path| path.starts_with("device-a/activities/"))
+        .collect()
+}
+
+/// 同一时间的两个文件，前一个合并了、后一个下载失败：游标不能记到这个时间，下一轮重下后一个。
+#[tokio::test]
+async fn webdav_cursor_stays_before_a_failed_file_with_the_same_time() {
+    let (dav, b, yesterday, today) = webdav_peer_with_two_day_files().await;
+
+    dav.fail_gets_under(Some((today.as_str(), 500))).await;
+    let from = dav.calls().await.len();
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(
+        day_file_gets_since(&dav, from).await,
+        vec![yesterday, today]
+    );
+    assert_eq!(count_for_device(&b, "device-a").await, 1, "昨天的合并了");
+    let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
+    assert_eq!(
+        super::io::read_cursor(&b.pool, &core_cursor).await.unwrap(),
+        "1970-01-01T00:00:00Z",
+        "合并了的昨天和失败的今天同一时间：游标不动"
+    );
+
+    dav.fail_gets_under(None).await;
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(
+        count_for_device(&b, "device-a").await,
+        2,
+        "下一轮补上今天的"
+    );
+}
+
+/// 服务器忙（503）：这个数据集排在后面的文件这一轮不再下载，下一轮补上。
+#[tokio::test]
+async fn webdav_a_busy_server_stops_the_rest_of_the_dataset() {
+    let (dav, b, yesterday, _today) = webdav_peer_with_two_day_files().await;
+
+    dav.fail_gets_under(Some((yesterday.as_str(), 503))).await;
+    let from = dav.calls().await.len();
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(day_file_gets_since(&dav, from).await, vec![yesterday]);
+    assert_eq!(count_for_device(&b, "device-a").await, 0);
+
+    dav.fail_gets_under(None).await;
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(count_for_device(&b, "device-a").await, 2);
+}
+
+/// 别的下载失败（500）只跳过这一个文件：这个数据集排在后面的文件这一轮照常下载、合并。
+#[tokio::test]
+async fn webdav_a_failed_download_does_not_stop_the_rest_of_the_dataset() {
+    let (dav, b, yesterday, today) = webdav_peer_with_two_day_files().await;
+
+    dav.fail_gets_under(Some((yesterday.as_str(), 500))).await;
+    let from = dav.calls().await.len();
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(
+        day_file_gets_since(&dav, from).await,
+        vec![yesterday, today]
+    );
+    assert_eq!(count_for_device(&b, "device-a").await, 1, "今天的合并了");
+
+    dav.fail_gets_under(None).await;
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(
+        count_for_device(&b, "device-a").await,
+        2,
+        "下一轮补上昨天的"
+    );
 }
 
 /// #280：上传连续失败 10 轮（失败是「下一轮可能自己好」的那类，这里用 500），这几行算进
@@ -3673,6 +3958,42 @@ async fn encryption_skips_tampered_renamed_and_missing_files_on_drive_and_webdav
     );
 }
 
+/// 解不开的密文跳过，游标照样越过它。
+#[tokio::test]
+async fn an_unreadable_file_does_not_hold_the_cursor_back() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let b = make_device("device-b", drive.clone()).await;
+    a.engine
+        .enable_encryption("unreadable-cursor-passphrase".into())
+        .await
+        .unwrap();
+    let today = Local::now();
+    insert_sealed(&a, "Secret", today, 60).await;
+    a.engine.sync_now().await.unwrap();
+    let name = format!(
+        "device.device-a.activities.{}.ndjson",
+        today.format("%Y-%m-%d")
+    );
+    let sealed = drive
+        .find_by_name(&name)
+        .await
+        .unwrap()
+        .expect("A 的日文件");
+
+    // B 没开加密，解不开 A 的日文件
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(count_for_device(&b, "device-a").await, 0);
+    assert!(b.engine.status().await.encryption.has_unreadable_ciphertext);
+    let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
+    let cursor = super::io::read_cursor(&b.pool, &core_cursor).await.unwrap();
+    assert!(
+        cursor >= sealed.modified_time,
+        "游标 {cursor} 应越过解不开的 {}",
+        sealed.modified_time
+    );
+}
+
 /// 切换云端后端无缝保持加密；移除设备时按本机密钥加密墓碑，同口令设备可解密生效。
 #[tokio::test]
 async fn encryption_survives_backend_switch_and_seals_tombstone() {
@@ -3987,6 +4308,51 @@ async fn a_version_file_that_fails_to_download_stops_merging_for_the_round() {
     b.engine.sync_now().await.unwrap();
     assert!(b.engine.status().await.update_required.is_some());
     assert_eq!(count_for_device(&b, "device-a").await, 0);
+}
+
+/// 版本文件下载到了却合并失败：这一轮哪个数据集的数据文件都不合并，下一轮版本合并了再合并（ADR-0024）。
+#[tokio::test]
+async fn a_version_file_that_fails_to_merge_stops_merging_for_the_round() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let b = make_device("device-b", drive.clone()).await;
+    insert_sealed(&a, "Code", Local::now(), 60).await;
+    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+        .await
+        .unwrap();
+    a.engine.sync_now().await.unwrap();
+
+    // B 记不下别的设备的版本：合并版本文件时写 sync_versions 失败
+    b.pool
+        .0
+        .call(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER sync_versions_fail BEFORE INSERT ON sync_versions
+                 BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+            )
+            .db()
+        })
+        .await
+        .unwrap();
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(
+        count_for_device(&b, "device-a").await,
+        0,
+        "版本没合并，不合并"
+    );
+    assert!(
+        !has_site_rule(&b.pool, "example.com").await,
+        "别的流也不合并"
+    );
+
+    b.pool
+        .0
+        .call(|conn| conn.execute_batch("DROP TRIGGER sync_versions_fail").db())
+        .await
+        .unwrap();
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(count_for_device(&b, "device-a").await, 1);
+    assert!(has_site_rule(&b.pool, "example.com").await);
 }
 
 /// WebDAV 上版本文件这一轮回 503：网站规则这些别的流也不合并，下一轮读到版本再合并（ADR-0024）。
