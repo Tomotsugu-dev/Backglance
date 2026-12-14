@@ -11,6 +11,7 @@
 //! before the first failed or unhandled file, so files merged after it are
 //! merged again on the next round.
 
+mod dataset;
 mod kinds;
 
 use std::path::Path;
@@ -26,7 +27,8 @@ use crate::memory::MemoryDb;
 use crate::repo::purge::{purge, PurgeReport, PurgeTarget};
 use crate::repo::sync_versions;
 use crate::sync::cloud::{rewind_cursor, CloudBackend, FailureKind};
-use crate::sync::file_name::{Dataset, FileKind, FileName};
+use crate::sync::file_name::{Dataset, FileKind};
+use dataset::{file_to_merge, merge_order, next_cursor};
 use kinds::Merger;
 
 /// Runs one pull round: lists remote files once for all enabled datasets,
@@ -159,44 +161,13 @@ async fn pull_stream(
     // Parallel to `files`: `true` once merged or safely skipped for this dataset.
     let mut handled = vec![false; files.len()];
 
-    // Group files go first: `app_group_members.group_id` is a foreign key, so a
-    // member merged before its group is rejected, and the cursor then moves past
-    // the file for good. Indices are sorted rather than `files` itself because
-    // `handled[i]` must stay in the list order the cursor is computed from.
-    let order: Vec<usize> = {
-        let rank = |name: &str| -> u8 {
-            match FileName::parse(name) {
-                Some(FileName {
-                    kind: FileKind::AppGroups,
-                    ..
-                }) => 0,
-                _ => 1,
-            }
-        };
-        let mut idx: Vec<usize> = (0..files.len()).collect();
-        idx.sort_by_key(|&i| rank(&files[i].name));
-        idx
-    };
     let mut behind_checked = false;
-    for &i in &order {
+    for i in merge_order(files) {
         let f = &files[i];
-        let Some(name) = FileName::parse(&f.name) else {
-            // Unknown file name (likely from a newer version): skip and let the cursor pass.
+        let Some(name) = file_to_merge(f, dataset, cursor, self_id) else {
             handled[i] = true;
             continue;
         };
-        // Belongs to another dataset or already merged in an earlier round.
-        if name.kind.dataset() != dataset || f.modified_time.as_str() <= cursor {
-            handled[i] = true;
-            continue;
-        }
-        // This device's own files are never merged: its rows are the originals. Its
-        // own tombstone in particular must not be: removing this device while keeping
-        // local data uploads one, and applying it would delete that data here.
-        if name.device_id == self_id {
-            handled[i] = true;
-            continue;
-        }
         // Version gate (ADR-0024): check once before the first data file (version files are not
         // gated, and datasets with nothing to merge skip the DB query). Stop if a peer is newer
         // or a version file failed this round; remaining files stay unhandled so the cursor
@@ -262,26 +233,8 @@ async fn pull_stream(
         merged.push(name.kind);
     }
 
-    // The next list asks for files modified after the cursor, so it may only move
-    // past handled files, and only to a time strictly before the first unhandled
-    // one: a failed file sharing that time would never be listed again.
-    let first_unhandled_time = files
-        .iter()
-        .zip(handled.iter())
-        .find(|(_, ok)| !**ok)
-        .map(|(f, _)| f.modified_time.clone());
-    let cursor_advance = files
-        .iter()
-        .zip(handled.iter())
-        .take_while(|(_, ok)| **ok)
-        .map(|(f, _)| f.modified_time.clone())
-        .filter(|t| match &first_unhandled_time {
-            Some(fu) => t.as_str() < fu.as_str(),
-            None => true,
-        })
-        .last();
-    if let Some(t) = cursor_advance {
-        let t = rewind_cursor(&t, cloud.time_precision())?;
+    if let Some(t) = next_cursor(files, &handled) {
+        let t = rewind_cursor(t, cloud.time_precision())?;
         // Never move this dataset's cursor backward when another dataset is behind.
         if t.as_str() > cursor {
             let name = cloud.pull_cursor_name(dataset);
