@@ -8,6 +8,7 @@ use super::kinds::Merger;
 use super::PullRound;
 use crate::error::Result;
 use crate::repo::sync_versions;
+use crate::storage::DbPool;
 use crate::sync::cloud::{rewind_cursor, FailureKind, FileMeta};
 use crate::sync::engine::encryption::{open_file, OpenResult};
 use crate::sync::engine::io;
@@ -18,14 +19,14 @@ impl PullRound<'_> {
     /// belonging to `dataset` that are newer than `cursor`, advances its cursor,
     /// and returns the merged [`FileKind`]s.
     ///
-    /// Sets `versions_unread` if a peer's version file fails to download (other
-    /// than 404) or merge; when set, data files are skipped so the cursor stops
+    /// Records any non-404 version-file download or merge failure on `gate`.
+    /// When `gate` is closed, data files are not merged so the cursor stops
     /// before them (ADR-0024).
     pub(super) async fn pull_dataset(
         &self,
         dataset: Dataset,
         cursor: &str,
-        versions_unread: &mut bool,
+        gate: &mut VersionGate,
     ) -> Result<Vec<FileKind>> {
         let inner = self.inner;
         let cloud = self.cloud;
@@ -48,8 +49,7 @@ impl PullRound<'_> {
             // stops before them until this device upgrades or reads the version file next round.
             if name.kind != FileKind::Version && !behind_checked {
                 behind_checked = true;
-                if *versions_unread || sync_versions::update_required(&inner.pool).await?.is_some()
-                {
+                if gate.is_closed(&inner.pool).await? {
                     break;
                 }
             }
@@ -59,7 +59,7 @@ impl PullRound<'_> {
             // will keep returning 404 and would otherwise stall sync indefinitely.
             if let Err(e) = &downloaded {
                 if name.kind == FileKind::Version && !cloud.is_not_found(e) {
-                    *versions_unread = true;
+                    gate.version_file_failed();
                 }
             }
             let raw = match downloaded {
@@ -100,7 +100,7 @@ impl PullRound<'_> {
             if let Err(e) = merger.merge(&name, &body).await {
                 log::warn!("merge of {} failed: {e}", f.name);
                 if name.kind == FileKind::Version {
-                    *versions_unread = true;
+                    gate.version_file_failed();
                 }
                 continue;
             }
@@ -117,6 +117,30 @@ impl PullRound<'_> {
             }
         }
         Ok(merged)
+    }
+}
+
+/// Per-round version gate shared across datasets (ADR-0024).
+///
+/// When closed, data-file merges are blocked so this device will not merge
+/// files written by a newer client version.
+#[derive(Default)]
+pub(super) struct VersionGate {
+    versions_unread: bool,
+}
+
+impl VersionGate {
+    /// Marks that a peer's version file failed to download or merge this round,
+    /// closing the gate so data merges fail closed until the next round.
+    fn version_file_failed(&mut self) {
+        self.versions_unread = true;
+    }
+
+    /// Returns `true` when the gate is closed and data-file merges must stop:
+    /// either a peer's version file failed this round, or a known peer has a
+    /// higher sync version than this device.
+    async fn is_closed(&self, pool: &DbPool) -> Result<bool> {
+        Ok(self.versions_unread || sync_versions::update_required(pool).await?.is_some())
     }
 }
 

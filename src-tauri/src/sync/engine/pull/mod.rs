@@ -27,6 +27,7 @@ use crate::repo::purge::{purge, PurgeReport, PurgeTarget};
 use crate::repo::settings::Settings;
 use crate::sync::cloud::{CloudBackend, FileMeta};
 use crate::sync::file_name::{Dataset, FileKind};
+use dataset::VersionGate;
 
 /// Shared context for all datasets in a single pull round, constructed by
 /// [`Self::run`] after loading settings and listing remote files.
@@ -95,15 +96,11 @@ impl<'a> PullRound<'a> {
         };
 
         let mut merged: Vec<FileKind> = Vec::new();
-        // The version dataset runs first; if any peer's version file fails to load,
-        // subsequent datasets observe `versions_unread` and stop merging (ADR-0024).
-        let mut versions_unread = false;
+        // The version dataset runs first; once any version file fails to load, the
+        // gate closes and later datasets merge nothing (ADR-0024).
+        let mut gate = VersionGate::default();
         for (dataset, cursor) in &streams {
-            merged.extend(
-                round
-                    .pull_dataset(*dataset, cursor, &mut versions_unread)
-                    .await?,
-            );
+            merged.extend(round.pull_dataset(*dataset, cursor, &mut gate).await?);
         }
         if !merged.is_empty() {
             log::info!("sync pull done, merged {} remote files", merged.len());
