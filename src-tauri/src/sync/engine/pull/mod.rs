@@ -17,60 +17,17 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use rusqlite::OptionalExtension;
-use serde_json::Value;
-
 use super::encryption::{open_file, OpenResult, SyncKey};
 use super::io;
 use super::Inner;
 use crate::capture::ignore::IgnoreRule;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::memory::MemoryDb;
 use crate::repo::purge::{purge, PurgeReport, PurgeTarget};
 use crate::repo::sync_versions;
-use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::cloud::{rewind_cursor, CloudBackend, FailureKind};
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 use kinds::Merger;
-
-/// Deserializes a JSON-array sync file into rows of `T`.
-///
-/// Returns an error if the top-level body is not a JSON array. Individual
-/// elements that fail to deserialize into `T` are logged and permanently
-/// dropped so one bad row cannot stall the whole file.
-fn parse_rows<T: serde::de::DeserializeOwned>(kind: &'static str, body: &[u8]) -> Result<Vec<T>> {
-    let arr: Vec<Value> =
-        serde_json::from_slice(body).map_err(|e| Error::SyncParse { kind, source: e })?;
-    let mut out = Vec::with_capacity(arr.len());
-    for (idx, v) in arr.into_iter().enumerate() {
-        match serde_json::from_value::<T>(v) {
-            Ok(row) => out.push(row),
-            Err(e) => log::warn!("{kind}: row {idx} dropped, does not parse: {e}"),
-        }
-    }
-    Ok(out)
-}
-
-/// Returns `true` if no local row exists or `new` is strictly newer than the
-/// local `updated_at` returned by `select_updated_at_sql`.
-///
-/// Timestamps are fixed-format UTC RFC3339 strings, so lexicographical
-/// comparison matches chronological order. Ties favor the local row (`>`) so
-/// two peers do not overwrite each other in circles.
-fn is_remote_newer<P: rusqlite::Params>(
-    conn: &rusqlite::Connection,
-    select_updated_at_sql: &str,
-    key: P,
-    new: &str,
-) -> rusqlite::Result<bool> {
-    let cur: Option<String> = conn
-        .query_row(select_updated_at_sql, key, |r| r.get(0))
-        .optional()?;
-    Ok(match cur {
-        None => true,
-        Some(c) => new > c.as_str(),
-    })
-}
 
 /// Runs one pull round: lists remote files once for all enabled datasets,
 /// merges each dataset in order (version dataset first; ADR-0024), advances
@@ -332,49 +289,4 @@ async fn pull_stream(
         }
     }
     Ok(merged)
-}
-
-/// Hands every record in the file to `apply`, which writes it to the local
-/// table, one transaction per record: a record that fails halfway leaves
-/// nothing behind. Otherwise its `updated_at` would already match the file, the
-/// next pull of the same file would skip the record, and the unwritten part
-/// would never be written.
-///
-/// A record overwrites the local row only when its `updated_at` is later than
-/// the local row's; otherwise the local row stays. That comparison is `apply`'s
-/// job; this function compares no timestamps.
-///
-/// A record for which `pk_for_log` returns `None` is skipped and never written.
-///
-/// `apply` cannot capture anything (it must be `Copy`): it is sent to the
-/// database thread once per record.
-async fn merge_lww_simple<T, F>(
-    pool: &DbPool,
-    entity: &'static str,
-    body: &[u8],
-    pk_for_log: impl Fn(&T) -> Option<String>,
-    apply: F,
-) -> Result<()>
-where
-    T: serde::de::DeserializeOwned + Send + 'static,
-    F: Fn(&rusqlite::Transaction, T) -> rusqlite::Result<()> + Send + Sync + Copy + 'static,
-{
-    let rows: Vec<T> = parse_rows(entity, body)?;
-    for row in rows {
-        let Some(label) = pk_for_log(&row) else {
-            continue;
-        };
-        let res = pool
-            .0
-            .call(move |conn| {
-                let tx = conn.transaction().db()?;
-                apply(&tx, row).db()?;
-                tx.commit().db()
-            })
-            .await;
-        if let Err(e) = res {
-            log::warn!("{entity} {label}: merge failed: {e}");
-        }
-    }
-    Ok(())
 }

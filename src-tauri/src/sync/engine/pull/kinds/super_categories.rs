@@ -1,6 +1,6 @@
 use rusqlite::OptionalExtension;
 
-use super::merge_lww_simple;
+use super::lww::merge_lww_simple;
 use crate::error::Result;
 use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
 use crate::storage::DbPool;
