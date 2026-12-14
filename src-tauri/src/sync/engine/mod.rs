@@ -365,7 +365,7 @@ impl SyncEngine {
             return Err(e);
         }
         clear_reupload_if_empty(&self.inner.pool).await;
-        if let Err(e) = pull::pull_locked(&self.inner, &cloud, key.as_ref()).await {
+        if let Err(e) = pull::PullRound::run(&self.inner, &cloud, key.as_ref()).await {
             record_round_failure(&self.inner, "pull", &e).await;
             return Err(e);
         }
@@ -495,7 +495,8 @@ async fn run_loop(inner: Arc<Inner>) {
                             Some(t) => now - t >= pull_every,
                         };
                         if should_pull {
-                            if let Err(e) = pull::pull_locked(&inner, &cloud, key.as_ref()).await {
+                            if let Err(e) = pull::PullRound::run(&inner, &cloud, key.as_ref()).await
+                            {
                                 record_round_failure(&inner, "pull", &e).await;
                             }
                             last_pull = Some(now);
