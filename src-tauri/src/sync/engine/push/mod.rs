@@ -231,6 +231,11 @@ async fn publish_version(inner: &Arc<Inner>, cloud: &CloudBackend) -> Result<()>
     Ok(())
 }
 
+// TODO: once the pull and push refactor is done, move the optional datasets to the outbox too and
+// remove the fingerprints. Chat history and screen memory get an outbox table in the memory
+// database, written in the same transaction as the data, with one row per day. AI summaries use
+// the outbox in the main database. `read_due_outbox` then no longer needs `without_memory`. Write
+// the design and an ADR first.
 /// 每轮 push 调一次:对启用的数据集做水位线检测,变了才上传。
 /// 单个数据集失败只记 warn(下一轮水位线仍不同会重试),不阻塞其它数据集。
 ///
