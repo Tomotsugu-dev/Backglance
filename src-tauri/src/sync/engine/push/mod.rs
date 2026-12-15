@@ -8,25 +8,23 @@
 //! The per-kind builders live under `kinds/` behind [`Builder`](kinds::Builder).
 
 mod kinds;
+mod outbox;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use serde_json::Value;
-
 use super::encryption::{seal_if_needed, SyncKey};
-use super::io::{self, OutboxRow};
+use super::io;
 use super::Inner;
 use crate::error::{Error, Result};
 use crate::memory::MemoryDb;
-use crate::repo::outbox::OutboxEntity;
 use crate::repo::settings::Settings;
 use crate::repo::sync_versions;
-use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
+use crate::storage::utc_now_rfc3339;
 use crate::sync::cloud::{CloudBackend, FailureKind};
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 use crate::sync::payload::VersionPayload;
 use kinds::Builder;
+use outbox::dirty_files;
 
 const PUSH_BATCH_SIZE: usize = 200;
 
@@ -95,10 +93,9 @@ async fn push_round(
         return Ok(0);
     }
 
-    // 把 outbox 行分组到"脏文件"
-    let (mut groups, mut dropped_ids) = group_outbox(&rows);
+    let (mut files, mut dropped_ids) = dirty_files(&rows);
     let enabled = super::enabled_datasets(&cfg, mem.is_some());
-    groups.retain(|kind, ids| {
+    files.retain(|kind, ids| {
         let on = enabled.contains(&kind.dataset());
         if !on {
             dropped_ids.append(ids);
@@ -113,7 +110,7 @@ async fn push_round(
         io::delete_outbox_rows(&inner.pool, &dropped_ids).await?;
     }
     let dropped = dropped_ids.len();
-    if groups.is_empty() {
+    if files.is_empty() {
         return Ok(dropped);
     }
 
@@ -127,7 +124,7 @@ async fn push_round(
     let mut last_err: Option<Error> = None;
 
     let builder = Builder::new(&inner.pool, mem, self_id);
-    for (kind, ids) in groups {
+    for (kind, ids) in files {
         let name = FileName {
             device_id: self_id.to_string(),
             kind: kind.clone(),
@@ -213,54 +210,6 @@ async fn delete_legacy_cloud_files(inner: &Arc<Inner>, cloud: &CloudBackend) -> 
     Ok(())
 }
 
-/// Outbox 行按它们要重写的文件分组：同一个文件只重写一次。
-/// 返回 (可分组的脏文件映射, 没法分组必须直接 drop 的行 id)。
-/// 没法分组的行如果不删，会在每个 batch 里既进不了 succeeded 也进不了 failed，
-/// 永远留在 outbox（读取按 id ASC，它们还总排在最前面）。
-fn group_outbox(rows: &[OutboxRow]) -> (HashMap<FileKind, Vec<i64>>, Vec<i64>) {
-    let mut groups: HashMap<FileKind, Vec<i64>> = HashMap::new();
-    let mut ungroupable: Vec<i64> = Vec::new();
-    for row in rows {
-        match from_outbox(row) {
-            Some(kind) => groups.entry(kind).or_default().push(row.id),
-            None => ungroupable.push(row.id),
-        }
-    }
-    (groups, ungroupable)
-}
-
-/// Returns the file that `row` marks dirty, or `None` when its entity is
-/// unknown or an activity or memory row has no usable `localDate`.
-fn from_outbox(row: &OutboxRow) -> Option<FileKind> {
-    let Some(entity) = OutboxEntity::parse(&row.entity) else {
-        log::warn!("outbox row {} entity 未知: {}", row.id, row.entity);
-        return None;
-    };
-    let kind = match entity {
-        OutboxEntity::Activity => FileKind::Activities(local_date(row)?),
-        OutboxEntity::Memory => FileKind::Memory(local_date(row)?),
-        OutboxEntity::Category => FileKind::Categories,
-        OutboxEntity::SuperCategory => FileKind::SuperCategories,
-        OutboxEntity::SiteRule => FileKind::SiteRules,
-        OutboxEntity::Device => FileKind::DeviceMeta,
-        OutboxEntity::AppIcon => FileKind::AppIcons,
-        OutboxEntity::AppGroup => FileKind::AppGroups,
-        OutboxEntity::AppGroupMember => FileKind::AppGroupMembers,
-    };
-    Some(kind)
-}
-
-/// Reads which day a day-file row points to: the `localDate` in its payload.
-fn local_date(row: &OutboxRow) -> Option<chrono::NaiveDate> {
-    let date = serde_json::from_str::<Value>(&row.payload)
-        .ok()
-        .and_then(|p| p.get("localDate")?.as_str()?.parse().ok());
-    if date.is_none() {
-        log::warn!("outbox row {} has no usable localDate", row.id);
-    }
-    date
-}
-
 /// 版本文件和上次上传的不一样时上传它（ADR-0024）。文件内容就是推送指纹，所以开关加密、
 /// 清掉推送指纹以后会重传。不加密：没有口令的设备也要读到它。
 async fn publish_version(inner: &Arc<Inner>, cloud: &CloudBackend) -> Result<()> {
@@ -282,34 +231,11 @@ async fn publish_version(inner: &Arc<Inner>, cloud: &CloudBackend) -> Result<()>
     Ok(())
 }
 
-/// 把一张表全量 SELECT 出来 → 每行映射成 `T` → 整体序列化成 JSON 字节。
-///
-// TODO: the list below is out of date: process_paths is no longer synced
-// (ADR-0003), and site_rules and super_categories use this too.
-/// 5 个共享表 (categories / process_paths / app_icons / app_groups /
-/// app_group_members) 的 build_* 函数都是这一模板的实例化。
-async fn build_table_rows<T, F>(pool: &DbPool, sql: &str, map: F) -> Result<Vec<u8>>
-where
-    T: serde::Serialize + Send + 'static,
-    F: Fn(&rusqlite::Row) -> rusqlite::Result<T> + Send + Sync + 'static,
-{
-    // Owned copy so a `format!`-built query can cross into the 'static closure.
-    let sql = sql.to_string();
-    let rows: Vec<T> = pool
-        .0
-        .call(move |conn| {
-            let mut stmt = conn.prepare(&sql).db()?;
-            let rows = stmt
-                .query_map([], |r| map(r))
-                .db()?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .db()?;
-            Ok(rows)
-        })
-        .await?;
-    Ok(serde_json::to_vec(&rows)?)
-}
-
+// TODO: once the pull and push refactor is done, move the optional datasets to the outbox too and
+// remove the fingerprints. Chat history and screen memory get an outbox table in the memory
+// database, written in the same transaction as the data, with one row per day. AI summaries use
+// the outbox in the main database. `read_due_outbox` then no longer needs `without_memory`. Write
+// the design and an ADR first.
 /// 每轮 push 调一次:对启用的数据集做水位线检测,变了才上传。
 /// 单个数据集失败只记 warn(下一轮水位线仍不同会重试),不阻塞其它数据集。
 ///
@@ -443,72 +369,6 @@ mod tests {
     use crate::repo::test_util::{fresh_test_pool, TEST_SELF_ID};
     use crate::sync::payload::SuperCategoryPayload;
 
-    /// 测 [`group_outbox`]：同一 local_date 的 5 条 outbox 应塌成 1 个
-    /// `FileKind::Activities(date)` 键，5 个 row id 全部进 value。
-    /// 防"push 把同一天 ndjson 重写 5 次"的回归（早期 bug 引起 Drive quota 抖动）。
-    #[test]
-    fn group_outbox_collapses_same_local_date() {
-        let make_row = |id: i64, date: &str| OutboxRow {
-            id,
-            entity: "activity".into(),
-            payload: serde_json::json!({ "localDate": date }).to_string(),
-        };
-        let rows = vec![
-            make_row(1, "2026-05-15"),
-            make_row(2, "2026-05-15"),
-            make_row(3, "2026-05-15"),
-            make_row(4, "2026-05-15"),
-            make_row(5, "2026-05-15"),
-        ];
-        let (groups, ungroupable) = group_outbox(&rows);
-
-        assert_eq!(
-            groups.len(),
-            1,
-            "5 行同一 local_date 应只产生 1 个 FileKind"
-        );
-        assert!(ungroupable.is_empty(), "合法行不应进 ungroupable");
-        let ids = groups
-            .get(&FileKind::Activities("2026-05-15".parse().unwrap()))
-            .expect("Activities key should exist");
-        let mut ids = ids.clone();
-        ids.sort();
-        assert_eq!(
-            ids,
-            vec![1, 2, 3, 4, 5],
-            "所有 5 个 outbox row id 都应进入 value"
-        );
-    }
-
-    /// 不同 local_date 的 outbox 行应进入不同的 FileKind 桶。
-    #[test]
-    fn group_outbox_splits_different_local_dates() {
-        let make_row = |id: i64, date: &str| OutboxRow {
-            id,
-            entity: "activity".into(),
-            payload: serde_json::json!({ "localDate": date }).to_string(),
-        };
-        let rows = vec![
-            make_row(1, "2026-05-15"),
-            make_row(2, "2026-05-16"),
-            make_row(3, "2026-05-15"),
-        ];
-        let (groups, ungroupable) = group_outbox(&rows);
-        assert_eq!(groups.len(), 2);
-        assert!(ungroupable.is_empty(), "合法行不应进 ungroupable");
-        let mut d1 = groups
-            .get(&FileKind::Activities("2026-05-15".parse().unwrap()))
-            .unwrap()
-            .clone();
-        d1.sort();
-        assert_eq!(d1, vec![1, 3]);
-        let d2 = groups
-            .get(&FileKind::Activities("2026-05-16".parse().unwrap()))
-            .unwrap()
-            .clone();
-        assert_eq!(d2, vec![2]);
-    }
-
     #[tokio::test]
     async fn build_super_categories_exports_rows_with_tombstones() {
         let pool = fresh_test_pool().await;
@@ -534,30 +394,5 @@ mod tests {
             .any(|r| r.id == "work" && r.deleted_at.is_none()));
         let gone = rows.iter().find(|r| r.id == "zz").unwrap();
         assert_eq!(gone.deleted_at.as_deref(), Some("2026-06-01T00:00:00Z"));
-    }
-
-    /// 每种 outbox 行都要找得到它要重写的文件。找不到的行会被当成认不出的删掉，改动就丢了。
-    #[test]
-    fn every_outbox_entity_maps_to_a_file_kind() {
-        for entity in OutboxEntity::ALL {
-            let row = OutboxRow {
-                id: 1,
-                entity: entity.as_str().into(),
-                payload: serde_json::json!({ "localDate": "2026-05-15" }).to_string(),
-            };
-            assert!(from_outbox(&row).is_some(), "{entity:?} 没有对应的文件");
-        }
-    }
-
-    #[test]
-    fn group_outbox_routes_super_category() {
-        let rows = vec![OutboxRow {
-            id: 1,
-            entity: "super_category".into(),
-            payload: "{}".into(),
-        }];
-        let (groups, bad) = group_outbox(&rows);
-        assert!(bad.is_empty());
-        assert_eq!(groups.get(&FileKind::SuperCategories), Some(&vec![1]));
     }
 }
