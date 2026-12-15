@@ -13,10 +13,14 @@ const FAILED_AFTER_ATTEMPTS: i64 = 8;
 const RETRY_BASE_SECS: i64 = 5;
 const RETRY_MAX_SECS: i64 = 60 * 60;
 
+/// A due row from `sync_outbox` with only the columns push needs.
 #[derive(Debug, Clone)]
 pub(super) struct OutboxRow {
+    /// Primary key in `sync_outbox`, used to delete or bump retry after push.
     pub(super) id: i64,
+    /// Entity name (parsed as [`OutboxEntity`]; unknown rows are dropped).
     pub(super) entity: String,
+    /// JSON metadata—never uploaded directly; only `localDate` is read for day files.
     pub(super) payload: String,
 }
 
