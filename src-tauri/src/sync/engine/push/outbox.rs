@@ -7,11 +7,10 @@ use serde_json::Value;
 
 use super::PushRound;
 use crate::error::{Error, Result};
-use crate::repo::outbox::OutboxEntity;
+use crate::repo::outbox::{self, OutboxEntity, OutboxRow};
 use crate::storage::utc_now_rfc3339;
 use crate::sync::cloud::FailureKind;
 use crate::sync::engine::enabled_datasets;
-use crate::sync::engine::io::{self, OutboxRow};
 use crate::sync::file_name::FileKind;
 
 const PUSH_BATCH_SIZE: usize = 200;
@@ -27,7 +26,7 @@ impl PushRound<'_> {
         // rows in the outbox until the database works again. Do not read them now: they would fill
         // the batch and hold back the other rows
         let keep_memory = self.settings.sync_screen_memory && self.mem.is_none();
-        let rows = io::read_due_outbox(&inner.pool, PUSH_BATCH_SIZE, keep_memory).await?;
+        let rows = outbox::read_due(&inner.pool, PUSH_BATCH_SIZE, keep_memory).await?;
         if rows.is_empty() {
             return Ok(0);
         }
@@ -46,7 +45,7 @@ impl PushRound<'_> {
         // take places in each batch, and keep "pending" on the Devices page from going
         // down.
         if !dropped_ids.is_empty() {
-            io::delete_outbox_rows(&inner.pool, &dropped_ids).await?;
+            outbox::delete(&inner.pool, &dropped_ids).await?;
         }
         let dropped = dropped_ids.len();
         if files.is_empty() {
@@ -92,7 +91,7 @@ impl PushRound<'_> {
         }
 
         if !succeeded_ids.is_empty() {
-            io::delete_outbox_rows(&inner.pool, &succeeded_ids).await?;
+            outbox::delete(&inner.pool, &succeeded_ids).await?;
             let mut s = inner.status.write().await;
             s.last_pushed_at = Some(utc_now_rfc3339());
             s.last_error = None;
@@ -103,7 +102,7 @@ impl PushRound<'_> {
             // delays their next try. Any other failure leaves the rows as they
             // are: once the problem is fixed, the next round uploads them.
             if cloud.failure_kind(&e) == FailureKind::Transient {
-                io::bump_outbox_retry(&inner.pool, &failed_ids, &e.to_string()).await?;
+                outbox::bump_retry(&inner.pool, &failed_ids, &e.to_string()).await?;
             }
             return Err(e);
         }

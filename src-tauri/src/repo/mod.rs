@@ -16,6 +16,7 @@ pub mod settings;
 pub mod site_rules;
 pub mod sql;
 pub mod super_categories;
+pub mod sync_cursor;
 pub mod sync_versions;
 pub mod ui_state;
 

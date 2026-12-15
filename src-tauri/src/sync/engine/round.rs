@@ -10,8 +10,9 @@ use super::encryption::{self, SyncKey};
 use super::pull::PullRound;
 use super::push::PushRound;
 use super::status::record_round_failure;
-use super::{io, Inner};
+use super::Inner;
 use crate::error::Result;
+use crate::repo::outbox;
 use crate::repo::settings::{self, Settings};
 use crate::storage::DbPool;
 use crate::sync::cloud::CloudBackend;
@@ -145,8 +146,8 @@ async fn run_background_round(inner: &Arc<Inner>, last_pull: &mut Option<DateTim
 
 /// 若 outbox 与死信均已清零，清理 `On.reupload_total`，避免后续普通同步误显示重传进度条。
 async fn clear_reupload_if_empty(pool: &DbPool) {
-    let pending = io::count_outbox(pool).await.unwrap_or(1);
-    let dead = io::count_dead_letter(pool).await.unwrap_or(1);
+    let pending = outbox::count_pending(pool).await.unwrap_or(1);
+    let dead = outbox::count_dead_letter(pool).await.unwrap_or(1);
     if pending == 0 && dead == 0 {
         if let Err(e) = encryption::clear_reupload_if_done(pool).await {
             log::warn!("sync encryption: clear reupload progress failed: {e}");
