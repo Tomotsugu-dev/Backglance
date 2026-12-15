@@ -4464,7 +4464,7 @@ async fn a_version_file_passed_before_the_upgrade_is_read_on_webdav() {
 
 // ─────────────── 一轮 push ───────────────
 //
-// 直接调 `push_locked` 的用例要看它的返回值，或者这一轮不能跑 pull。
+// 直接调 `PushRound::run` 的用例要看它的返回值，或者这一轮不能跑 pull。
 
 /// 某台设备某天的活动日文件在 Drive 上的名字。
 fn drive_day_file(device_id: &str, day: DateTime<Local>) -> String {
@@ -4513,7 +4513,7 @@ async fn a_push_round_returns_the_rows_it_uploaded_and_dropped() {
     insert_sealed(&a, "Chrome", now, 60).await;
     enqueue_entity(&a, "no_such_entity", "1").await;
 
-    let removed = super::push::push_locked(&a.engine.inner, &a.engine.cloud(), None)
+    let removed = super::push::PushRound::run(&a.engine.inner, &a.engine.cloud(), None)
         .await
         .unwrap();
 
@@ -4551,6 +4551,118 @@ async fn push_keeps_the_memory_fingerprint_when_no_own_session_is_left() {
     );
     let after = drive.find_by_name(name).await.unwrap().unwrap();
     assert_eq!(after.modified_time, uploaded.modified_time, "不传记忆文件");
+}
+
+/// 往记忆库插一条这台设备自己的会话。
+async fn insert_memory_session(dev: &TestDevice, local_date: &str, ended_ts: &str, guid: &str) {
+    let row = [local_date, ended_ts, guid].map(str::to_string);
+    dev.mem
+        .0
+        .call(move |conn| {
+            conn.execute(
+                "INSERT INTO text_sessions(local_date, started_ts, ended_ts, app_id, title, text, guid)
+                 VALUES (?1, 't0', ?2, 'code', '甲', '文字', ?3)",
+                rusqlite::params_from_iter(row),
+            )
+            .db()
+        })
+        .await
+        .unwrap();
+}
+
+/// 云端文件的修改时间：重传一次就变一次。
+async fn uploaded_at(drive: &InMemoryDriveStore, name: &str) -> String {
+    drive
+        .find_by_name(name)
+        .await
+        .unwrap()
+        .unwrap_or_else(|| panic!("{name} 应在云端"))
+        .modified_time
+}
+
+/// 三个可选数据集都传过一次，之后没有新数据：指纹没变，下一轮都不重传。
+#[tokio::test]
+async fn push_skips_the_optional_files_when_nothing_changed() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    queue_an_ai_summary_and_an_activity(&a).await;
+    enable_optional_sync(&a).await;
+    crate::ai::features::chat::store::create_conversation(&a.mem, "测试会话")
+        .await
+        .unwrap();
+    insert_memory_session(&a, "2026-07-05", "t1", "g1").await;
+    let names = [
+        "device.device-a.ai_summaries.json",
+        "device.device-a.chat.json",
+        "device.device-a.memory.2026-07-05.ndjson",
+    ];
+    let cloud = a.engine.cloud();
+
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
+        .await
+        .unwrap();
+    let mut first = Vec::new();
+    for name in names {
+        first.push(uploaded_at(&drive, name).await);
+    }
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
+        .await
+        .unwrap();
+
+    for (name, first) in names.into_iter().zip(first) {
+        assert_eq!(uploaded_at(&drive, name).await, first, "{name} 不重传");
+    }
+}
+
+/// 屏幕记忆一天一个文件：新会话在 07-06，只重传 07-06，07-05 不动。
+#[tokio::test]
+async fn push_uploads_only_the_memory_days_that_changed() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    enable_optional_sync(&a).await;
+    insert_memory_session(&a, "2026-07-05", "t1", "g1").await;
+    insert_memory_session(&a, "2026-07-06", "t2", "g2").await;
+    let cloud = a.engine.cloud();
+    let day_5 = "device.device-a.memory.2026-07-05.ndjson";
+    let day_6 = "device.device-a.memory.2026-07-06.ndjson";
+
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
+        .await
+        .unwrap();
+    let (first_5, first_6) = (
+        uploaded_at(&drive, day_5).await,
+        uploaded_at(&drive, day_6).await,
+    );
+    insert_memory_session(&a, "2026-07-06", "t3", "g3").await;
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
+        .await
+        .unwrap();
+
+    assert_eq!(uploaded_at(&drive, day_5).await, first_5, "07-05 不重传");
+    assert_ne!(uploaded_at(&drive, day_6).await, first_6, "07-06 重传");
+}
+
+/// 有一天的 `local_date` 不是日期：只跳过这一天，别的天照常上传，指纹照样记下。
+#[tokio::test]
+async fn push_skips_a_memory_day_that_is_not_a_date() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    enable_optional_sync(&a).await;
+    // 按日期排，坏的一天排在前面：它要是让推送停下，后面那天就传不上去
+    insert_memory_session(&a, "2026-07", "t1", "g1").await;
+    insert_memory_session(&a, "2026-07-05", "t2", "g2").await;
+    let cloud = a.engine.cloud();
+
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
+        .await
+        .unwrap();
+
+    uploaded_at(&drive, "device.device-a.memory.2026-07-05.ndjson").await;
+    let fingerprint = cloud.push_fingerprint_name(Dataset::Memory);
+    assert_eq!(
+        super::io::read_cursor(&a.pool, &fingerprint).await.unwrap(),
+        "t2"
+    );
 }
 
 /// 一轮 push 传上去了活动、图标文件生成不了：这一轮报错，manifest 文件照样写，
@@ -4647,7 +4759,7 @@ async fn webdav_a_failed_legacy_cleanup_does_not_stop_the_push_and_runs_again() 
     dav.fail_gets_under(Some(("manifest.device-b.json", 500)))
         .await;
     let from = dav.calls().await.len();
-    super::push::push_locked(&a.engine.inner, &cloud, None)
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .expect("清理失败不影响上传");
     assert!(read_b_manifest_since(&dav, from).await);
@@ -4659,7 +4771,7 @@ async fn webdav_a_failed_legacy_cleanup_does_not_stop_the_push_and_runs_again() 
 
     dav.fail_gets_under(None).await;
     let from = dav.calls().await.len();
-    super::push::push_locked(&a.engine.inner, &cloud, None)
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .unwrap();
     assert!(
@@ -4668,7 +4780,7 @@ async fn webdav_a_failed_legacy_cleanup_does_not_stop_the_push_and_runs_again() 
     );
 
     let from = dav.calls().await.len();
-    super::push::push_locked(&a.engine.inner, &cloud, None)
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .unwrap();
     assert!(
@@ -4791,7 +4903,7 @@ async fn a_failed_optional_dataset_does_not_stop_the_outbox_files() {
     let captured = queue_an_ai_summary_and_an_activity(&a).await;
 
     drive.fail_next_upserts(1);
-    super::push::push_locked(&a.engine.inner, &a.engine.cloud(), None)
+    super::push::PushRound::run(&a.engine.inner, &a.engine.cloud(), None)
         .await
         .expect("这一轮算成功");
 
@@ -4821,12 +4933,12 @@ async fn a_failed_ai_summaries_upload_is_retried_next_round() {
     let cloud = a.engine.cloud();
 
     drive.fail_next_upserts(1);
-    super::push::push_locked(&a.engine.inner, &cloud, None)
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .unwrap();
     assert!(drive.find_by_name(name).await.unwrap().is_none());
 
-    super::push::push_locked(&a.engine.inner, &cloud, None)
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .unwrap();
     assert!(drive.find_by_name(name).await.unwrap().is_some());
@@ -4861,7 +4973,7 @@ async fn a_file_that_cannot_be_built_does_not_stop_the_other_files() {
             insert_sealed(&a, "Code", *day, 30).await;
         }
 
-        let err = super::push::push_locked(&a.engine.inner, &cloud, None)
+        let err = super::push::PushRound::run(&a.engine.inner, &cloud, None)
             .await
             .expect_err("图标文件生成不了，这一轮报错");
 
