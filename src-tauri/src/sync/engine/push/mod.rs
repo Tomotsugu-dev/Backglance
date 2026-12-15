@@ -22,7 +22,7 @@ use crate::memory::MemoryDb;
 use crate::repo::outbox::OutboxEntity;
 use crate::repo::settings::Settings;
 use crate::repo::sync_versions;
-use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
+use crate::storage::utc_now_rfc3339;
 use crate::sync::cloud::{CloudBackend, FailureKind};
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 use crate::sync::payload::VersionPayload;
@@ -280,34 +280,6 @@ async fn publish_version(inner: &Arc<Inner>, cloud: &CloudBackend) -> Result<()>
     cloud.upsert_by_name(&name, content.as_bytes()).await?;
     io::write_cursor(&inner.pool, &fingerprint, &content).await?;
     Ok(())
-}
-
-/// 把一张表全量 SELECT 出来 → 每行映射成 `T` → 整体序列化成 JSON 字节。
-///
-// TODO: the list below is out of date: process_paths is no longer synced
-// (ADR-0003), and site_rules and super_categories use this too.
-/// 5 个共享表 (categories / process_paths / app_icons / app_groups /
-/// app_group_members) 的 build_* 函数都是这一模板的实例化。
-async fn build_table_rows<T, F>(pool: &DbPool, sql: &str, map: F) -> Result<Vec<u8>>
-where
-    T: serde::Serialize + Send + 'static,
-    F: Fn(&rusqlite::Row) -> rusqlite::Result<T> + Send + Sync + 'static,
-{
-    // Owned copy so a `format!`-built query can cross into the 'static closure.
-    let sql = sql.to_string();
-    let rows: Vec<T> = pool
-        .0
-        .call(move |conn| {
-            let mut stmt = conn.prepare(&sql).db()?;
-            let rows = stmt
-                .query_map([], |r| map(r))
-                .db()?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .db()?;
-            Ok(rows)
-        })
-        .await?;
-    Ok(serde_json::to_vec(&rows)?)
 }
 
 /// 每轮 push 调一次:对启用的数据集做水位线检测,变了才上传。
