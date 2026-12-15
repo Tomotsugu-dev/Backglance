@@ -16,6 +16,7 @@ mod io;
 mod paused;
 mod pull;
 mod push;
+mod round;
 mod status;
 
 #[cfg(test)]
@@ -28,35 +29,14 @@ pub use status::SyncStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::error::{Error, Result};
-use crate::repo::settings::Settings;
 use crate::repo::sync_versions;
 use crate::storage::DbPool;
 use crate::sync::cloud::CloudBackend;
-use crate::sync::file_name::Dataset;
-use encryption::SyncKey;
 use inner::Inner;
-use status::record_round_failure;
-
-/// Sets `sync_in_flight` while it lives and clears it when dropped, early
-/// returns included.
-struct InFlightGuard<'a>(&'a std::sync::atomic::AtomicBool);
-
-impl<'a> InFlightGuard<'a> {
-    fn set(flag: &'a std::sync::atomic::AtomicBool) -> Self {
-        flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        Self(flag)
-    }
-}
-
-impl Drop for InFlightGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
-}
+use round::{enabled_datasets, run_loop, Round};
 
 /// The sync engine's public handle. One instance per process, registered with
 /// `app.manage(Arc::new(SyncEngine::new))`.
@@ -208,38 +188,14 @@ impl SyncEngine {
         {
             return Err(Error::InvalidInput("同步已在进行中"));
         }
-        let _in_flight = InFlightGuard::set(&self.inner.sync_in_flight);
         // Clear the previous error, or the UI keeps showing it after a success.
-        self.inner.status.write().await.last_error = None;
+        self.clear_last_error().await;
 
-        // 整轮持有 flush_gate，确保 prepare_round、push、pull 使用同一个云后端与密钥。
-        let _gate = self.inner.flush_gate.lock().await;
-        let cloud = self.inner.cloud();
-        match cloud.ensure_credential().await {
-            Ok(true) => {}
-            Ok(false) => return Ok(()),
-            Err(e) => {
-                record_round_failure(&self.inner, "push", &e).await;
-                return Err(e);
-            }
-        }
-        let key = match encryption::prepare_round(&self.inner, &cloud).await {
-            Ok(key) => key,
-            Err(e) => {
-                record_round_failure(&self.inner, "encryption", &e).await;
-                return Err(e);
-            }
+        let Some(round) = Round::begin(&self.inner).await? else {
+            return Ok(());
         };
-        if let Err(e) = drain_push_locked(&self.inner, &cloud, key.as_ref()).await {
-            record_round_failure(&self.inner, "push", &e).await;
-            return Err(e);
-        }
-        clear_reupload_if_empty(&self.inner.pool).await;
-        if let Err(e) = pull::PullRound::run(&self.inner, &cloud, key.as_ref()).await {
-            record_round_failure(&self.inner, "pull", &e).await;
-            return Err(e);
-        }
-        Ok(())
+        while round.push().await? > 0 {}
+        round.pull().await
     }
 
     /// Resets every row that has failed and makes it due now, then runs a round
@@ -269,148 +225,5 @@ impl SyncEngine {
             self.inner.wake.notify_one();
         }
         Ok(())
-    }
-}
-
-async fn run_loop(inner: Arc<Inner>) {
-    let mut last_pull: Option<DateTime<Utc>> = None;
-    loop {
-        // While paused, this round neither pushes nor pulls.
-        let paused = crate::repo::settings::load(&inner.pool)
-            .await
-            .is_ok_and(|c| c.sync_paused);
-        if !paused {
-            let _in_flight = InFlightGuard::set(&inner.sync_in_flight);
-            let _gate = inner.flush_gate.lock().await;
-            let cloud = inner.cloud();
-            let signed_in = match cloud.ensure_credential().await {
-                Ok(v) => v,
-                Err(e) => {
-                    record_round_failure(&inner, "push", &e).await;
-                    false
-                }
-            };
-
-            if signed_in {
-                match encryption::prepare_round(&inner, &cloud).await {
-                    Ok(key) => {
-                        // TODO: a push or pull that succeeds does not clear `last_error`. A
-                        // `[TRANSIENT]` error stays on the Devices page until a push uploads
-                        // something.
-                        if let Err(e) = push::PushRound::run(&inner, &cloud, key.as_ref()).await {
-                            record_round_failure(&inner, "push", &e).await;
-                        } else {
-                            clear_reupload_if_empty(&inner.pool).await;
-                        }
-
-                        // Check the interval on every round: the backend may have changed between rounds.
-                        let pull_every = chrono::Duration::from_std(cloud.pull_interval())
-                            .expect("a backend's pull interval is minutes, not centuries");
-                        let now = Utc::now();
-                        let should_pull = match last_pull {
-                            None => true,
-                            Some(t) => now - t >= pull_every,
-                        };
-                        if should_pull {
-                            if let Err(e) = pull::PullRound::run(&inner, &cloud, key.as_ref()).await
-                            {
-                                record_round_failure(&inner, "pull", &e).await;
-                            }
-                            last_pull = Some(now);
-                        }
-                    }
-                    Err(e) => {
-                        record_round_failure(&inner, "encryption", &e).await;
-                    }
-                }
-            }
-
-            // Waiting for the next round is not syncing. Without this, the Devices
-            // page would always show "Syncing…", and "Sync now" would always refuse.
-            drop(_gate);
-            drop(_in_flight);
-        }
-        // Sleep until the next round, or until resuming sync wakes the loop.
-        tokio::select! {
-            _ = tokio::time::sleep(inner.cloud().push_interval()) => {}
-            _ = inner.wake.notified() => {}
-        }
-    }
-}
-
-/// 在持锁状态下反复 push，直到不再有可出队的 outbox 行。
-async fn drain_push_locked(
-    inner: &Arc<Inner>,
-    cloud: &CloudBackend,
-    key: Option<&SyncKey>,
-) -> Result<()> {
-    while push::PushRound::run(inner, cloud, key).await? > 0 {}
-    Ok(())
-}
-
-/// 若 outbox 与死信均已清零，清理 `On.reupload_total`，避免后续普通同步误显示重传进度条。
-async fn clear_reupload_if_empty(pool: &DbPool) {
-    let pending = io::count_outbox(pool).await.unwrap_or(1);
-    let dead = io::count_dead_letter(pool).await.unwrap_or(1);
-    if pending == 0 && dead == 0 {
-        if let Err(e) = encryption::clear_reupload_if_done(pool).await {
-            log::warn!("sync encryption: clear reupload progress failed: {e}");
-        }
-    }
-}
-
-/// Returns the datasets that sync this round, for push and pull alike. Core,
-/// website rules and super-categories always do; the optional ones follow their
-/// switches, and chat and screen memory also need the memory database.
-///
-/// 版本也总在（ADR-0024）。
-fn enabled_datasets(cfg: &Settings, has_mem: bool) -> Vec<Dataset> {
-    Dataset::ALL
-        .into_iter()
-        .filter(|dataset| match dataset {
-            Dataset::Version | Dataset::Core | Dataset::SiteRules | Dataset::SuperCategories => {
-                true
-            }
-            Dataset::AiSummaries => cfg.sync_ai_summaries,
-            Dataset::Chat => cfg.sync_chat_history && has_mem,
-            Dataset::Memory => cfg.sync_screen_memory && has_mem,
-        })
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 开关和记忆库决定哪些数据集同步：版本和核心三类总在，版本排第一；聊天和屏幕记忆还要有记忆库。
-    #[test]
-    fn enabled_datasets_follow_the_switches() {
-        use Dataset::{AiSummaries, Chat, Core, Memory, SiteRules, SuperCategories, Version};
-        let mut cfg = Settings::default();
-        assert_eq!(
-            enabled_datasets(&cfg, true),
-            vec![Version, Core, SiteRules, SuperCategories]
-        );
-
-        cfg.sync_ai_summaries = true;
-        cfg.sync_chat_history = true;
-        cfg.sync_screen_memory = true;
-        assert_eq!(
-            enabled_datasets(&cfg, true),
-            vec![
-                Version,
-                Core,
-                SiteRules,
-                SuperCategories,
-                AiSummaries,
-                Chat,
-                Memory
-            ]
-        );
-        // 没有记忆库：聊天和屏幕记忆开着也不同步
-        assert_eq!(
-            enabled_datasets(&cfg, false),
-            vec![Version, Core, SiteRules, SuperCategories, AiSummaries]
-        );
     }
 }
