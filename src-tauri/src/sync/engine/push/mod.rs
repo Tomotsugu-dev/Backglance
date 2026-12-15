@@ -15,18 +15,14 @@ use std::sync::Arc;
 use super::encryption::{seal_if_needed, SyncKey};
 use super::io;
 use super::Inner;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::memory::MemoryDb;
 use crate::repo::settings::Settings;
 use crate::repo::sync_versions;
-use crate::storage::utc_now_rfc3339;
-use crate::sync::cloud::{CloudBackend, FailureKind};
+use crate::sync::cloud::CloudBackend;
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 use crate::sync::payload::VersionPayload;
 use kinds::Builder;
-use outbox::dirty_files;
-
-const PUSH_BATCH_SIZE: usize = 200;
 
 /// Shared context for all steps in a single push round, constructed by
 /// [`Self::run`] once this device is confirmed not to be behind a peer's version.
@@ -98,114 +94,6 @@ impl<'a> PushRound<'a> {
         Ok(removed)
     }
 
-    /// Reads a batch of due outbox rows, uploads each dirty file, and returns
-    /// the number of rows removed (uploaded or dropped). If any file fails,
-    /// succeeded rows are still deleted and the last error is returned.
-    async fn push_outbox(&self) -> Result<usize> {
-        let inner = self.inner;
-        let cloud = self.cloud;
-        // When screen memory sync is on but the memory database cannot be used, keep the memory
-        // rows in the outbox until the database works again. Do not read them now: they would fill
-        // the batch and hold back the other rows
-        let keep_memory = self.settings.sync_screen_memory && self.mem.is_none();
-        let rows = io::read_due_outbox(&inner.pool, PUSH_BATCH_SIZE, keep_memory).await?;
-        if rows.is_empty() {
-            return Ok(0);
-        }
-
-        let (mut files, mut dropped_ids) = dirty_files(&rows);
-        let enabled = super::enabled_datasets(&self.settings, self.mem.is_some());
-        files.retain(|kind, ids| {
-            let on = enabled.contains(&kind.dataset());
-            if !on {
-                dropped_ids.append(ids);
-            }
-            on
-        });
-        // Drop the rows that will not be uploaded: rows nothing recognizes, and rows of
-        // a dataset that is switched off. Kept, they would be read again every round,
-        // take places in each batch, and keep "pending" on the Devices page from going
-        // down.
-        if !dropped_ids.is_empty() {
-            io::delete_outbox_rows(&inner.pool, &dropped_ids).await?;
-        }
-        let dropped = dropped_ids.len();
-        if files.is_empty() {
-            return Ok(dropped);
-        }
-
-        let self_id = inner.self_id.as_str();
-        if self_id.is_empty() {
-            log::debug!("sync push skipped: self_id is empty (device not initialized)");
-            return Ok(dropped);
-        }
-        let mut succeeded_ids: Vec<i64> = Vec::new();
-        let mut failed_ids: Vec<i64> = Vec::new();
-        let mut last_err: Option<Error> = None;
-
-        let builder = Builder::new(&inner.pool, self.mem, self_id);
-        for (kind, ids) in files {
-            let name = FileName {
-                device_id: self_id.to_string(),
-                kind: kind.clone(),
-            }
-            .to_file_name();
-            let content = match builder
-                .build(&kind)
-                .await
-                .and_then(|plain| seal_if_needed(self.key, &name, plain))
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    log::warn!("failed to build or seal {}: {e}", name);
-                    failed_ids.extend(&ids);
-                    last_err = Some(e);
-                    continue;
-                }
-            };
-            let upsert_res = cloud.upsert_by_name(&name, &content).await;
-            match upsert_res {
-                Ok(_) => succeeded_ids.extend(&ids),
-                Err(e) => {
-                    log::warn!("failed to upload {}: {e}", name);
-                    failed_ids.extend(&ids);
-                    // A failure the user has to fix (out of space, expired account,
-                    // invalid credential) stops the other files too: end the round
-                    // here instead of sending requests that will fail. So does a
-                    // server that asks us to slow down (ServerBusy).
-                    let stop = cloud.failure_kind(&e) != FailureKind::Transient;
-                    last_err = Some(e);
-                    if stop {
-                        break;
-                    }
-                }
-            }
-        }
-
-        if !succeeded_ids.is_empty() {
-            io::delete_outbox_rows(&inner.pool, &succeeded_ids).await?;
-            let mut s = inner.status.write().await;
-            s.last_pushed_at = Some(utc_now_rfc3339());
-            s.last_error = None;
-        }
-
-        if let Some(e) = last_err {
-            // Only a Transient failure counts one more failure on these rows and
-            // delays their next try. Any other failure leaves the rows as they
-            // are: once the problem is fixed, the next round uploads them.
-            if cloud.failure_kind(&e) == FailureKind::Transient {
-                io::bump_outbox_retry(&inner.pool, &failed_ids, &e.to_string()).await?;
-            }
-            return Err(e);
-        }
-
-        log::info!(
-            "sync push done, dequeued {} outbox rows",
-            succeeded_ids.len()
-        );
-        Ok(succeeded_ids.len() + dropped)
-    }
-
     /// Pushes enabled optional datasets (`AiSummaries`, `Chat`, `Memory`) whose
     /// fingerprint differs from the last uploaded value stored in `sync_cursor`.
     ///
@@ -243,8 +131,7 @@ impl<'a> PushRound<'a> {
         if io::read_cursor(pool, &name).await? == watermark {
             return Ok(());
         }
-        let content = builder.build(&FileKind::AiSummaries).await?;
-        self.upload(FileKind::AiSummaries, content).await?;
+        self.upload(&FileKind::AiSummaries).await?;
         io::write_cursor(pool, &name, &watermark).await?;
         log::info!("push ai_summaries: uploaded");
         Ok(())
@@ -257,8 +144,7 @@ impl<'a> PushRound<'a> {
         if io::read_cursor(pool, &name).await? == watermark {
             return Ok(());
         }
-        let content = builder.build(&FileKind::Chat).await?;
-        self.upload(FileKind::Chat, content).await?;
+        self.upload(&FileKind::Chat).await?;
         io::write_cursor(pool, &name, &watermark).await?;
         log::info!("push chat: uploaded");
         Ok(())
@@ -281,9 +167,7 @@ impl<'a> PushRound<'a> {
                 log::warn!("push memory: local_date {day:?} is not a date, skipped");
                 continue;
             };
-            let kind = FileKind::Memory(date);
-            let content = builder.build(&kind).await?;
-            self.upload(kind, content).await?;
+            self.upload(&FileKind::Memory(date)).await?;
         }
         io::write_cursor(pool, &name, &watermark).await?;
         if !days.is_empty() {
@@ -292,17 +176,30 @@ impl<'a> PushRound<'a> {
         Ok(())
     }
 
-    /// Seals `content` when encryption is enabled and uploads it under this
-    /// device's canonical file name for `kind`.
-    async fn upload(&self, kind: FileKind, content: Vec<u8>) -> Result<()> {
-        let name = FileName {
-            device_id: self.inner.self_id.clone(),
-            kind,
-        }
-        .to_file_name();
-        let body = seal_if_needed(self.key, &name, content)?;
-        self.cloud.upsert_by_name(&name, &body).await?;
+    /// Builds the whole content of the file `kind` and uploads it.
+    async fn upload(&self, kind: &FileKind) -> Result<()> {
+        let content = self.build_content(kind).await?;
+        self.cloud
+            .upsert_by_name(&self.file_name(kind), &content)
+            .await?;
         Ok(())
+    }
+
+    /// Builds the whole content to upload for the file `kind`, and seals it
+    /// when encryption is on.
+    async fn build_content(&self, kind: &FileKind) -> Result<Vec<u8>> {
+        let plain = Builder::new(&self.inner.pool, self.mem, &self.inner.self_id)
+            .build(kind)
+            .await?;
+        seal_if_needed(self.key, &self.file_name(kind), plain)
+    }
+
+    fn file_name(&self, kind: &FileKind) -> String {
+        FileName {
+            device_id: self.inner.self_id.clone(),
+            kind: kind.clone(),
+        }
+        .to_file_name()
     }
 }
 

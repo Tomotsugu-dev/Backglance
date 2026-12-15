@@ -1,12 +1,120 @@
-//! Determines which cloud files are dirty from a batch of outbox rows.
+//! Outbox push: finds which cloud files are dirty from a batch of outbox rows,
+//! uploads these files, then deletes their rows.
 
 use std::collections::HashMap;
 
 use serde_json::Value;
 
+use super::PushRound;
+use crate::error::{Error, Result};
 use crate::repo::outbox::OutboxEntity;
-use crate::sync::engine::io::OutboxRow;
+use crate::storage::utc_now_rfc3339;
+use crate::sync::cloud::FailureKind;
+use crate::sync::engine::enabled_datasets;
+use crate::sync::engine::io::{self, OutboxRow};
 use crate::sync::file_name::FileKind;
+
+const PUSH_BATCH_SIZE: usize = 200;
+
+impl PushRound<'_> {
+    /// Reads a batch of due outbox rows, uploads each dirty file, and returns
+    /// the number of rows removed (uploaded or dropped). If any file fails,
+    /// succeeded rows are still deleted and the last error is returned.
+    pub(super) async fn push_outbox(&self) -> Result<usize> {
+        let inner = self.inner;
+        let cloud = self.cloud;
+        // When screen memory sync is on but the memory database cannot be used, keep the memory
+        // rows in the outbox until the database works again. Do not read them now: they would fill
+        // the batch and hold back the other rows
+        let keep_memory = self.settings.sync_screen_memory && self.mem.is_none();
+        let rows = io::read_due_outbox(&inner.pool, PUSH_BATCH_SIZE, keep_memory).await?;
+        if rows.is_empty() {
+            return Ok(0);
+        }
+
+        let (mut files, mut dropped_ids) = dirty_files(&rows);
+        let enabled = enabled_datasets(&self.settings, self.mem.is_some());
+        files.retain(|kind, ids| {
+            let on = enabled.contains(&kind.dataset());
+            if !on {
+                dropped_ids.append(ids);
+            }
+            on
+        });
+        // Drop the rows that will not be uploaded: rows nothing recognizes, and rows of
+        // a dataset that is switched off. Kept, they would be read again every round,
+        // take places in each batch, and keep "pending" on the Devices page from going
+        // down.
+        if !dropped_ids.is_empty() {
+            io::delete_outbox_rows(&inner.pool, &dropped_ids).await?;
+        }
+        let dropped = dropped_ids.len();
+        if files.is_empty() {
+            return Ok(dropped);
+        }
+
+        if inner.self_id.is_empty() {
+            log::debug!("sync push skipped: self_id is empty (device not initialized)");
+            return Ok(dropped);
+        }
+        let mut succeeded_ids: Vec<i64> = Vec::new();
+        let mut failed_ids: Vec<i64> = Vec::new();
+        let mut last_err: Option<Error> = None;
+
+        for (kind, ids) in files {
+            let name = self.file_name(&kind);
+            let content = match self.build_content(&kind).await {
+                Ok(c) => c,
+                Err(e) => {
+                    log::warn!("failed to build or seal {}: {e}", name);
+                    failed_ids.extend(&ids);
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            let upsert_res = cloud.upsert_by_name(&name, &content).await;
+            match upsert_res {
+                Ok(_) => succeeded_ids.extend(&ids),
+                Err(e) => {
+                    log::warn!("failed to upload {}: {e}", name);
+                    failed_ids.extend(&ids);
+                    // A failure the user has to fix (out of space, expired account,
+                    // invalid credential) stops the other files too: end the round
+                    // here instead of sending requests that will fail. So does a
+                    // server that asks us to slow down (ServerBusy).
+                    let stop = cloud.failure_kind(&e) != FailureKind::Transient;
+                    last_err = Some(e);
+                    if stop {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if !succeeded_ids.is_empty() {
+            io::delete_outbox_rows(&inner.pool, &succeeded_ids).await?;
+            let mut s = inner.status.write().await;
+            s.last_pushed_at = Some(utc_now_rfc3339());
+            s.last_error = None;
+        }
+
+        if let Some(e) = last_err {
+            // Only a Transient failure counts one more failure on these rows and
+            // delays their next try. Any other failure leaves the rows as they
+            // are: once the problem is fixed, the next round uploads them.
+            if cloud.failure_kind(&e) == FailureKind::Transient {
+                io::bump_outbox_retry(&inner.pool, &failed_ids, &e.to_string()).await?;
+            }
+            return Err(e);
+        }
+
+        log::info!(
+            "sync push done, dequeued {} outbox rows",
+            succeeded_ids.len()
+        );
+        Ok(succeeded_ids.len() + dropped)
+    }
+}
 
 /// Identifies which cloud files are marked dirty by `rows` (local data has
 /// changed, while the cloud file has not been updated yet). Multiple rows
@@ -19,7 +127,7 @@ use crate::sync::file_name::FileKind;
 /// Callers must delete `unknown_ids` from `sync_outbox`. Batches are read from
 /// the lowest `id` with a fixed limit, so leaving unmapped rows behind would
 /// read them first every round and crowd out later rows.
-pub(super) fn dirty_files(rows: &[OutboxRow]) -> (HashMap<FileKind, Vec<i64>>, Vec<i64>) {
+fn dirty_files(rows: &[OutboxRow]) -> (HashMap<FileKind, Vec<i64>>, Vec<i64>) {
     let mut files: HashMap<FileKind, Vec<i64>> = HashMap::new();
     let mut unknown_ids: Vec<i64> = Vec::new();
     for row in rows {
