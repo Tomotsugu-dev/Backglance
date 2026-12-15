@@ -7,11 +7,10 @@ use std::sync::atomic::Ordering;
 use super::kinds::Merger;
 use super::PullRound;
 use crate::error::Result;
-use crate::repo::sync_versions;
+use crate::repo::{sync_cursor, sync_versions};
 use crate::storage::DbPool;
 use crate::sync::cloud::{rewind_cursor, FailureKind, FileMeta};
 use crate::sync::engine::encryption::{open_file, OpenResult};
-use crate::sync::engine::io;
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 
 impl PullRound<'_> {
@@ -70,7 +69,7 @@ impl PullRound<'_> {
             // Never move this dataset's cursor backward when another dataset is behind.
             if t.as_str() > cursor {
                 let name = cloud.pull_cursor_name(dataset);
-                io::write_cursor(&inner.pool, &name, &t).await?;
+                sync_cursor::write(&inner.pool, &name, &t).await?;
             }
         }
         Ok(merged)

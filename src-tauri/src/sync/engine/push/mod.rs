@@ -13,12 +13,11 @@ mod outbox;
 use std::sync::Arc;
 
 use super::encryption::{seal_if_needed, SyncKey};
-use super::io;
 use super::Inner;
 use crate::error::Result;
 use crate::memory::MemoryDb;
 use crate::repo::settings::Settings;
-use crate::repo::sync_versions;
+use crate::repo::{sync_cursor, sync_versions};
 use crate::sync::cloud::CloudBackend;
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 use crate::sync::payload::VersionPayload;
@@ -128,11 +127,11 @@ impl<'a> PushRound<'a> {
         let pool = &self.inner.pool;
         let watermark = builder.fingerprint(Dataset::AiSummaries).await?;
         let name = self.cloud.push_fingerprint_name(Dataset::AiSummaries);
-        if io::read_cursor(pool, &name).await? == watermark {
+        if sync_cursor::read_or_epoch(pool, &name).await? == watermark {
             return Ok(());
         }
         self.upload(&FileKind::AiSummaries).await?;
-        io::write_cursor(pool, &name, &watermark).await?;
+        sync_cursor::write(pool, &name, &watermark).await?;
         log::info!("push ai_summaries: uploaded");
         Ok(())
     }
@@ -141,11 +140,11 @@ impl<'a> PushRound<'a> {
         let pool = &self.inner.pool;
         let watermark = builder.fingerprint(Dataset::Chat).await?;
         let name = self.cloud.push_fingerprint_name(Dataset::Chat);
-        if io::read_cursor(pool, &name).await? == watermark {
+        if sync_cursor::read_or_epoch(pool, &name).await? == watermark {
             return Ok(());
         }
         self.upload(&FileKind::Chat).await?;
-        io::write_cursor(pool, &name, &watermark).await?;
+        sync_cursor::write(pool, &name, &watermark).await?;
         log::info!("push chat: uploaded");
         Ok(())
     }
@@ -154,7 +153,7 @@ impl<'a> PushRound<'a> {
         let pool = &self.inner.pool;
         let watermark = builder.fingerprint(Dataset::Memory).await?;
         let name = self.cloud.push_fingerprint_name(Dataset::Memory);
-        let prev = io::read_cursor(pool, &name).await?;
+        let prev = sync_cursor::read_or_epoch(pool, &name).await?;
         if prev == watermark || watermark.is_empty() {
             return Ok(());
         }
@@ -169,7 +168,7 @@ impl<'a> PushRound<'a> {
             };
             self.upload(&FileKind::Memory(date)).await?;
         }
-        io::write_cursor(pool, &name, &watermark).await?;
+        sync_cursor::write(pool, &name, &watermark).await?;
         if !days.is_empty() {
             log::info!("push memory: uploaded {} day files", days.len());
         }
@@ -260,7 +259,7 @@ async fn publish_version(inner: &Arc<Inner>, cloud: &CloudBackend) -> Result<()>
     }
     let content = serde_json::to_string(&VersionPayload::this_app())?;
     let fingerprint = cloud.version_fingerprint_name();
-    if io::read_cursor(&inner.pool, &fingerprint).await? == content {
+    if sync_cursor::read_or_epoch(&inner.pool, &fingerprint).await? == content {
         return Ok(());
     }
     let name = FileName {
@@ -269,7 +268,7 @@ async fn publish_version(inner: &Arc<Inner>, cloud: &CloudBackend) -> Result<()>
     }
     .to_file_name();
     cloud.upsert_by_name(&name, content.as_bytes()).await?;
-    io::write_cursor(&inner.pool, &fingerprint, &content).await?;
+    sync_cursor::write(&inner.pool, &fingerprint, &content).await?;
     Ok(())
 }
 

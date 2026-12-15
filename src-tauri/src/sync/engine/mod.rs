@@ -12,7 +12,6 @@
 
 mod encryption;
 mod inner;
-mod io;
 mod paused;
 mod pull;
 mod push;

@@ -19,12 +19,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::encryption::SyncKey;
-use super::io;
 use super::Inner;
 use crate::error::Result;
 use crate::memory::MemoryDb;
 use crate::repo::purge::{purge, PurgeReport, PurgeTarget};
 use crate::repo::settings::Settings;
+use crate::repo::sync_cursor;
 use crate::sync::cloud::{CloudBackend, FileMeta};
 use crate::sync::file_name::{Dataset, FileKind};
 use dataset::VersionGate;
@@ -73,7 +73,8 @@ impl<'a> PullRound<'a> {
         let mut streams: Vec<(Dataset, String)> = Vec::new();
         for dataset in super::enabled_datasets(&settings, mem.is_some()) {
             let name = cloud.pull_cursor_name(dataset);
-            streams.push((dataset, io::read_cursor(&inner.pool, &name).await?));
+            let cursor = sync_cursor::read_or_epoch(&inner.pool, &name).await?;
+            streams.push((dataset, cursor));
         }
 
         // List cloud files once for all enabled datasets; each dataset then filters

@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Local, Timelike};
 
+use crate::repo::sync_cursor;
 use crate::repo::test_util::DataDirOverride;
 use crate::storage::{migrations, utc_now_rfc3339, DbPool, SqliteResultExt};
 use crate::sync::backend_switch::{switch_backend, NewBackend};
@@ -806,7 +807,7 @@ async fn flush_pull_cursor_stops_at_failed_file() {
 
     dev.engine.sync_now().await.unwrap();
 
-    let cursor = super::io::read_cursor(&dev.pool, "drive_files")
+    let cursor = sync_cursor::read_or_epoch(&dev.pool, "drive_files")
         .await
         .unwrap();
     assert_eq!(
@@ -901,7 +902,9 @@ async fn pull_uses_default_settings_when_settings_cannot_be_read() {
     assert_eq!(ai_summary_count(&b).await, 0, "AI 总结算关着");
     let ai_cursor = cloud.pull_cursor_name(Dataset::AiSummaries);
     assert_eq!(
-        super::io::read_cursor(&b.pool, &ai_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &ai_cursor)
+            .await
+            .unwrap(),
         "1970-01-01T00:00:00Z",
         "没有记下 AI 总结的进度"
     );
@@ -1316,7 +1319,7 @@ async fn pull_purges_private_data_after_merging_only_app_groups() {
         .unwrap();
     a.engine.sync_now().await.unwrap();
     // B 这一轮要合并的只有分组文件：成员文件在 B 的游标之前
-    let cursor = super::io::read_cursor(&b.pool, "drive_files")
+    let cursor = sync_cursor::read_or_epoch(&b.pool, "drive_files")
         .await
         .unwrap();
     let groups = drive
@@ -1722,7 +1725,7 @@ async fn super_category_skipped_by_an_older_version_arrives(a: &TestDevice, b: &
     let sup = sc::create(&a.pool, new_super("甲")).await.unwrap();
     a.engine.sync_now().await.unwrap();
     let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
-    super::io::write_cursor(&b.pool, &core_cursor, "2099-01-01T00:00:00Z")
+    sync_cursor::write(&b.pool, &core_cursor, "2099-01-01T00:00:00Z")
         .await
         .unwrap();
 
@@ -1735,7 +1738,9 @@ async fn super_category_skipped_by_an_older_version_arrives(a: &TestDevice, b: &
         "活动历史不重新下载"
     );
     assert_eq!(
-        super::io::read_cursor(&b.pool, &core_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &core_cursor)
+            .await
+            .unwrap(),
         "2099-01-01T00:00:00Z"
     );
 }
@@ -2207,7 +2212,7 @@ async fn peer_process_paths_file_is_ignored() {
         .unwrap();
     assert_eq!(rows, 0, "对端的路径文件不应再被合并进本机");
     // 本机的版本文件排在它后面，游标会走到版本文件，所以比较「不早于」
-    let cursor = super::io::read_cursor(&dev.pool, "drive_files")
+    let cursor = sync_cursor::read_or_epoch(&dev.pool, "drive_files")
         .await
         .unwrap();
     assert!(
@@ -2612,7 +2617,9 @@ async fn webdav_cursor_stays_before_a_failed_file_with_the_same_time() {
     assert_eq!(count_for_device(&b, "device-a").await, 1, "昨天的合并了");
     let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
     assert_eq!(
-        super::io::read_cursor(&b.pool, &core_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &core_cursor)
+            .await
+            .unwrap(),
         "1970-01-01T00:00:00Z",
         "合并了的昨天和失败的今天同一时间：游标不动"
     );
@@ -2864,7 +2871,7 @@ async fn webdav_keeps_its_progress_apart_from_drive() {
         ("push.ai_summaries", "2026-07-05T10:00:00Z:1"),
     ];
     for (name, value) in drive_progress {
-        super::io::write_cursor(&b.pool, name, value).await.unwrap();
+        sync_cursor::write(&b.pool, name, value).await.unwrap();
     }
 
     b.engine.sync_now().await.unwrap();
@@ -2876,7 +2883,7 @@ async fn webdav_keeps_its_progress_apart_from_drive() {
     );
     for (name, value) in drive_progress {
         assert_eq!(
-            super::io::read_cursor(&b.pool, name).await.unwrap(),
+            sync_cursor::read_or_epoch(&b.pool, name).await.unwrap(),
             value,
             "{name}"
         );
@@ -3136,12 +3143,14 @@ async fn site_rules_first_pull_retries_and_preserves_progress_after_restart() {
         )
         .await
         .unwrap();
-    super::io::write_cursor(&b.pool, "drive_files", "2099-01-01T00:00:00Z")
+    sync_cursor::write(&b.pool, "drive_files", "2099-01-01T00:00:00Z")
         .await
         .unwrap();
     let rule_cursor = b.engine.cloud().pull_cursor_name(Dataset::SiteRules);
     assert_eq!(
-        super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap(),
         "1970-01-01T00:00:00Z"
     );
 
@@ -3154,10 +3163,13 @@ async fn site_rules_first_pull_retries_and_preserves_progress_after_restart() {
         .find(|file| file.name == "device.device-a.site_rules.json")
         .unwrap();
     assert!(
-        super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap() < failed_file.modified_time
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap()
+            < failed_file.modified_time
     );
     assert_eq!(
-        super::io::read_cursor(&b.pool, "drive_files")
+        sync_cursor::read_or_epoch(&b.pool, "drive_files")
             .await
             .unwrap(),
         "2099-01-01T00:00:00Z"
@@ -3176,12 +3188,14 @@ async fn site_rules_first_pull_retries_and_preserves_progress_after_restart() {
     );
     assert_eq!(count_for_device(&b, "device-a").await, 0);
     assert_eq!(
-        super::io::read_cursor(&b.pool, "drive_files")
+        sync_cursor::read_or_epoch(&b.pool, "drive_files")
             .await
             .unwrap(),
         "2099-01-01T00:00:00Z"
     );
-    let saved_progress = super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap();
+    let saved_progress = sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+        .await
+        .unwrap();
     assert!(saved_progress.as_str() > "1970-01-01T00:00:00Z");
 
     let restarted = SyncEngine::with_backend(
@@ -3192,7 +3206,9 @@ async fn site_rules_first_pull_retries_and_preserves_progress_after_restart() {
     );
     restarted.sync_now().await.unwrap();
     assert_eq!(
-        super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap(),
         saved_progress
     );
     let newer = serde_json::to_vec(&serde_json::json!([{
@@ -3208,10 +3224,15 @@ async fn site_rules_first_pull_retries_and_preserves_progress_after_restart() {
         stored_site_rule(&b.pool, "example.com").await,
         ("video".into(), None)
     );
-    assert!(super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap() > saved_progress);
+    assert!(
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap()
+            > saved_progress
+    );
     assert_eq!(count_for_device(&b, "device-a").await, 0);
     assert_eq!(
-        super::io::read_cursor(&b.pool, "drive_files")
+        sync_cursor::read_or_epoch(&b.pool, "drive_files")
             .await
             .unwrap(),
         "2099-01-01T00:00:00Z"
@@ -3267,11 +3288,13 @@ async fn site_rules_pull_retries_database_failures_without_blocking_core() {
         .unwrap();
     assert_eq!(rows, 0);
     assert_eq!(
-        super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap(),
         "1970-01-01T00:00:00Z"
     );
     // core 不被卡住。本机的版本文件排在后面，游标会走到它，所以比较「不早于」
-    let core_cursor = super::io::read_cursor(&b.pool, "drive_files")
+    let core_cursor = sync_cursor::read_or_epoch(&b.pool, "drive_files")
         .await
         .unwrap();
     assert!(core_cursor.as_str() >= core_file.modified_time.as_str());
@@ -3290,7 +3313,7 @@ async fn site_rules_pull_retries_database_failures_without_blocking_core() {
         ("video".into(), None)
     );
     assert!(
-        super::io::read_cursor(&b.pool, &rule_cursor)
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
             .await
             .unwrap()
             .as_str()
@@ -3320,14 +3343,14 @@ async fn site_rules_pull_continues_when_a_core_file_fails() {
         ("code".into(), None)
     );
     assert_eq!(
-        super::io::read_cursor(&b.pool, "drive_files")
+        sync_cursor::read_or_epoch(&b.pool, "drive_files")
             .await
             .unwrap(),
         "1970-01-01T00:00:00Z"
     );
     let rule_cursor = b.engine.cloud().pull_cursor_name(Dataset::SiteRules);
     assert!(
-        super::io::read_cursor(&b.pool, &rule_cursor)
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
             .await
             .unwrap()
             .as_str()
@@ -3343,7 +3366,7 @@ async fn site_rules_empty_webdav_stream_remembers_the_manifest_until_rules_arriv
     insert_sealed(&a, "Code", Local::now(), 30).await;
     a.engine.sync_now().await.unwrap();
     let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
-    super::io::write_cursor(&b.pool, &core_cursor, "2099-01-01T00:00:00Z")
+    sync_cursor::write(&b.pool, &core_cursor, "2099-01-01T00:00:00Z")
         .await
         .unwrap();
     b.engine
@@ -3370,7 +3393,9 @@ async fn site_rules_empty_webdav_stream_remembers_the_manifest_until_rules_arriv
     );
     assert_eq!(count_for_device(&b, "device-a").await, 0);
     assert_eq!(
-        super::io::read_cursor(&b.pool, &core_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &core_cursor)
+            .await
+            .unwrap(),
         "2099-01-01T00:00:00Z"
     );
 }
@@ -3388,7 +3413,7 @@ async fn site_rules_first_pull_on_webdav_uses_its_own_bookmark_and_retries() {
     a.engine.sync_now().await.unwrap();
     let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
     let rule_cursor = b.engine.cloud().pull_cursor_name(Dataset::SiteRules);
-    super::io::write_cursor(&b.pool, &core_cursor, "2099-01-01T00:00:00Z")
+    sync_cursor::write(&b.pool, &core_cursor, "2099-01-01T00:00:00Z")
         .await
         .unwrap();
     assert!(b
@@ -3412,14 +3437,18 @@ async fn site_rules_first_pull_on_webdav_uses_its_own_bookmark_and_retries() {
         .await;
     assert!(b.engine.sync_now().await.is_err());
     assert_eq!(
-        super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap(),
         "1970-01-01T00:00:00Z"
     );
     dav.fail_gets_under(None).await;
     let body = dav.take_file("device-a/site_rules.json").await.unwrap();
     b.engine.sync_now().await.unwrap();
     assert_eq!(
-        super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap(),
         "1970-01-01T00:00:00Z"
     );
     dav.seed_file("device-a/site_rules.json", &body).await;
@@ -3430,11 +3459,13 @@ async fn site_rules_first_pull_on_webdav_uses_its_own_bookmark_and_retries() {
     );
     assert_eq!(count_for_device(&b, "device-a").await, 0);
     assert_eq!(
-        super::io::read_cursor(&b.pool, &core_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &core_cursor)
+            .await
+            .unwrap(),
         "2099-01-01T00:00:00Z"
     );
     assert!(
-        super::io::read_cursor(&b.pool, &rule_cursor)
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
             .await
             .unwrap()
             .as_str()
@@ -3473,7 +3504,9 @@ async fn site_rules_pull_retries_older_peer_after_a_manifest_download_failure() 
         .await;
     assert!(b.engine.sync_now().await.is_err());
     assert_eq!(
-        super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap(),
         "1970-01-01T00:00:00Z"
     );
     dav.fail_gets_under(None).await;
@@ -3499,7 +3532,7 @@ async fn site_rules_pull_cursors_are_separate_when_switching_back_to_drive() {
         .await
         .unwrap();
     let b = make_device("device-b", drive.clone()).await;
-    super::io::write_cursor(&b.pool, "drive_files", "2099-01-01T00:00:00Z")
+    sync_cursor::write(&b.pool, "drive_files", "2099-01-01T00:00:00Z")
         .await
         .unwrap();
 
@@ -3521,12 +3554,12 @@ async fn site_rules_pull_cursors_are_separate_when_switching_back_to_drive() {
         stored_site_rule(&b.pool, "webdav.example").await,
         ("video".into(), None)
     );
-    let webdav_progress = super::io::read_cursor(&b.pool, &webdav_cursor)
+    let webdav_progress = sync_cursor::read_or_epoch(&b.pool, &webdav_cursor)
         .await
         .unwrap();
     assert!(webdav_progress.as_str() > "1970-01-01T00:00:00Z");
     assert_eq!(
-        super::io::read_cursor(&b.pool, "pull.site_rules")
+        sync_cursor::read_or_epoch(&b.pool, "pull.site_rules")
             .await
             .unwrap(),
         "1970-01-01T00:00:00Z"
@@ -3543,14 +3576,14 @@ async fn site_rules_pull_cursors_are_separate_when_switching_back_to_drive() {
         ("code".into(), None)
     );
     assert!(
-        super::io::read_cursor(&b.pool, "pull.site_rules")
+        sync_cursor::read_or_epoch(&b.pool, "pull.site_rules")
             .await
             .unwrap()
             .as_str()
             > "1970-01-01T00:00:00Z"
     );
     assert_eq!(
-        super::io::read_cursor(&b.pool, &webdav_cursor)
+        sync_cursor::read_or_epoch(&b.pool, &webdav_cursor)
             .await
             .unwrap(),
         webdav_progress
@@ -4294,7 +4327,7 @@ async fn encryption_skips_tampered_renamed_and_missing_files_on_drive_and_webdav
     assert!(a.engine.status().await.encryption.has_unreadable_ciphertext);
     let core_cursor = a.engine.cloud().pull_cursor_name(Dataset::Core);
     assert!(
-        super::io::read_cursor(&a.pool, &core_cursor)
+        sync_cursor::read_or_epoch(&a.pool, &core_cursor)
             .await
             .unwrap()
             .as_str()
@@ -4339,7 +4372,7 @@ async fn encryption_skips_tampered_renamed_and_missing_files_on_drive_and_webdav
     wa.engine.sync_now().await.unwrap();
     let wa_cursor = wa.engine.cloud().pull_cursor_name(Dataset::Core);
     assert!(
-        super::io::read_cursor(&wa.pool, &wa_cursor)
+        sync_cursor::read_or_epoch(&wa.pool, &wa_cursor)
             .await
             .unwrap()
             .as_str()
@@ -4375,7 +4408,9 @@ async fn an_unreadable_file_does_not_hold_the_cursor_back() {
     assert_eq!(count_for_device(&b, "device-a").await, 0);
     assert!(b.engine.status().await.encryption.has_unreadable_ciphertext);
     let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
-    let cursor = super::io::read_cursor(&b.pool, &core_cursor).await.unwrap();
+    let cursor = sync_cursor::read_or_epoch(&b.pool, &core_cursor)
+        .await
+        .unwrap();
     assert!(
         cursor >= sealed.modified_time,
         "游标 {cursor} 应越过解不开的 {}",
@@ -4920,7 +4955,9 @@ async fn push_keeps_the_memory_fingerprint_when_no_own_session_is_left() {
     a.engine.sync_now().await.unwrap();
     let fingerprint = a.engine.cloud().push_fingerprint_name(Dataset::Memory);
     assert_eq!(
-        super::io::read_cursor(&a.pool, &fingerprint).await.unwrap(),
+        sync_cursor::read_or_epoch(&a.pool, &fingerprint)
+            .await
+            .unwrap(),
         "t3"
     );
     let name = "device.device-a.memory.2026-07-05.ndjson";
@@ -4934,7 +4971,9 @@ async fn push_keeps_the_memory_fingerprint_when_no_own_session_is_left() {
     a.engine.sync_now().await.unwrap();
 
     assert_eq!(
-        super::io::read_cursor(&a.pool, &fingerprint).await.unwrap(),
+        sync_cursor::read_or_epoch(&a.pool, &fingerprint)
+            .await
+            .unwrap(),
         "t3",
         "指纹不动"
     );
@@ -5049,7 +5088,9 @@ async fn push_skips_a_memory_day_that_is_not_a_date() {
     uploaded_at(&drive, "device.device-a.memory.2026-07-05.ndjson").await;
     let fingerprint = cloud.push_fingerprint_name(Dataset::Memory);
     assert_eq!(
-        super::io::read_cursor(&a.pool, &fingerprint).await.unwrap(),
+        sync_cursor::read_or_epoch(&a.pool, &fingerprint)
+            .await
+            .unwrap(),
         "t2"
     );
 }
