@@ -14,102 +14,30 @@ mod encryption;
 mod io;
 mod pull;
 mod push;
+mod status;
 
 #[cfg(test)]
 mod e2e_tests;
 
-pub use encryption::{generate_passphrase, EncryptionStatus};
+pub use encryption::generate_passphrase;
+pub use status::SyncStatus;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
 use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
 
 use crate::error::{Error, Result};
 use crate::repo::settings::Settings;
-use crate::repo::sync_versions::{self, UpdateRequired};
+use crate::repo::sync_versions;
 use crate::storage::DbPool;
-use crate::sync::cloud::{CloudBackend, FailureKind};
+use crate::sync::cloud::CloudBackend;
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 use crate::sync::payload::TombstonePayload;
 use encryption::{seal_if_needed, SyncKey};
-
-/// Prefix of `last_error` when the user has to sign in again. The Devices page
-/// matches these prefixes as written.
-pub(super) const ERR_PREFIX_CRED_EXPIRED: &str = "[CRED_EXPIRED] ";
-/// Prefix of `last_error` when the cloud is out of space.
-pub(super) const ERR_PREFIX_OUT_OF_SPACE: &str = "[OUT_OF_SPACE] ";
-/// Prefix of `last_error` when the cloud account has expired.
-pub(super) const ERR_PREFIX_ACCOUNT_EXPIRED: &str = "[ACCOUNT_EXPIRED] ";
-/// Prefix of `last_error` when the cloud is rate-limiting or briefly
-/// unavailable. Nutstore answers 503 when it rate-limits.
-pub(super) const ERR_PREFIX_SERVER_BUSY: &str = "[SERVER_BUSY] ";
-/// Prefix of `last_error` when the next round will retry on its own.
-pub(super) const ERR_PREFIX_TRANSIENT: &str = "[TRANSIENT] ";
-
-/// The prefix the Devices page matches for each kind of failure. The backend
-/// decides the kind; see [`CloudBackend::failure_kind`].
-fn sync_error_prefix(kind: FailureKind) -> &'static str {
-    match kind {
-        FailureKind::CredentialInvalid => ERR_PREFIX_CRED_EXPIRED,
-        FailureKind::OutOfSpace => ERR_PREFIX_OUT_OF_SPACE,
-        FailureKind::AccountExpired => ERR_PREFIX_ACCOUNT_EXPIRED,
-        FailureKind::ServerBusy => ERR_PREFIX_SERVER_BUSY,
-        FailureKind::Transient => ERR_PREFIX_TRANSIENT,
-    }
-}
-
-/// The prefix followed by the full error text, for `status.last_error`. The
-/// frontend reads the prefix to decide whether to offer signing in again.
-fn format_sync_error(kind: FailureKind, e: &Error) -> String {
-    format!("{}{e}", sync_error_prefix(kind))
-}
-
-/// Records a failed push or pull round for the Devices page. The log gets the
-/// error's class at warn and its text only at debug: only info and above is
-/// printed by default, and the text can carry a Google response. Start with
-/// RUST_LOG=hindsight=debug to see it.
-async fn record_round_failure(inner: &Inner, round: &str, e: &Error) {
-    let kind = inner.cloud().failure_kind(e);
-    log::warn!(
-        "sync {round} failed {}(see status)",
-        sync_error_prefix(kind)
-    );
-    log::debug!("sync {round}: {e}");
-    inner.status.write().await.last_error = Some(format_sync_error(kind, e));
-}
-
-/// What the Devices page shows about sync. Returned by `sync_status`.
-#[derive(Default, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncStatus {
-    /// Whether the background sync loop is running.
-    pub running: bool,
-    /// Whether the user paused background sync on this device.
-    pub paused: bool,
-    /// Whether a sync round is running right now. The Devices page restores its
-    /// "Syncing…" button state from this after a page switch, since component
-    /// state is lost on unmount.
-    pub sync_in_flight: bool,
-    /// When a push last uploaded something, RFC3339 UTC.
-    pub last_pushed_at: Option<String>,
-    /// The latest failure, prefixed as `ERR_PREFIX_CRED_EXPIRED` and
-    /// `ERR_PREFIX_TRANSIENT` describe. Cleared once a push uploads again.
-    pub last_error: Option<String>,
-    /// Outbox rows waiting to be pushed. Rows counted in `dead_letter` are not
-    /// included.
-    pub pending: u64,
-    /// Outbox rows that have failed `FAILED_AFTER_ATTEMPTS` times or more. Push
-    /// keeps retrying them; the Devices page counts them as failed.
-    pub dead_letter: u64,
-    /// 本机端到端加密状态及全量重传进度（ADR-0023）。
-    pub encryption: EncryptionStatus,
-    /// 有设备的同步版本比本机新时，要把本机更新到哪个版本；这时本机不上传、不合并（ADR-0024）。
-    pub update_required: Option<UpdateRequired>,
-}
+use status::record_round_failure;
 
 /// The sync engine's state: the two databases, the cloud backend, this device's
 /// `device_id`, the background loop's task, the status the Devices page reads,
@@ -336,7 +264,7 @@ impl SyncEngine {
             .sync_in_flight
             .load(std::sync::atomic::Ordering::SeqCst)
         {
-            return Err(crate::error::Error::InvalidInput("同步已在进行中"));
+            return Err(Error::InvalidInput("同步已在进行中"));
         }
         let _in_flight = InFlightGuard::set(&self.inner.sync_in_flight);
         // Clear the previous error, or the UI keeps showing it after a success.
@@ -630,17 +558,5 @@ mod tests {
             paused.cloud().pull_cursor_name(Dataset::Core),
             webdav_cursor
         );
-    }
-
-    /// 「云同步」页按前缀选提示：限流要有自己的前缀，不能和「下一轮自动重试」混在一起。
-    #[test]
-    fn server_busy_has_its_own_prefix() {
-        let e = Error::WebDavHttp {
-            stage: "propfind",
-            status: 503,
-            body: "BlockedTemporarily".to_string(),
-        };
-        assert!(format_sync_error(FailureKind::ServerBusy, &e).starts_with("[SERVER_BUSY] "));
-        assert!(format_sync_error(FailureKind::Transient, &e).starts_with("[TRANSIENT] "));
     }
 }
