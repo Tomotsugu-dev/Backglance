@@ -480,7 +480,7 @@ async fn run_loop(inner: Arc<Inner>) {
                         // TODO: a push or pull that succeeds does not clear `last_error`. A
                         // `[TRANSIENT]` error stays on the Devices page until a push uploads
                         // something.
-                        if let Err(e) = push::push_locked(&inner, &cloud, key.as_ref()).await {
+                        if let Err(e) = push::PushRound::run(&inner, &cloud, key.as_ref()).await {
                             record_round_failure(&inner, "push", &e).await;
                         } else {
                             clear_reupload_if_empty(&inner.pool).await;
@@ -527,7 +527,7 @@ async fn drain_push_locked(
     cloud: &CloudBackend,
     key: Option<&SyncKey>,
 ) -> Result<()> {
-    while push::push_locked(inner, cloud, key).await? > 0 {}
+    while push::PushRound::run(inner, cloud, key).await? > 0 {}
     Ok(())
 }
 

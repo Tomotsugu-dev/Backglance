@@ -4464,7 +4464,7 @@ async fn a_version_file_passed_before_the_upgrade_is_read_on_webdav() {
 
 // ─────────────── 一轮 push ───────────────
 //
-// 直接调 `push_locked` 的用例要看它的返回值，或者这一轮不能跑 pull。
+// 直接调 `PushRound::run` 的用例要看它的返回值，或者这一轮不能跑 pull。
 
 /// 某台设备某天的活动日文件在 Drive 上的名字。
 fn drive_day_file(device_id: &str, day: DateTime<Local>) -> String {
@@ -4513,7 +4513,7 @@ async fn a_push_round_returns_the_rows_it_uploaded_and_dropped() {
     insert_sealed(&a, "Chrome", now, 60).await;
     enqueue_entity(&a, "no_such_entity", "1").await;
 
-    let removed = super::push::push_locked(&a.engine.inner, &a.engine.cloud(), None)
+    let removed = super::push::PushRound::run(&a.engine.inner, &a.engine.cloud(), None)
         .await
         .unwrap();
 
@@ -4647,7 +4647,7 @@ async fn webdav_a_failed_legacy_cleanup_does_not_stop_the_push_and_runs_again() 
     dav.fail_gets_under(Some(("manifest.device-b.json", 500)))
         .await;
     let from = dav.calls().await.len();
-    super::push::push_locked(&a.engine.inner, &cloud, None)
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .expect("清理失败不影响上传");
     assert!(read_b_manifest_since(&dav, from).await);
@@ -4659,7 +4659,7 @@ async fn webdav_a_failed_legacy_cleanup_does_not_stop_the_push_and_runs_again() 
 
     dav.fail_gets_under(None).await;
     let from = dav.calls().await.len();
-    super::push::push_locked(&a.engine.inner, &cloud, None)
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .unwrap();
     assert!(
@@ -4668,7 +4668,7 @@ async fn webdav_a_failed_legacy_cleanup_does_not_stop_the_push_and_runs_again() 
     );
 
     let from = dav.calls().await.len();
-    super::push::push_locked(&a.engine.inner, &cloud, None)
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .unwrap();
     assert!(
@@ -4791,7 +4791,7 @@ async fn a_failed_optional_dataset_does_not_stop_the_outbox_files() {
     let captured = queue_an_ai_summary_and_an_activity(&a).await;
 
     drive.fail_next_upserts(1);
-    super::push::push_locked(&a.engine.inner, &a.engine.cloud(), None)
+    super::push::PushRound::run(&a.engine.inner, &a.engine.cloud(), None)
         .await
         .expect("这一轮算成功");
 
@@ -4821,12 +4821,12 @@ async fn a_failed_ai_summaries_upload_is_retried_next_round() {
     let cloud = a.engine.cloud();
 
     drive.fail_next_upserts(1);
-    super::push::push_locked(&a.engine.inner, &cloud, None)
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .unwrap();
     assert!(drive.find_by_name(name).await.unwrap().is_none());
 
-    super::push::push_locked(&a.engine.inner, &cloud, None)
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .unwrap();
     assert!(drive.find_by_name(name).await.unwrap().is_some());
@@ -4861,7 +4861,7 @@ async fn a_file_that_cannot_be_built_does_not_stop_the_other_files() {
             insert_sealed(&a, "Code", *day, 30).await;
         }
 
-        let err = super::push::push_locked(&a.engine.inner, &cloud, None)
+        let err = super::push::PushRound::run(&a.engine.inner, &cloud, None)
             .await
             .expect_err("图标文件生成不了，这一轮报错");
 
