@@ -27,6 +27,7 @@ use layout::{flat_name_to_path, path_to_flat_name, temporary_upload_path};
 use manifest::{manifest_path, manifest_to_device_id, Manifest};
 
 use crate::error::{Error, Result};
+use crate::repo::sync_cursor;
 use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::cloud::{rewind_cursor, FailureKind, FileMeta};
 use crate::sync::file_name::{Dataset, FileName};
@@ -622,7 +623,7 @@ impl WebDavClient {
     }
 
     async fn read_bookmarks(&self, device_id: &str) -> Result<BTreeMap<String, Bookmark>> {
-        match load_state(&self.pool, &self.bookmarks_name(device_id)).await? {
+        match sync_cursor::read(&self.pool, &self.bookmarks_name(device_id)).await? {
             Some(json) => serde_json::from_str(&json).map_err(|e| Error::SyncParse {
                 kind: "webdav bookmarks",
                 source: e,
@@ -636,7 +637,7 @@ impl WebDavClient {
         device_id: &str,
         bookmarks: &BTreeMap<String, Bookmark>,
     ) -> Result<()> {
-        store_state(
+        sync_cursor::write(
             &self.pool,
             &self.bookmarks_name(device_id),
             &serde_json::to_string(bookmarks)?,
@@ -645,7 +646,7 @@ impl WebDavClient {
     }
 
     async fn load_pending(&self) -> Result<PendingChanges> {
-        match load_state(&self.pool, &self.pending_changes_name()).await? {
+        match sync_cursor::read(&self.pool, &self.pending_changes_name()).await? {
             Some(json) => serde_json::from_str(&json).map_err(|e| Error::SyncParse {
                 kind: "webdav pending changes",
                 source: e,
@@ -655,7 +656,7 @@ impl WebDavClient {
     }
 
     async fn store_pending(&self, pending: &PendingChanges) -> Result<()> {
-        store_state(
+        sync_cursor::write(
             &self.pool,
             &self.pending_changes_name(),
             &serde_json::to_string(pending)?,
@@ -664,54 +665,8 @@ impl WebDavClient {
     }
 
     async fn clear_pending(&self) -> Result<()> {
-        let name = self.pending_changes_name();
-        self.pool
-            .0
-            .call(move |conn| {
-                conn.execute("DELETE FROM sync_cursor WHERE entity = ?1", [&name])
-                    .db()?;
-                Ok(())
-            })
-            .await?;
-        Ok(())
+        sync_cursor::delete(&self.pool, &self.pending_changes_name()).await
     }
-}
-
-/// Return the `last_pulled_at` value associated with the given key from the `sync_cursor` table.
-/// Returns `None` if the key does not exist.
-async fn load_state(pool: &DbPool, key: &str) -> Result<Option<String>> {
-    let key = key.to_string();
-    Ok(pool
-        .0
-        .call(move |conn| {
-            conn.query_row(
-                "SELECT last_pulled_at FROM sync_cursor WHERE entity = ?1",
-                [&key],
-                |r| r.get(0),
-            )
-            .optional()
-            .db()
-        })
-        .await?)
-}
-
-/// Writes the given value associated with the given key to the `sync_cursor` table.
-/// If the key already exists, its value is updated.
-async fn store_state(pool: &DbPool, key: &str, value: &str) -> Result<()> {
-    let key = key.to_string();
-    let value = value.to_string();
-    pool.0
-        .call(move |conn| {
-            conn.execute(
-                "INSERT INTO sync_cursor(entity, last_pulled_at) VALUES(?1, ?2)
-                 ON CONFLICT(entity) DO UPDATE SET last_pulled_at = excluded.last_pulled_at",
-                rusqlite::params![key, value],
-            )
-            .db()?;
-            Ok(())
-        })
-        .await?;
-    Ok(())
 }
 
 #[cfg(test)]

@@ -49,6 +49,19 @@ pub async fn write(pool: &DbPool, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// 删掉这个名字的一行。本来就没有也算成功。
+pub async fn delete(pool: &DbPool, key: &str) -> Result<()> {
+    let key = key.to_string();
+    pool.0
+        .call(move |conn| {
+            conn.execute("DELETE FROM sync_cursor WHERE entity = ?1", [&key])
+                .db()?;
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,5 +109,18 @@ mod tests {
             read_or_epoch(&pool, "drive_files").await.unwrap(),
             "2026-05-16T11:00:00Z"
         );
+    }
+
+    /// `delete` 只删这个名字的一行，别的行还在；再删一次也不报错。
+    #[tokio::test]
+    async fn delete_removes_only_the_given_row() {
+        let pool = fresh_test_pool().await;
+        write(&pool, "push.chat", "a").await.unwrap();
+        write(&pool, "push.memory", "b").await.unwrap();
+        delete(&pool, "push.chat").await.unwrap();
+        delete(&pool, "push.chat").await.unwrap();
+        assert_eq!(read(&pool, "push.chat").await.unwrap(), None);
+        let kept = read(&pool, "push.memory").await.unwrap();
+        assert_eq!(kept.as_deref(), Some("b"));
     }
 }
