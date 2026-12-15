@@ -11,7 +11,9 @@
 //! Push and pull both ask [`enabled_datasets`] which datasets sync this round.
 
 mod encryption;
+mod inner;
 mod io;
+mod paused;
 mod pull;
 mod push;
 mod status;
@@ -20,6 +22,7 @@ mod status;
 mod e2e_tests;
 
 pub use encryption::generate_passphrase;
+pub use paused::Paused;
 pub use status::SyncStatus;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,72 +30,16 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use tokio::sync::{Mutex, RwLock};
-use tokio::task::JoinHandle;
 
 use crate::error::{Error, Result};
 use crate::repo::settings::Settings;
 use crate::repo::sync_versions;
 use crate::storage::DbPool;
 use crate::sync::cloud::CloudBackend;
-use crate::sync::file_name::{Dataset, FileKind, FileName};
-use crate::sync::payload::TombstonePayload;
-use encryption::{seal_if_needed, SyncKey};
+use crate::sync::file_name::Dataset;
+use encryption::SyncKey;
+use inner::Inner;
 use status::record_round_failure;
-
-/// The sync engine's state: the two databases, the cloud backend, this device's
-/// `device_id`, the background loop's task, the status the Devices page reads,
-/// and the lock and flag that keep two sync rounds from overlapping.
-///
-/// The background loop runs in its own `tokio::spawn`ed task and keeps its own
-/// handle to this state; commands reach the same state through `SyncEngine`.
-/// Hence the `Arc`.
-pub(super) struct Inner {
-    /// The main database: push reads the outbox and the tables it builds files
-    /// from; pull merges downloaded rows back into it.
-    pub(super) pool: DbPool,
-    /// The memory database, which holds the two optional datasets: chat history
-    /// and screen text. When it gives `None`, those two datasets do not sync,
-    /// whatever the settings say.
-    pub(super) mem: crate::memory::MemoryHandle,
-    /// The cloud backend sync uses: Google Drive or WebDAV. Only
-    /// [`Paused::replace_cloud`] replaces it, and a push or pull round holds
-    /// `flush_gate` from start to end, so a round uses one backend throughout.
-    pub(super) cloud: std::sync::Mutex<Arc<CloudBackend>>,
-    /// This device's `device_id`, a UUID. Every file this device uploads is named
-    /// `device.<self_id>.…`, which is how pull tells other devices' files apart.
-    pub(super) self_id: String,
-    /// The background sync loop while it runs; `None` when it is stopped.
-    pub(super) handle: Mutex<Option<JoinHandle<()>>>,
-    /// What the Devices page shows: last push and pull times, the latest error,
-    /// rows waiting to be pushed, and dead letters.
-    pub(super) status: RwLock<SyncStatus>,
-    /// Lets only one push or pull pass, or one cloud cleanup (which takes it through
-    /// [`SyncEngine::pause_flushes`]), run at a time. Running them together loses
-    /// data: of two concurrent pushes, the slower overwrites the cloud with older
-    /// content after the faster has deleted the outbox rows for the newer changes,
-    /// so those changes are never uploaded; a cleanup landing between a push's
-    /// outbox read and its table read makes the push upload empty content.
-    pub(super) flush_gate: Mutex<()>,
-    /// Whether a sync round (push and pull) is running right now. The Devices page
-    /// shows "Syncing…" from it, and "Sync now" refuses to start while it is set.
-    /// It is only a flag; `flush_gate` does the mutual exclusion.
-    pub(super) sync_in_flight: std::sync::atomic::AtomicBool,
-    /// Wakes the background loop while it waits for the next round, so that
-    /// resuming sync starts a round at once.
-    pub(super) wake: tokio::sync::Notify,
-    /// Set once this run has deleted, or found absent, this device's cloud copies
-    /// of the files it no longer publishes. Push checks it once per launch.
-    /// TODO(ADR-0003, ADR-0004): remove together with the cleanup in push.
-    pub(super) legacy_cloud_files_checked: AtomicBool,
-    /// 最近拉取中是否遇到本机无法解密的密文文件（用于设备页提示用户开启加密或核对口令）。
-    pub(super) unreadable_ciphertext: AtomicBool,
-}
-
-impl Inner {
-    pub(super) fn cloud(&self) -> Arc<CloudBackend> {
-        Arc::clone(&self.cloud.lock().unwrap())
-    }
-}
 
 /// Sets `sync_in_flight` while it lives and clears it when dropped, early
 /// returns included.
@@ -155,12 +102,7 @@ impl SyncEngine {
     /// tables or replaces the backend holds it from start to end; see
     /// `Inner::flush_gate` for why.
     pub async fn pause_flushes(&self) -> Paused<'_> {
-        let gate = self.inner.flush_gate.lock().await;
-        Paused {
-            inner: &self.inner,
-            cloud: self.inner.cloud(),
-            _gate: gate,
-        }
+        Paused::begin(&self.inner).await
     }
 
     /// For tests: returns the backend without pausing sync, for example to read
@@ -330,59 +272,6 @@ impl SyncEngine {
     }
 }
 
-/// A pause in sync, which ends when this is dropped. Only this hands out and
-/// replaces the backend, so a command that holds it uses the backend sync uses,
-/// and the backend does not change halfway through.
-///
-/// Push, pull and `Paused` take turns holding the same lock:
-///
-/// ```text
-/// push    hold → upload → release
-/// Paused                          hold → replace backend → release
-/// ```
-///
-/// While holding it, do not sync or pause again: the lock is not reentrant, so
-/// it would wait forever.
-pub struct Paused<'a> {
-    inner: &'a Inner,
-    /// The backend when sync was paused. It is kept here so that
-    /// [`Self::cloud`] can lend a reference, which cannot be used after `Paused`
-    /// is dropped.
-    cloud: Arc<CloudBackend>,
-    _gate: tokio::sync::MutexGuard<'a, ()>,
-}
-
-impl Paused<'_> {
-    /// Returns the backend sync uses.
-    pub fn cloud(&self) -> &CloudBackend {
-        &self.cloud
-    }
-
-    /// Replaces the backend sync uses. Call it after the backend switch commits.
-    pub fn replace_cloud(&mut self, cloud: CloudBackend) {
-        let cloud = Arc::new(cloud);
-        *self.inner.cloud.lock().unwrap() = Arc::clone(&cloud);
-        self.cloud = cloud;
-    }
-
-    /// 构造并按本机加密模式封装墓碑后上传，再删除 `device_id` 其余云端数据文件。
-    pub async fn remove_device(&self, device_id: &str, cleared_at: &str) -> Result<u64> {
-        let key = encryption::active_key(&self.inner.pool).await?;
-        let tombstone_name = FileName {
-            device_id: device_id.to_string(),
-            kind: FileKind::Tombstone,
-        }
-        .to_file_name();
-        let plain = serde_json::to_vec(&TombstonePayload {
-            cleared_at: cleared_at.to_string(),
-        })?;
-        let body = seal_if_needed(key.as_ref(), &tombstone_name, plain)?;
-        self.cloud
-            .remove_device(device_id, &tombstone_name, &body)
-            .await
-    }
-}
-
 async fn run_loop(inner: Arc<Inner>) {
     let mut last_pull: Option<DateTime<Utc>> = None;
     loop {
@@ -522,41 +411,6 @@ mod tests {
         assert_eq!(
             enabled_datasets(&cfg, false),
             vec![Version, Core, SiteRules, SuperCategories, AiSummaries]
-        );
-    }
-
-    /// 暂停期间换了后端，再从同一个 `Paused` 取，拿到的是新后端。
-    #[tokio::test]
-    async fn paused_cloud_is_the_replaced_backend() {
-        use crate::sync::cloud::drive::{DriveClient, InMemoryDriveStore};
-        use crate::sync::cloud::webdav::{FakeDav, WebDavClient};
-        let pool = DbPool::open_in_memory().await.unwrap();
-        let drive = DriveClient::with_fake_drive(Arc::new(InMemoryDriveStore::new()), pool.clone());
-        let engine = SyncEngine::with_backend(
-            pool.clone(),
-            crate::memory::MemoryHandle::default(),
-            CloudBackend::from(drive),
-            "device-a".into(),
-        );
-        let webdav = || {
-            let dav = Arc::new(FakeDav::new());
-            CloudBackend::from(WebDavClient::with_fake_server(
-                dav,
-                pool.clone(),
-                "device-a".into(),
-            ))
-        };
-        let webdav_cursor = webdav().pull_cursor_name(Dataset::Core);
-
-        let mut paused = engine.pause_flushes().await;
-        assert_ne!(
-            paused.cloud().pull_cursor_name(Dataset::Core),
-            webdav_cursor
-        );
-        paused.replace_cloud(webdav());
-        assert_eq!(
-            paused.cloud().pull_cursor_name(Dataset::Core),
-            webdav_cursor
         );
     }
 }
