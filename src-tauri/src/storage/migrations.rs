@@ -203,7 +203,7 @@ const CROSS_OS_CLEANUP_SQL: &str = "";
 ///   - payload.localDate 是 [dirty_files] 唯一用到的字段（决定文件名 day 部分）
 ///   - entity_pk 用 MIN(id) 仅满足 NOT NULL 约束；build_activities_day 实际重新查全量
 ///   - next_retry_at 必须跟 chrono::to_rfc3339() 同格式 ("...+00:00") 才能被字典序对比
-///     选中（[engine.rs:read_due_outbox]）。SQLite 的 datetime() 输出 "...Z" 后缀比不过，
+///     选中（[repo/outbox.rs:read_due]）。SQLite 的 datetime() 输出 "...Z" 后缀比不过，
 ///     这里直接写远古时间字面量。
 ///
 /// 副作用：每台老设备启动后会一次性多推几次（每个历史日期一次），其它设备 pull 时会

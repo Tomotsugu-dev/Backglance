@@ -32,7 +32,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::error::{Error, Result};
-use crate::repo::sync_versions;
+use crate::repo::{outbox, sync_versions};
 use crate::storage::DbPool;
 use crate::sync::cloud::CloudBackend;
 use inner::Inner;
@@ -144,8 +144,10 @@ impl SyncEngine {
             .inner
             .sync_in_flight
             .load(std::sync::atomic::Ordering::SeqCst);
-        s.pending = io::count_outbox(&self.inner.pool).await.unwrap_or(0);
-        s.dead_letter = io::count_dead_letter(&self.inner.pool).await.unwrap_or(0);
+        s.pending = outbox::count_pending(&self.inner.pool).await.unwrap_or(0);
+        s.dead_letter = outbox::count_dead_letter(&self.inner.pool)
+            .await
+            .unwrap_or(0);
         s.encryption = encryption::status(
             &self.inner.pool,
             s.pending + s.dead_letter,
@@ -207,7 +209,7 @@ impl SyncEngine {
     /// [`Error::InvalidInput`](crate::error::Error::InvalidInput). The rows are
     /// reset all the same, and the round after that one uploads them.
     pub async fn retry_failed(&self) -> Result<()> {
-        io::retry_now(&self.inner.pool).await?;
+        outbox::retry_now(&self.inner.pool).await?;
         self.sync_now().await
     }
 
