@@ -756,6 +756,15 @@ mod tests {
         );
     }
 
+    /// 推送和拉取都是 5 分钟一次：坚果云限制请求次数（ADR-0007 §3）。
+    #[tokio::test]
+    async fn push_and_pull_run_every_five_minutes() {
+        let client = client(&Arc::new(FakeDav::new())).await;
+        let five_minutes = Duration::from_secs(5 * 60);
+        assert_eq!(client.push_interval(), five_minutes);
+        assert_eq!(client.pull_interval(), five_minutes);
+    }
+
     // ───── 登录 ─────
 
     /// 没存密码：已经退出，这一轮不同步。
@@ -982,6 +991,96 @@ mod tests {
         assert_eq!(files[0].name, "device.good.categories.json");
     }
 
+    /// 列根目录出错（不是 404）要报错，不能当成「没有文件」：那样同步坏了也看不出来。
+    #[tokio::test]
+    async fn a_failed_listing_is_an_error_not_an_empty_account() {
+        let dav = Arc::new(FakeDav::new());
+        seed_manifest(&dav, "abc", &[("categories.json", 1)]).await;
+        let client = client(&dav).await;
+
+        dav.fail_propfinds(Some(500)).await;
+        assert!(matches!(
+            client.list(&[(Dataset::Core, EPOCH)]).await,
+            Err(Error::WebDavHttp { status: 500, .. })
+        ));
+
+        dav.fail_propfinds(None).await;
+        assert_eq!(list_core(&client, EPOCH).await.len(), 1);
+    }
+
+    /// 服务器没给修改时间的 manifest 文件：跳过这台设备，连 GET 都不发；别的设备照常。
+    #[tokio::test]
+    async fn a_manifest_without_a_modified_time_skips_that_peer_only() {
+        let dav = Arc::new(FakeDav::new());
+        seed_manifest(&dav, "abc", &[("categories.json", 1)]).await;
+        seed_manifest(&dav, "good", &[("categories.json", 1)]).await;
+        dav.drop_modified_time_of("manifest.abc.json").await;
+        let client = client(&dav).await;
+
+        let files = list_core(&client, EPOCH).await;
+        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["device.good.categories.json"]);
+        assert_eq!(
+            dav.calls().await,
+            vec![
+                Call::Propfind("".into()),
+                Call::Get("manifest.good.json".into())
+            ]
+        );
+    }
+
+    /// manifest 里有这个版本不认识的文件（对端的 app 更新，或者不是同步文件）：只跳过它，
+    /// 认识的照常报；书签也照常推进，不会每轮重新 GET。
+    #[tokio::test]
+    async fn files_this_version_does_not_know_are_skipped() {
+        let dav = Arc::new(FakeDav::new());
+        let t = seed_manifest(
+            &dav,
+            "abc",
+            &[
+                ("a_future_kind.json", 3),
+                ("categories.json", 1),
+                ("notes/readme.txt", 2),
+            ],
+        )
+        .await;
+        let client = client(&dav).await;
+
+        let files = list_core(&client, EPOCH).await;
+        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["device.abc.categories.json"]);
+
+        let cursor = rewind_cursor(&t, TIME_PRECISION).unwrap();
+        assert!(list_core(&client, &cursor).await.is_empty());
+        let before = dav.calls().await.len();
+        assert!(list_core(&client, &cursor).await.is_empty());
+        assert_eq!(&dav.calls().await[before..], &[Call::Propfind("".into())]);
+    }
+
+    /// 几台设备的文件按时间从早到晚报，不按服务器列出来的顺序：引擎的游标靠这个顺序，
+    /// 停在第一个没合并的文件之前。
+    #[tokio::test]
+    async fn files_of_several_peers_come_oldest_first() {
+        let dav = Arc::new(FakeDav::new());
+        let older = seed_manifest(&dav, "zzz", &[("categories.json", 1)]).await;
+        let newer = seed_manifest(&dav, "abc", &[("categories.json", 1)]).await;
+        assert!(older < newer);
+        let client = client(&dav).await;
+
+        let files = list_core(&client, EPOCH).await;
+        let listed: Vec<(&str, &str)> = files
+            .iter()
+            .map(|f| (f.name.as_str(), f.modified_time.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                ("device.zzz.categories.json", older.as_str()),
+                ("device.abc.categories.json", newer.as_str()),
+            ]
+        );
+    }
+
     // ───── 写路径 ─────
 
     /// 第一次上传：PUT 撞 409 → 从根目录起逐级 MKCOL（根目录已有，405 跳过）→ 再 PUT → MOVE；
@@ -1193,6 +1292,168 @@ mod tests {
         assert_eq!(m.files.len(), 1);
         assert_eq!(m.files["categories.json"], 1);
         assert!(dav.file("me/icons.json").await.is_none());
+    }
+
+    /// 同一轮里先删再传同一个文件：它还在 manifest 文件里，记成新的 push 次数。
+    #[tokio::test]
+    async fn a_file_uploaded_again_after_a_delete_stays_in_the_manifest() {
+        let dav = Arc::new(FakeDav::new());
+        seed_manifest(&dav, "me", &[("categories.json", 5)]).await;
+        let client = client(&dav).await;
+        client.delete("me/categories.json").await.unwrap();
+        client
+            .upsert_by_name("device.me.categories.json", b"[]")
+            .await
+            .unwrap();
+        client.end_push_round().await.unwrap();
+        assert_eq!(cloud_manifest(&dav, "me").await.files["categories.json"], 6);
+    }
+
+    /// manifest 文件没传上去：本轮改动还在库里，app 重启以后的下一轮照样补传。
+    #[tokio::test]
+    async fn a_failed_manifest_upload_keeps_the_pending_changes() {
+        let dav = Arc::new(FakeDav::new());
+        let pool = fresh_test_pool().await;
+        let before = WebDavClient::with_fake_server(dav.clone(), pool.clone(), "me".into());
+        before
+            .upsert_by_name("device.me.categories.json", b"[]")
+            .await
+            .unwrap();
+        dav.fail_puts(Some((500, ""))).await;
+        assert!(before.end_push_round().await.is_err());
+        assert!(dav.file("manifest.me.json").await.is_none());
+        drop(before);
+
+        dav.fail_puts(None).await;
+        let after = WebDavClient::with_fake_server(dav.clone(), pool, "me".into());
+        after.end_push_round().await.unwrap();
+        assert_eq!(cloud_manifest(&dav, "me").await.files["categories.json"], 1);
+    }
+
+    /// 没成功的那次 manifest 上传也算一次：服务器可能已经写进去了，只是没收到回复，
+    /// 所以下一次照样等满一秒。
+    #[tokio::test]
+    async fn a_failed_manifest_upload_also_starts_the_one_second_wait() {
+        let dav = Arc::new(FakeDav::new());
+        let client = client(&dav).await;
+        client
+            .upsert_by_name("device.me.categories.json", b"[]")
+            .await
+            .unwrap();
+        dav.fail_puts(Some((500, ""))).await;
+        assert!(client.end_push_round().await.is_err());
+
+        dav.fail_puts(None).await;
+        let started = Instant::now();
+        client.end_push_round().await.unwrap();
+        // 等的是一秒减去两次之间已经过去的那几毫秒
+        assert!(started.elapsed() >= Duration::from_millis(900));
+    }
+
+    /// 读自己的 manifest 文件出错（不是 404）：这一轮报错，云上的不动。当成空的会把它
+    /// 重写成只剩这一轮的文件。
+    #[tokio::test]
+    async fn a_failed_read_of_the_own_manifest_does_not_rewrite_it() {
+        let dav = Arc::new(FakeDav::new());
+        seed_manifest(&dav, "me", &[("icons.json", 5)]).await;
+        let client = client(&dav).await;
+        client
+            .upsert_by_name("device.me.categories.json", b"[]")
+            .await
+            .unwrap();
+
+        dav.fail_gets_under(Some(("manifest.me.json", 500))).await;
+        assert!(client.end_push_round().await.is_err());
+        let m = cloud_manifest(&dav, "me").await;
+        assert_eq!(m.files.len(), 1);
+        assert_eq!(m.files["icons.json"], 5);
+
+        dav.fail_gets_under(None).await;
+        client.end_push_round().await.unwrap();
+        let m = cloud_manifest(&dav, "me").await;
+        assert_eq!(m.files["icons.json"], 5);
+        assert_eq!(m.files["categories.json"], 6);
+    }
+
+    /// 自己的 manifest 文件读到了但看不懂（坏了，或是更新的版本写的）：报错，不覆盖它。
+    #[tokio::test]
+    async fn an_unreadable_own_manifest_is_not_overwritten() {
+        let newer_version = br#"{"version":2,"files":{"icons.json":5}}"#;
+        for body in [&b"<html>"[..], &newer_version[..]] {
+            let dav = Arc::new(FakeDav::new());
+            dav.seed_file("manifest.me.json", body).await;
+            let client = client(&dav).await;
+            client
+                .upsert_by_name("device.me.categories.json", b"[]")
+                .await
+                .unwrap();
+            assert!(client.end_push_round().await.is_err());
+            assert_eq!(dav.file("manifest.me.json").await.as_deref(), Some(body));
+        }
+    }
+
+    /// 自己的 manifest 文件没了，读 `.tmp-` 那份又出错：报错，不从 1 重新数。
+    #[tokio::test]
+    async fn a_failed_read_of_the_temporary_copy_is_an_error() {
+        let dav = Arc::new(FakeDav::new());
+        let mut left = Manifest::new();
+        left.files.insert("icons.json".into(), 5);
+        dav.seed_file(".tmp-manifest.me.json", &left.to_bytes().unwrap())
+            .await;
+        let client = client(&dav).await;
+        client
+            .upsert_by_name("device.me.categories.json", b"[]")
+            .await
+            .unwrap();
+
+        dav.fail_gets_under(Some((".tmp-manifest.me.json", 500)))
+            .await;
+        assert!(client.end_push_round().await.is_err());
+        assert!(dav.file("manifest.me.json").await.is_none());
+
+        dav.fail_gets_under(None).await;
+        client.end_push_round().await.unwrap();
+        let m = cloud_manifest(&dav, "me").await;
+        assert_eq!(m.files["icons.json"], 5);
+        assert_eq!(m.files["categories.json"], 6);
+    }
+
+    /// 删自己的目录：里面的文件没了，还没写进 manifest 文件的改动也跟着清掉；manifest
+    /// 文件留着。
+    #[tokio::test]
+    async fn deleting_the_own_folder_drops_its_pending_changes() {
+        let dav = Arc::new(FakeDav::new());
+        seed_manifest(&dav, "me", &[("icons.json", 5)]).await;
+        let client = client(&dav).await;
+        client
+            .upsert_by_name("device.me.categories.json", b"[]")
+            .await
+            .unwrap();
+
+        client.delete_device_files("me").await.unwrap();
+        assert!(dav.file("me/categories.json").await.is_none());
+        assert_eq!(cloud_manifest(&dav, "me").await.files["icons.json"], 5);
+
+        let before = dav.calls().await.len();
+        client.end_push_round().await.unwrap();
+        assert_eq!(dav.calls().await.len(), before);
+    }
+
+    /// 删别的设备的目录：自己还没写进 manifest 文件的改动不受影响。
+    #[tokio::test]
+    async fn deleting_another_devices_folder_keeps_the_own_pending_changes() {
+        let dav = Arc::new(FakeDav::new());
+        dav.seed_file("abc/categories.json", b"[]").await;
+        let client = client(&dav).await;
+        client
+            .upsert_by_name("device.me.categories.json", b"[]")
+            .await
+            .unwrap();
+
+        client.delete_device_files("abc").await.unwrap();
+        assert!(dav.file("abc/categories.json").await.is_none());
+        client.end_push_round().await.unwrap();
+        assert_eq!(cloud_manifest(&dav, "me").await.files["categories.json"], 1);
     }
 
     /// 要用户重新填密码的只有两种：401，和存着的密码解不开。别的都等下一轮重试。

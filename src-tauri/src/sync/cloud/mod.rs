@@ -402,6 +402,7 @@ mod tests {
             [AiSummaries, Chat, Memory].map(|d| drive.push_fingerprint_name(d)),
             ["push.ai_summaries", "push.chat", "push.memory"]
         );
+        assert_eq!(drive.version_fingerprint_name(), "push.version");
 
         let nutstore = CloudBackend::from(
             WebDavClient::connect(
@@ -418,6 +419,10 @@ mod tests {
         assert_eq!(
             nutstore.push_fingerprint_name(Chat),
             "webdav.dav.jianguoyun.com.push.chat"
+        );
+        assert_eq!(
+            nutstore.version_fingerprint_name(),
+            "webdav.dav.jianguoyun.com.push.version"
         );
         assert_eq!(
             nutstore.pull_cursor_name(SiteRules),

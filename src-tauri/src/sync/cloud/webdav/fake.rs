@@ -47,6 +47,10 @@ struct State {
     fail_puts: Option<(u16, String)>,
     /// 设了就让这个目录下的 `GET` 回这个状态码；目录外的（比如根目录的 manifest 文件）照常。
     fail_gets_under: Option<(String, u16)>,
+    /// 设了就让每个 `PROPFIND` 回这个状态码。
+    fail_propfinds: Option<u16>,
+    /// 这些路径在 `PROPFIND` 里不带修改时间。
+    without_modified: BTreeSet<String>,
     calls: Vec<Call>,
 }
 
@@ -74,6 +78,8 @@ impl FakeDav {
                 refuse_move_overwrite: false,
                 fail_puts: None,
                 fail_gets_under: None,
+                fail_propfinds: None,
+                without_modified: BTreeSet::new(),
                 calls: Vec::new(),
             }),
         }
@@ -140,6 +146,17 @@ impl FakeDav {
             failure.map(|(dir, status)| (dir.to_string(), status));
     }
 
+    /// `Some(状态码)` 让之后每个 `PROPFIND` 都这样失败，`None` 恢复正常。
+    pub(crate) async fn fail_propfinds(&self, status: Option<u16>) {
+        self.state.lock().await.fail_propfinds = status;
+    }
+
+    /// 之后 `PROPFIND` 列到这个文件时不给修改时间，像有的服务器那样。
+    pub(crate) async fn drop_modified_time_of(&self, path: &str) {
+        let mut st = self.state.lock().await;
+        st.without_modified.insert(path.to_string());
+    }
+
     pub(crate) async fn calls(&self) -> Vec<Call> {
         self.state.lock().await.calls.clone()
     }
@@ -196,6 +213,9 @@ impl DavOps for FakeDav {
         let dir = dir.trim_matches('/');
         let mut st = self.state.lock().await;
         st.calls.push(Call::Propfind(dir.to_string()));
+        if let Some(status) = st.fail_propfinds {
+            return Err(http_err("propfind", status, dir));
+        }
         if !st.dirs.contains(dir) {
             return Err(http_err("propfind", 404, dir));
         }
@@ -220,7 +240,7 @@ impl DavOps for FakeDav {
                 out.push(DavEntry {
                     href: self.href(p),
                     is_dir: false,
-                    modified: Some(f.modified.clone()),
+                    modified: (!st.without_modified.contains(p)).then(|| f.modified.clone()),
                     size: Some(f.body.len() as u64),
                 });
             }

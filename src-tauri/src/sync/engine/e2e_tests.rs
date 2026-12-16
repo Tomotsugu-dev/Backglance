@@ -2449,6 +2449,37 @@ async fn webdav_pulls_only_the_files_that_changed() {
     assert_eq!(count_for_device(&b, "device-a").await, 3);
 }
 
+/// A 的两版 manifest 文件在服务器上只差一秒：B 合并了第一版以后，第二版照样合并。
+/// 游标要是不退一秒，第二版会被当成合并过的。
+#[tokio::test]
+async fn webdav_a_version_one_second_later_is_still_merged() {
+    async fn core_cursor(dev: &TestDevice) -> DateTime<chrono::FixedOffset> {
+        let name = dev.engine.cloud().pull_cursor_name(Dataset::Core);
+        let cursor = sync_cursor::read_or_epoch(&dev.pool, &name).await.unwrap();
+        DateTime::parse_from_rfc3339(&cursor).unwrap()
+    }
+
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("device-a", dav.clone()).await;
+    let b = make_webdav_device("device-b", dav.clone()).await;
+    publish_version_file(&b).await;
+    let today = Local::now();
+    insert_sealed(&a, "Code", today, 30).await;
+    a.engine.sync_now().await.unwrap();
+    b.engine.sync_now().await.unwrap();
+    let first = core_cursor(&b).await;
+
+    // 时钟走一秒就按住：A 第二轮写的文件全落在第一版 manifest 之后的那一秒里
+    dav.seed_file("tick", b"").await;
+    dav.hold_clock(true).await;
+    insert_sealed(&a, "Chrome", today, 60).await;
+    a.engine.sync_now().await.unwrap();
+    b.engine.sync_now().await.unwrap();
+
+    assert_eq!(count_for_device(&b, "device-a").await, 2);
+    assert_eq!(core_cursor(&b).await - first, Duration::seconds(1));
+}
+
 /// 下载失败的文件下一轮重试：失败的那几轮不能把进度记过去（ADR-0008 Pull 一节）。
 #[tokio::test]
 async fn webdav_a_failed_download_is_retried() {
