@@ -416,18 +416,29 @@ FunctionEnd
 
 ; Uninstaller Pages
 ; 1. Confirm uninstall page
-Var DeleteAppDataCheckbox
-Var DeleteAppDataCheckboxState
+; Backglance: 确认页上两个勾选框，删用户数据、删 AI 模型，代替模板原来的一个。
+; 勾了的由 installer_hooks.nsh 的 NSIS_HOOK_PREUNINSTALL 交给软件去删。
+Var DeleteUserDataCheckbox
+Var DeleteUserDataCheckboxState
+Var DeleteAiModelsCheckbox
+Var DeleteAiModelsCheckboxState
 !define /ifndef WS_EX_LAYOUTRTL         0x00400000
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
-Function un.ConfirmShow ; Add add a `Delete app data` check box
+Function un.ConfirmShow ; Add the `Delete user data` and `Delete AI models` check boxes
+  ; Backglance: 安装包升级时让卸载程序直接在安装文件夹里运行（带 `_?=`），这时不显示
+  ; 勾选框，什么数据都不删。用户自己卸载时，卸载程序先把自己复制到临时文件夹再运行。
+  ${If} $EXEDIR == $INSTDIR
+    Return
+  ${EndIf}
   ; $1 inner dialog HWND
   ; $2 window DPI
   ; $3 style
   ; $4 x
-  ; $5 y
+  ; $5 y of the first check box
   ; $6 width
   ; $7 height
+  ; $8 y of the second check box
+  ; $9 font
   FindWindow $1 "#32770" "" $HWNDPARENT ; Find inner dialog
   System::Call "user32::GetDpiForWindow(p r1) i .r2"
   ${If} $(^RTL) = 1
@@ -438,20 +449,30 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
     IntOp $4 0 * $2
   ${EndIf}
   IntOp $5 100 * $2
+  IntOp $8 125 * $2
   IntOp $6 400 * $2
   IntOp $7 25 * $2
   IntOp $4 $4 / 96
   IntOp $5 $5 / 96
+  IntOp $8 $8 / 96
   IntOp $6 $6 / 96
   IntOp $7 $7 / 96
-  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(deleteAppData)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
-  Pop $DeleteAppDataCheckbox
-  SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $1
-  SendMessage $DeleteAppDataCheckbox ${WM_SETFONT} $1 1
+  SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $9
+  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "Delete user data (databases, screenshots, settings)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
+  Pop $DeleteUserDataCheckbox
+  SendMessage $DeleteUserDataCheckbox ${WM_SETFONT} $9 1
+  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "Delete AI models", i ${__NSD_CheckBox_STYLE}, i r4, i r8, i r6, i r7, p r1, i0, i0, i0) i .s'
+  Pop $DeleteAiModelsCheckbox
+  SendMessage $DeleteAiModelsCheckbox ${WM_SETFONT} $9 1
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 Function un.ConfirmLeave
-  SendMessage $DeleteAppDataCheckbox ${BM_GETCHECK} 0 0 $DeleteAppDataCheckboxState
+  ; Backglance: 没显示勾选框（升级时）就不读，两类都不删
+  ${If} $EXEDIR == $INSTDIR
+    Return
+  ${EndIf}
+  SendMessage $DeleteUserDataCheckbox ${BM_GETCHECK} 0 0 $DeleteUserDataCheckboxState
+  SendMessage $DeleteAiModelsCheckbox ${BM_GETCHECK} 0 0 $DeleteAiModelsCheckboxState
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -861,7 +882,8 @@ Section Uninstall
 
   ; Delete app data if the checkbox is selected
   ; and if not updating
-  ${If} $DeleteAppDataCheckboxState = 1
+  ; Backglance: 跟着「删用户数据」勾选框，删的是界面缓存和安装记录
+  ${If} $DeleteUserDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
     ; Clear the install location $INSTDIR from registry
     DeleteRegKey SHCTX "${MANUPRODUCTKEY}"

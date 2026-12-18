@@ -85,6 +85,7 @@
     ],
     "windows": {
       "nsis": {
+        "template": "nsis/installer.nsi",
         "installerHooks": "nsis/installer_hooks.nsh",
         "installMode": "currentUser"
       }
