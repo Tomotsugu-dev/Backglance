@@ -87,6 +87,11 @@ pub(crate) fn is_model_file_name(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(".gguf")
 }
 
+/// Returns `true` if `name` is a temporary file from an unfinished model download or import.
+pub(crate) fn is_unfinished_model_file_name(name: &str) -> bool {
+    name.ends_with(PARTIAL_SUFFIX) || name.ends_with(IMPORTING_SUFFIX)
+}
+
 /// HF 文件直链 URL（main 分支）
 fn hf_url(repo: &str, file: &str) -> String {
     format!("https://huggingface.co/{repo}/resolve/main/{file}")
@@ -550,5 +555,25 @@ mod tests {
         assert!(!is_model_file_name("qwen.gguf.partial"));
         assert!(!is_model_file_name("notes.txt"));
         assert!(!is_model_file_name("gguf"));
+    }
+
+    /// Both `.partial` downloads and `.importing` copies count as unfinished model files.
+    #[test]
+    fn unfinished_model_files_end_with_partial_or_importing() {
+        assert!(is_unfinished_model_file_name("qwen.gguf.partial"));
+        assert!(is_unfinished_model_file_name("qwen.gguf.importing"));
+        assert!(!is_unfinished_model_file_name("qwen.gguf"));
+        assert!(!is_unfinished_model_file_name("notes.txt"));
+    }
+
+    /// Temporary filenames produced by download and import must match so uninstall cleanup removes them.
+    #[test]
+    fn temporary_names_count_as_unfinished_models() {
+        assert!(is_unfinished_model_file_name(&format!(
+            "qwen.gguf{PARTIAL_SUFFIX}"
+        )));
+        assert!(is_unfinished_model_file_name(&format!(
+            "qwen.gguf{IMPORTING_SUFFIX}"
+        )));
     }
 }

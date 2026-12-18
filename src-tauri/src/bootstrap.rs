@@ -44,7 +44,7 @@ fn config_file() -> Option<PathBuf> {
 }
 
 /// The data folder when none is chosen: [`platform::APP_DIR`] in the system data folder.
-fn default_data_root() -> PathBuf {
+pub(crate) fn default_data_root() -> PathBuf {
     dirs::data_dir()
         .map(|p| p.join(platform::APP_DIR))
         .unwrap_or_else(|| PathBuf::from("hindsight-data"))
