@@ -227,6 +227,9 @@ pub(crate) async fn purge_screenshots_impl(pool: &DbPool) -> Result<(), String> 
         if !screenshot_path.exists() {
             return Ok(());
         }
+        // TODO: Currently deletes non-app files inside the screenshot folder (e.g. user photos if
+        // pointed at Pictures). Restrict this to recognized screenshots in date folders, sharing
+        // the matcher with `storage::delete_all`.
         for entry in std::fs::read_dir(&screenshot_path)
             .map_err(|e| e.to_string())?
             .flatten()
