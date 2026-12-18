@@ -74,6 +74,19 @@ const HF_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// 进度回调最小间隔，避免一秒上千次事件
 const HF_PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
 
+/// Suffix for in-progress model downloads, renamed to the final filename on completion.
+const PARTIAL_SUFFIX: &str = ".partial";
+
+/// Suffix for in-progress local model imports, renamed to the final filename once copied.
+const IMPORTING_SUFFIX: &str = ".importing";
+
+/// Returns `true` if `name` is a recognized GGUF model filename (case-insensitive).
+///
+/// Shared by the local model list and uninstall cleanup so both operate on the same set of files.
+pub(crate) fn is_model_file_name(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".gguf")
+}
+
 /// HF 文件直链 URL（main 分支）
 fn hf_url(repo: &str, file: &str) -> String {
     format!("https://huggingface.co/{repo}/resolve/main/{file}")
@@ -145,8 +158,7 @@ pub async fn list_local(cfg: &AiConfig) -> Result<Vec<ModelEntry>> {
         let Some(filename) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        // 大小写无关匹配 .gguf
-        if !filename.to_ascii_lowercase().ends_with(".gguf") {
+        if !is_model_file_name(filename) {
             continue;
         }
         let size_bytes = item.metadata().await.map(|m| m.len()).unwrap_or(0);
@@ -214,7 +226,7 @@ pub async fn list_partials(cfg: &AiConfig) -> Result<Vec<PartialEntry>> {
         let Some(filename) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let Some(target) = filename.strip_suffix(".partial") else {
+        let Some(target) = filename.strip_suffix(PARTIAL_SUFFIX) else {
             continue;
         };
         let downloaded_bytes = item.metadata().await.map(|m| m.len()).unwrap_or(0);
@@ -254,7 +266,7 @@ where
     let Some(filename) = src.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
         return Err(Error::InvalidInput("文件名不是有效 UTF-8"));
     };
-    if !filename.to_ascii_lowercase().ends_with(".gguf") {
+    if !is_model_file_name(&filename) {
         return Err(Error::InvalidInput("只支持 .gguf 模型文件"));
     }
     {
@@ -300,7 +312,7 @@ where
             "{filename} 已在下载或导入中"
         )));
     }
-    let temp = dir.join(format!("{filename}.importing"));
+    let temp = dir.join(format!("{filename}{IMPORTING_SUFFIX}"));
     let result = copy_with_progress(src, &temp, meta.len(), &mut progress).await;
     inflight_set()
         .lock()
@@ -386,7 +398,7 @@ where
     let dir = root_dir(cfg);
     tokio::fs::create_dir_all(&dir).await.map_err(Error::Io)?;
     let dest = dir.join(local_name);
-    let temp = dir.join(format!("{local_name}.partial"));
+    let temp = dir.join(format!("{local_name}{PARTIAL_SUFFIX}"));
 
     // 已下：大小匹配则直接复用
     if expected_bytes > 0 {
@@ -524,4 +536,19 @@ where
     }
     file.flush().await.map_err(Error::Io)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Local model listing and uninstall cleanup both match `.gguf` case-insensitively.
+    #[test]
+    fn model_files_end_with_gguf_in_any_case() {
+        assert!(is_model_file_name("qwen.gguf"));
+        assert!(is_model_file_name("Qwen-VL.GGUF"));
+        assert!(!is_model_file_name("qwen.gguf.partial"));
+        assert!(!is_model_file_name("notes.txt"));
+        assert!(!is_model_file_name("gguf"));
+    }
 }
