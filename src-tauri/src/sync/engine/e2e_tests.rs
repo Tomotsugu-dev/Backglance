@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Local, Timelike};
 
+use crate::repo::sync_cursor;
 use crate::repo::test_util::DataDirOverride;
 use crate::storage::{migrations, utc_now_rfc3339, DbPool, SqliteResultExt};
 use crate::sync::backend_switch::{switch_backend, NewBackend};
@@ -806,7 +807,7 @@ async fn flush_pull_cursor_stops_at_failed_file() {
 
     dev.engine.sync_now().await.unwrap();
 
-    let cursor = super::io::read_cursor(&dev.pool, "drive_files")
+    let cursor = sync_cursor::read_or_epoch(&dev.pool, "drive_files")
         .await
         .unwrap();
     assert_eq!(
@@ -901,7 +902,9 @@ async fn pull_uses_default_settings_when_settings_cannot_be_read() {
     assert_eq!(ai_summary_count(&b).await, 0, "AI 总结算关着");
     let ai_cursor = cloud.pull_cursor_name(Dataset::AiSummaries);
     assert_eq!(
-        super::io::read_cursor(&b.pool, &ai_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &ai_cursor)
+            .await
+            .unwrap(),
         "1970-01-01T00:00:00Z",
         "没有记下 AI 总结的进度"
     );
@@ -1316,7 +1319,7 @@ async fn pull_purges_private_data_after_merging_only_app_groups() {
         .unwrap();
     a.engine.sync_now().await.unwrap();
     // B 这一轮要合并的只有分组文件：成员文件在 B 的游标之前
-    let cursor = super::io::read_cursor(&b.pool, "drive_files")
+    let cursor = sync_cursor::read_or_epoch(&b.pool, "drive_files")
         .await
         .unwrap();
     let groups = drive
@@ -1722,7 +1725,7 @@ async fn super_category_skipped_by_an_older_version_arrives(a: &TestDevice, b: &
     let sup = sc::create(&a.pool, new_super("甲")).await.unwrap();
     a.engine.sync_now().await.unwrap();
     let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
-    super::io::write_cursor(&b.pool, &core_cursor, "2099-01-01T00:00:00Z")
+    sync_cursor::write(&b.pool, &core_cursor, "2099-01-01T00:00:00Z")
         .await
         .unwrap();
 
@@ -1735,7 +1738,9 @@ async fn super_category_skipped_by_an_older_version_arrives(a: &TestDevice, b: &
         "活动历史不重新下载"
     );
     assert_eq!(
-        super::io::read_cursor(&b.pool, &core_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &core_cursor)
+            .await
+            .unwrap(),
         "2099-01-01T00:00:00Z"
     );
 }
@@ -2207,7 +2212,7 @@ async fn peer_process_paths_file_is_ignored() {
         .unwrap();
     assert_eq!(rows, 0, "对端的路径文件不应再被合并进本机");
     // 本机的版本文件排在它后面，游标会走到版本文件，所以比较「不早于」
-    let cursor = super::io::read_cursor(&dev.pool, "drive_files")
+    let cursor = sync_cursor::read_or_epoch(&dev.pool, "drive_files")
         .await
         .unwrap();
     assert!(
@@ -2612,7 +2617,9 @@ async fn webdav_cursor_stays_before_a_failed_file_with_the_same_time() {
     assert_eq!(count_for_device(&b, "device-a").await, 1, "昨天的合并了");
     let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
     assert_eq!(
-        super::io::read_cursor(&b.pool, &core_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &core_cursor)
+            .await
+            .unwrap(),
         "1970-01-01T00:00:00Z",
         "合并了的昨天和失败的今天同一时间：游标不动"
     );
@@ -2864,7 +2871,7 @@ async fn webdav_keeps_its_progress_apart_from_drive() {
         ("push.ai_summaries", "2026-07-05T10:00:00Z:1"),
     ];
     for (name, value) in drive_progress {
-        super::io::write_cursor(&b.pool, name, value).await.unwrap();
+        sync_cursor::write(&b.pool, name, value).await.unwrap();
     }
 
     b.engine.sync_now().await.unwrap();
@@ -2876,7 +2883,7 @@ async fn webdav_keeps_its_progress_apart_from_drive() {
     );
     for (name, value) in drive_progress {
         assert_eq!(
-            super::io::read_cursor(&b.pool, name).await.unwrap(),
+            sync_cursor::read_or_epoch(&b.pool, name).await.unwrap(),
             value,
             "{name}"
         );
@@ -3136,12 +3143,14 @@ async fn site_rules_first_pull_retries_and_preserves_progress_after_restart() {
         )
         .await
         .unwrap();
-    super::io::write_cursor(&b.pool, "drive_files", "2099-01-01T00:00:00Z")
+    sync_cursor::write(&b.pool, "drive_files", "2099-01-01T00:00:00Z")
         .await
         .unwrap();
     let rule_cursor = b.engine.cloud().pull_cursor_name(Dataset::SiteRules);
     assert_eq!(
-        super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap(),
         "1970-01-01T00:00:00Z"
     );
 
@@ -3154,10 +3163,13 @@ async fn site_rules_first_pull_retries_and_preserves_progress_after_restart() {
         .find(|file| file.name == "device.device-a.site_rules.json")
         .unwrap();
     assert!(
-        super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap() < failed_file.modified_time
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap()
+            < failed_file.modified_time
     );
     assert_eq!(
-        super::io::read_cursor(&b.pool, "drive_files")
+        sync_cursor::read_or_epoch(&b.pool, "drive_files")
             .await
             .unwrap(),
         "2099-01-01T00:00:00Z"
@@ -3176,12 +3188,14 @@ async fn site_rules_first_pull_retries_and_preserves_progress_after_restart() {
     );
     assert_eq!(count_for_device(&b, "device-a").await, 0);
     assert_eq!(
-        super::io::read_cursor(&b.pool, "drive_files")
+        sync_cursor::read_or_epoch(&b.pool, "drive_files")
             .await
             .unwrap(),
         "2099-01-01T00:00:00Z"
     );
-    let saved_progress = super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap();
+    let saved_progress = sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+        .await
+        .unwrap();
     assert!(saved_progress.as_str() > "1970-01-01T00:00:00Z");
 
     let restarted = SyncEngine::with_backend(
@@ -3192,7 +3206,9 @@ async fn site_rules_first_pull_retries_and_preserves_progress_after_restart() {
     );
     restarted.sync_now().await.unwrap();
     assert_eq!(
-        super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap(),
         saved_progress
     );
     let newer = serde_json::to_vec(&serde_json::json!([{
@@ -3208,10 +3224,15 @@ async fn site_rules_first_pull_retries_and_preserves_progress_after_restart() {
         stored_site_rule(&b.pool, "example.com").await,
         ("video".into(), None)
     );
-    assert!(super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap() > saved_progress);
+    assert!(
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap()
+            > saved_progress
+    );
     assert_eq!(count_for_device(&b, "device-a").await, 0);
     assert_eq!(
-        super::io::read_cursor(&b.pool, "drive_files")
+        sync_cursor::read_or_epoch(&b.pool, "drive_files")
             .await
             .unwrap(),
         "2099-01-01T00:00:00Z"
@@ -3267,11 +3288,13 @@ async fn site_rules_pull_retries_database_failures_without_blocking_core() {
         .unwrap();
     assert_eq!(rows, 0);
     assert_eq!(
-        super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap(),
         "1970-01-01T00:00:00Z"
     );
     // core 不被卡住。本机的版本文件排在后面，游标会走到它，所以比较「不早于」
-    let core_cursor = super::io::read_cursor(&b.pool, "drive_files")
+    let core_cursor = sync_cursor::read_or_epoch(&b.pool, "drive_files")
         .await
         .unwrap();
     assert!(core_cursor.as_str() >= core_file.modified_time.as_str());
@@ -3290,7 +3313,7 @@ async fn site_rules_pull_retries_database_failures_without_blocking_core() {
         ("video".into(), None)
     );
     assert!(
-        super::io::read_cursor(&b.pool, &rule_cursor)
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
             .await
             .unwrap()
             .as_str()
@@ -3320,14 +3343,14 @@ async fn site_rules_pull_continues_when_a_core_file_fails() {
         ("code".into(), None)
     );
     assert_eq!(
-        super::io::read_cursor(&b.pool, "drive_files")
+        sync_cursor::read_or_epoch(&b.pool, "drive_files")
             .await
             .unwrap(),
         "1970-01-01T00:00:00Z"
     );
     let rule_cursor = b.engine.cloud().pull_cursor_name(Dataset::SiteRules);
     assert!(
-        super::io::read_cursor(&b.pool, &rule_cursor)
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
             .await
             .unwrap()
             .as_str()
@@ -3343,7 +3366,7 @@ async fn site_rules_empty_webdav_stream_remembers_the_manifest_until_rules_arriv
     insert_sealed(&a, "Code", Local::now(), 30).await;
     a.engine.sync_now().await.unwrap();
     let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
-    super::io::write_cursor(&b.pool, &core_cursor, "2099-01-01T00:00:00Z")
+    sync_cursor::write(&b.pool, &core_cursor, "2099-01-01T00:00:00Z")
         .await
         .unwrap();
     b.engine
@@ -3370,7 +3393,9 @@ async fn site_rules_empty_webdav_stream_remembers_the_manifest_until_rules_arriv
     );
     assert_eq!(count_for_device(&b, "device-a").await, 0);
     assert_eq!(
-        super::io::read_cursor(&b.pool, &core_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &core_cursor)
+            .await
+            .unwrap(),
         "2099-01-01T00:00:00Z"
     );
 }
@@ -3388,7 +3413,7 @@ async fn site_rules_first_pull_on_webdav_uses_its_own_bookmark_and_retries() {
     a.engine.sync_now().await.unwrap();
     let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
     let rule_cursor = b.engine.cloud().pull_cursor_name(Dataset::SiteRules);
-    super::io::write_cursor(&b.pool, &core_cursor, "2099-01-01T00:00:00Z")
+    sync_cursor::write(&b.pool, &core_cursor, "2099-01-01T00:00:00Z")
         .await
         .unwrap();
     assert!(b
@@ -3412,14 +3437,18 @@ async fn site_rules_first_pull_on_webdav_uses_its_own_bookmark_and_retries() {
         .await;
     assert!(b.engine.sync_now().await.is_err());
     assert_eq!(
-        super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap(),
         "1970-01-01T00:00:00Z"
     );
     dav.fail_gets_under(None).await;
     let body = dav.take_file("device-a/site_rules.json").await.unwrap();
     b.engine.sync_now().await.unwrap();
     assert_eq!(
-        super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap(),
         "1970-01-01T00:00:00Z"
     );
     dav.seed_file("device-a/site_rules.json", &body).await;
@@ -3430,11 +3459,13 @@ async fn site_rules_first_pull_on_webdav_uses_its_own_bookmark_and_retries() {
     );
     assert_eq!(count_for_device(&b, "device-a").await, 0);
     assert_eq!(
-        super::io::read_cursor(&b.pool, &core_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &core_cursor)
+            .await
+            .unwrap(),
         "2099-01-01T00:00:00Z"
     );
     assert!(
-        super::io::read_cursor(&b.pool, &rule_cursor)
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
             .await
             .unwrap()
             .as_str()
@@ -3473,7 +3504,9 @@ async fn site_rules_pull_retries_older_peer_after_a_manifest_download_failure() 
         .await;
     assert!(b.engine.sync_now().await.is_err());
     assert_eq!(
-        super::io::read_cursor(&b.pool, &rule_cursor).await.unwrap(),
+        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+            .await
+            .unwrap(),
         "1970-01-01T00:00:00Z"
     );
     dav.fail_gets_under(None).await;
@@ -3499,7 +3532,7 @@ async fn site_rules_pull_cursors_are_separate_when_switching_back_to_drive() {
         .await
         .unwrap();
     let b = make_device("device-b", drive.clone()).await;
-    super::io::write_cursor(&b.pool, "drive_files", "2099-01-01T00:00:00Z")
+    sync_cursor::write(&b.pool, "drive_files", "2099-01-01T00:00:00Z")
         .await
         .unwrap();
 
@@ -3521,12 +3554,12 @@ async fn site_rules_pull_cursors_are_separate_when_switching_back_to_drive() {
         stored_site_rule(&b.pool, "webdav.example").await,
         ("video".into(), None)
     );
-    let webdav_progress = super::io::read_cursor(&b.pool, &webdav_cursor)
+    let webdav_progress = sync_cursor::read_or_epoch(&b.pool, &webdav_cursor)
         .await
         .unwrap();
     assert!(webdav_progress.as_str() > "1970-01-01T00:00:00Z");
     assert_eq!(
-        super::io::read_cursor(&b.pool, "pull.site_rules")
+        sync_cursor::read_or_epoch(&b.pool, "pull.site_rules")
             .await
             .unwrap(),
         "1970-01-01T00:00:00Z"
@@ -3543,14 +3576,14 @@ async fn site_rules_pull_cursors_are_separate_when_switching_back_to_drive() {
         ("code".into(), None)
     );
     assert!(
-        super::io::read_cursor(&b.pool, "pull.site_rules")
+        sync_cursor::read_or_epoch(&b.pool, "pull.site_rules")
             .await
             .unwrap()
             .as_str()
             > "1970-01-01T00:00:00Z"
     );
     assert_eq!(
-        super::io::read_cursor(&b.pool, &webdav_cursor)
+        sync_cursor::read_or_epoch(&b.pool, &webdav_cursor)
             .await
             .unwrap(),
         webdav_progress
@@ -3680,6 +3713,395 @@ async fn sign_out_keeps_sync_paused() {
         .unwrap();
 
     assert!(a.engine.status().await.paused);
+}
+
+// ─── 一轮同步：后台循环和「立即同步」 ───
+//
+// 后台循环一启动就跑第一轮，然后睡到下一个推送间隔（5 分钟）；恢复同步会叫醒它，测试用这个
+// 让它再跑一轮。
+
+/// 等到 `done` 成立；5 秒还不成立就失败。
+async fn wait_until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !done().await {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("等了 5 秒还没有：{what}"));
+}
+
+/// 等正在跑的这一轮结束。
+async fn wait_until_idle(dev: &TestDevice) {
+    wait_until("这一轮结束", async || {
+        !dev.engine.status().await.sync_in_flight
+    })
+    .await;
+}
+
+/// 叫醒睡着的后台循环，让它马上再跑一轮。
+async fn wake_the_loop(dev: &TestDevice) {
+    dev.engine.set_sync_paused(false).await.unwrap();
+}
+
+/// 让 `dev` 记一条今天的活动并传上云，给别的设备拉。
+async fn upload_an_activity(dev: &TestDevice) {
+    insert_sealed(dev, "Chrome", Local::now(), 60).await;
+    dev.engine.sync_now().await.unwrap();
+}
+
+/// 把本机的同步密钥换成解不开的内容：准备加密这一步会出错。
+async fn make_the_sync_key_unreadable(dev: &TestDevice) {
+    dev.engine
+        .enable_encryption("unreadable-key-passphrase".into())
+        .await
+        .unwrap();
+    dev.pool
+        .0
+        .call(|conn| {
+            conn.execute(
+                "UPDATE sync_encryption SET key_enc = zeroblob(60) WHERE id = 1",
+                [],
+            )
+            .db()
+        })
+        .await
+        .unwrap();
+}
+
+/// 改掉存着的 WebDAV 密码：`NULL` 是没登录，解不开的内容会让检查登录出错。
+async fn set_webdav_password(dev: &TestDevice, sql_value: &'static str) {
+    dev.pool
+        .0
+        .call(move |conn| {
+            conn.execute(
+                &format!("UPDATE auth_state SET webdav_password_enc = {sql_value} WHERE id = 1"),
+                [],
+            )
+            .db()
+        })
+        .await
+        .unwrap();
+}
+
+/// 后台循环一轮只推一批（200 行），剩下的留给下一轮；推完接着拉。
+#[tokio::test]
+async fn a_background_round_pushes_one_batch_then_pulls() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let b = make_device("device-b", drive).await;
+    upload_an_activity(&b).await;
+    let start = Local::now() - Duration::hours(1);
+    for i in 0..250 {
+        insert_sealed(&a, "Code", start + Duration::seconds(i), 1).await;
+    }
+
+    a.engine.start().await;
+    wait_until("拉到 B 的活动", async || {
+        count_for_device(&a, "device-b").await == 1
+    })
+    .await;
+    wait_until_idle(&a).await;
+    a.engine.stop().await;
+
+    assert_eq!(a.engine.status().await.pending, 50);
+}
+
+/// 后台循环里推送失败，这一轮照常拉取，错误留在设备页上。
+#[tokio::test]
+async fn a_background_round_pulls_even_when_the_push_fails() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let b = make_device("device-b", drive.clone()).await;
+    upload_an_activity(&b).await;
+
+    drive.fail_next_upserts(1);
+    a.engine.start().await;
+    wait_until("拉到 B 的活动", async || {
+        count_for_device(&a, "device-b").await == 1
+    })
+    .await;
+    wait_until_idle(&a).await;
+    a.engine.stop().await;
+
+    let last_error = a.engine.status().await.last_error.unwrap();
+    assert!(last_error.starts_with("[TRANSIENT] "), "{last_error}");
+}
+
+/// 后台循环里准备加密出错：这一轮不推也不拉，错误留在设备页上。
+#[tokio::test]
+async fn a_background_round_stops_when_the_sync_key_cannot_be_read() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let b = make_device("device-b", drive.clone()).await;
+    upload_an_activity(&b).await;
+    make_the_sync_key_unreadable(&a).await;
+
+    a.engine.start().await;
+    wait_until("设备页上有错误", async || {
+        a.engine.status().await.last_error.is_some()
+    })
+    .await;
+    wait_until_idle(&a).await;
+    a.engine.stop().await;
+
+    let last_error = a.engine.status().await.last_error.unwrap();
+    assert!(last_error.contains("[SYNC_KEY_UNREADABLE]"), "{last_error}");
+    let files = drive.list_appdata_files("").await.unwrap();
+    assert!(
+        files.iter().all(|f| !f.name.starts_with("device.device-a")),
+        "不推"
+    );
+    assert_eq!(count_for_device(&a, "device-b").await, 0, "不拉");
+}
+
+/// 检查登录出错：这一轮不访问云端，设备页提示重新登录。「立即同步」还要把错误返回给界面。
+#[tokio::test]
+async fn a_sign_in_error_stops_the_round() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("device-a", dav.clone()).await;
+    set_webdav_password(&a, "zeroblob(60)").await;
+
+    a.engine
+        .sync_now()
+        .await
+        .expect_err("立即同步把错误返回给界面");
+    let last_error = a.engine.status().await.last_error.unwrap();
+    assert!(last_error.starts_with("[CRED_EXPIRED] "), "{last_error}");
+
+    a.engine.clear_last_error().await;
+    a.engine.start().await;
+    wait_until("设备页上有错误", async || {
+        a.engine.status().await.last_error.is_some()
+    })
+    .await;
+    wait_until_idle(&a).await;
+    a.engine.stop().await;
+    let last_error = a.engine.status().await.last_error.unwrap();
+    assert!(last_error.starts_with("[CRED_EXPIRED] "), "{last_error}");
+    assert_eq!(dav.calls().await, vec![]);
+}
+
+/// 没登录时后台循环空转，不算拉过：登录以后的第一轮马上拉，不用等拉取间隔（5 分钟）。
+#[tokio::test]
+async fn the_first_background_round_after_signing_in_pulls() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("device-a", dav.clone()).await;
+    let b = make_webdav_device("device-b", dav.clone()).await;
+    upload_an_activity(&b).await;
+    set_webdav_password(&a, "NULL").await;
+    let before = dav.calls().await.len();
+
+    a.engine.start().await;
+    // 等没登录的第一轮跑完、循环睡下
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(dav.calls().await.len(), before, "没登录，不访问云端");
+
+    save_test_credentials(&a.pool, "me", "app-password").await;
+    wake_the_loop(&a).await;
+    wait_until("拉到 B 的活动", async || {
+        count_for_device(&a, "device-b").await == 1
+    })
+    .await;
+    a.engine.stop().await;
+}
+
+/// 后台循环刚拉过，没到拉取间隔（5 分钟）就被叫醒：这一轮只推不拉。
+#[tokio::test]
+async fn a_background_round_before_the_pull_interval_only_pushes() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let b = make_device("device-b", drive).await;
+    upload_an_activity(&b).await;
+    a.engine.start().await;
+    wait_until("拉到 B 的第一条活动", async || {
+        count_for_device(&a, "device-b").await == 1
+    })
+    .await;
+    wait_until_idle(&a).await;
+
+    upload_an_activity(&b).await;
+    insert_sealed(&a, "Code", Local::now(), 30).await;
+    wake_the_loop(&a).await;
+    wait_until("A 的活动传上去", async || {
+        a.engine.status().await.pending == 0
+    })
+    .await;
+    wait_until_idle(&a).await;
+    a.engine.stop().await;
+
+    assert_eq!(count_for_device(&a, "device-b").await, 1, "不拉第二条");
+}
+
+/// 后台循环拉取失败，错误留在设备页上；这也算拉过一次，没到拉取间隔就被叫醒不会再拉。
+#[tokio::test]
+async fn a_failed_background_pull_also_waits_for_the_pull_interval() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("device-a", dav.clone()).await;
+    let b = make_webdav_device("device-b", dav.clone()).await;
+    upload_an_activity(&b).await;
+
+    dav.fail_gets_under(Some(("manifest.device-b", 503))).await;
+    a.engine.start().await;
+    wait_until("设备页上有错误", async || {
+        a.engine.status().await.last_error.is_some()
+    })
+    .await;
+    wait_until_idle(&a).await;
+    let last_error = a.engine.status().await.last_error.unwrap();
+    assert!(last_error.starts_with("[SERVER_BUSY] "), "{last_error}");
+
+    dav.fail_gets_under(None).await;
+    insert_sealed(&a, "Code", Local::now(), 30).await;
+    wake_the_loop(&a).await;
+    wait_until("A 的活动传上去", async || {
+        a.engine.status().await.pending == 0
+    })
+    .await;
+    wait_until_idle(&a).await;
+    a.engine.stop().await;
+
+    assert_eq!(count_for_device(&a, "device-b").await, 0);
+}
+
+/// 后台循环睡着的时候不占着同步：「立即同步」马上能跑。
+#[tokio::test]
+async fn sync_now_runs_while_the_loop_sleeps() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive).await;
+    insert_sealed(&a, "Code", Local::now(), 30).await;
+    a.engine.start().await;
+    wait_until("后台循环推完", async || {
+        a.engine.status().await.pending == 0
+    })
+    .await;
+    wait_until_idle(&a).await;
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), a.engine.sync_now())
+        .await
+        .expect("不用等后台循环醒来")
+        .unwrap();
+    a.engine.stop().await;
+}
+
+/// 已有一轮在跑时，「立即同步」直接拒绝，不排队；那一轮结束以后又能用。
+#[tokio::test]
+async fn sync_now_is_refused_while_a_round_is_running() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive).await;
+    // 占着锁，第一次「立即同步」就停在半路
+    let paused = a.engine.pause_flushes().await;
+    let engine = Arc::clone(&a.engine);
+    let first = tokio::spawn(async move { engine.sync_now().await });
+    wait_until("第一次同步开始", async || {
+        a.engine.status().await.sync_in_flight
+    })
+    .await;
+
+    let err = tokio::time::timeout(std::time::Duration::from_secs(5), a.engine.sync_now())
+        .await
+        .expect("直接拒绝，不排队")
+        .unwrap_err();
+    assert!(
+        matches!(err, crate::error::Error::InvalidInput(_)),
+        "{err:?}"
+    );
+
+    drop(paused);
+    first.await.unwrap().unwrap();
+    a.engine.sync_now().await.unwrap();
+}
+
+/// 「立即同步」推送失败就停下，不拉取。
+#[tokio::test]
+async fn sync_now_does_not_pull_after_a_failed_push() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let b = make_device("device-b", drive.clone()).await;
+    upload_an_activity(&b).await;
+
+    drive.fail_next_upserts(1);
+    a.engine.sync_now().await.expect_err("推送失败");
+
+    assert_eq!(count_for_device(&a, "device-b").await, 0);
+}
+
+/// 「立即同步」拉取失败：错误留在设备页上，也返回给界面。
+#[tokio::test]
+async fn sync_now_reports_a_failed_pull() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("device-a", dav.clone()).await;
+    let b = make_webdav_device("device-b", dav.clone()).await;
+    upload_an_activity(&b).await;
+
+    dav.fail_gets_under(Some(("manifest.device-b", 503))).await;
+    a.engine.sync_now().await.expect_err("拉取失败");
+
+    let last_error = a.engine.status().await.last_error.unwrap();
+    assert!(last_error.starts_with("[SERVER_BUSY] "), "{last_error}");
+}
+
+/// 「立即同步」开始时清掉上次的错误，没有东西要传也清。
+#[tokio::test]
+async fn sync_now_clears_the_last_error() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive).await;
+    publish_version_file(&a).await;
+    a.engine.inner.status.write().await.last_error = Some("[SERVER_BUSY] 503".into());
+
+    a.engine.sync_now().await.unwrap();
+
+    assert_eq!(a.engine.status().await.last_error, None);
+}
+
+/// 没登录时「立即同步」什么也不做，不算失败。
+#[tokio::test]
+async fn sync_now_does_nothing_when_signed_out() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("device-a", dav.clone()).await;
+    set_webdav_password(&a, "NULL").await;
+    insert_sealed(&a, "Code", Local::now(), 30).await;
+
+    a.engine.sync_now().await.unwrap();
+
+    assert_eq!(dav.calls().await, vec![]);
+    let status = a.engine.status().await;
+    assert_eq!(status.pending, 1);
+    assert_eq!(status.last_error, None);
+}
+
+/// 开启加密后的全量重传结束，进度就清掉：之后再记一条活动，设备页不会又冒出重传进度。
+/// 重传由「立即同步」或后台循环完成，都一样。
+#[tokio::test]
+async fn the_reupload_progress_does_not_come_back() {
+    for by_loop in [false, true] {
+        let drive = Arc::new(InMemoryDriveStore::new());
+        let a = make_device("device-a", drive).await;
+        insert_sealed(&a, "Code", Local::now(), 30).await;
+        a.engine
+            .enable_encryption("reupload-progress-passphrase".into())
+            .await
+            .unwrap();
+        assert!(a.engine.status().await.encryption.reupload.is_some());
+
+        if by_loop {
+            a.engine.start().await;
+            wait_until("重传结束", async || {
+                a.engine.status().await.pending == 0
+            })
+            .await;
+            wait_until_idle(&a).await;
+            a.engine.stop().await;
+        } else {
+            a.engine.sync_now().await.unwrap();
+        }
+
+        insert_sealed(&a, "Code", Local::now(), 30).await;
+        assert!(
+            a.engine.status().await.encryption.reupload.is_none(),
+            "by_loop = {by_loop}"
+        );
+    }
 }
 
 // ─────────────── 本机独立端到端加密集成测试（ADR-0023） ───────────────
@@ -3905,7 +4327,7 @@ async fn encryption_skips_tampered_renamed_and_missing_files_on_drive_and_webdav
     assert!(a.engine.status().await.encryption.has_unreadable_ciphertext);
     let core_cursor = a.engine.cloud().pull_cursor_name(Dataset::Core);
     assert!(
-        super::io::read_cursor(&a.pool, &core_cursor)
+        sync_cursor::read_or_epoch(&a.pool, &core_cursor)
             .await
             .unwrap()
             .as_str()
@@ -3950,7 +4372,7 @@ async fn encryption_skips_tampered_renamed_and_missing_files_on_drive_and_webdav
     wa.engine.sync_now().await.unwrap();
     let wa_cursor = wa.engine.cloud().pull_cursor_name(Dataset::Core);
     assert!(
-        super::io::read_cursor(&wa.pool, &wa_cursor)
+        sync_cursor::read_or_epoch(&wa.pool, &wa_cursor)
             .await
             .unwrap()
             .as_str()
@@ -3986,7 +4408,9 @@ async fn an_unreadable_file_does_not_hold_the_cursor_back() {
     assert_eq!(count_for_device(&b, "device-a").await, 0);
     assert!(b.engine.status().await.encryption.has_unreadable_ciphertext);
     let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
-    let cursor = super::io::read_cursor(&b.pool, &core_cursor).await.unwrap();
+    let cursor = sync_cursor::read_or_epoch(&b.pool, &core_cursor)
+        .await
+        .unwrap();
     assert!(
         cursor >= sealed.modified_time,
         "游标 {cursor} 应越过解不开的 {}",
@@ -4464,7 +4888,7 @@ async fn a_version_file_passed_before_the_upgrade_is_read_on_webdav() {
 
 // ─────────────── 一轮 push ───────────────
 //
-// 直接调 `push_locked` 的用例要看它的返回值，或者这一轮不能跑 pull。
+// 直接调 `PushRound::run` 的用例要看它的返回值，或者这一轮不能跑 pull。
 
 /// 某台设备某天的活动日文件在 Drive 上的名字。
 fn drive_day_file(device_id: &str, day: DateTime<Local>) -> String {
@@ -4513,7 +4937,7 @@ async fn a_push_round_returns_the_rows_it_uploaded_and_dropped() {
     insert_sealed(&a, "Chrome", now, 60).await;
     enqueue_entity(&a, "no_such_entity", "1").await;
 
-    let removed = super::push::push_locked(&a.engine.inner, &a.engine.cloud(), None)
+    let removed = super::push::PushRound::run(&a.engine.inner, &a.engine.cloud(), None)
         .await
         .unwrap();
 
@@ -4531,7 +4955,9 @@ async fn push_keeps_the_memory_fingerprint_when_no_own_session_is_left() {
     a.engine.sync_now().await.unwrap();
     let fingerprint = a.engine.cloud().push_fingerprint_name(Dataset::Memory);
     assert_eq!(
-        super::io::read_cursor(&a.pool, &fingerprint).await.unwrap(),
+        sync_cursor::read_or_epoch(&a.pool, &fingerprint)
+            .await
+            .unwrap(),
         "t3"
     );
     let name = "device.device-a.memory.2026-07-05.ndjson";
@@ -4545,12 +4971,128 @@ async fn push_keeps_the_memory_fingerprint_when_no_own_session_is_left() {
     a.engine.sync_now().await.unwrap();
 
     assert_eq!(
-        super::io::read_cursor(&a.pool, &fingerprint).await.unwrap(),
+        sync_cursor::read_or_epoch(&a.pool, &fingerprint)
+            .await
+            .unwrap(),
         "t3",
         "指纹不动"
     );
     let after = drive.find_by_name(name).await.unwrap().unwrap();
     assert_eq!(after.modified_time, uploaded.modified_time, "不传记忆文件");
+}
+
+/// 往记忆库插一条这台设备自己的会话。
+async fn insert_memory_session(dev: &TestDevice, local_date: &str, ended_ts: &str, guid: &str) {
+    let row = [local_date, ended_ts, guid].map(str::to_string);
+    dev.mem
+        .0
+        .call(move |conn| {
+            conn.execute(
+                "INSERT INTO text_sessions(local_date, started_ts, ended_ts, app_id, title, text, guid)
+                 VALUES (?1, 't0', ?2, 'code', '甲', '文字', ?3)",
+                rusqlite::params_from_iter(row),
+            )
+            .db()
+        })
+        .await
+        .unwrap();
+}
+
+/// 云端文件的修改时间：重传一次就变一次。
+async fn uploaded_at(drive: &InMemoryDriveStore, name: &str) -> String {
+    drive
+        .find_by_name(name)
+        .await
+        .unwrap()
+        .unwrap_or_else(|| panic!("{name} 应在云端"))
+        .modified_time
+}
+
+/// 三个可选数据集都传过一次，之后没有新数据：指纹没变，下一轮都不重传。
+#[tokio::test]
+async fn push_skips_the_optional_files_when_nothing_changed() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    queue_an_ai_summary_and_an_activity(&a).await;
+    enable_optional_sync(&a).await;
+    crate::ai::features::chat::store::create_conversation(&a.mem, "测试会话")
+        .await
+        .unwrap();
+    insert_memory_session(&a, "2026-07-05", "t1", "g1").await;
+    let names = [
+        "device.device-a.ai_summaries.json",
+        "device.device-a.chat.json",
+        "device.device-a.memory.2026-07-05.ndjson",
+    ];
+    let cloud = a.engine.cloud();
+
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
+        .await
+        .unwrap();
+    let mut first = Vec::new();
+    for name in names {
+        first.push(uploaded_at(&drive, name).await);
+    }
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
+        .await
+        .unwrap();
+
+    for (name, first) in names.into_iter().zip(first) {
+        assert_eq!(uploaded_at(&drive, name).await, first, "{name} 不重传");
+    }
+}
+
+/// 屏幕记忆一天一个文件：新会话在 07-06，只重传 07-06，07-05 不动。
+#[tokio::test]
+async fn push_uploads_only_the_memory_days_that_changed() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    enable_optional_sync(&a).await;
+    insert_memory_session(&a, "2026-07-05", "t1", "g1").await;
+    insert_memory_session(&a, "2026-07-06", "t2", "g2").await;
+    let cloud = a.engine.cloud();
+    let day_5 = "device.device-a.memory.2026-07-05.ndjson";
+    let day_6 = "device.device-a.memory.2026-07-06.ndjson";
+
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
+        .await
+        .unwrap();
+    let (first_5, first_6) = (
+        uploaded_at(&drive, day_5).await,
+        uploaded_at(&drive, day_6).await,
+    );
+    insert_memory_session(&a, "2026-07-06", "t3", "g3").await;
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
+        .await
+        .unwrap();
+
+    assert_eq!(uploaded_at(&drive, day_5).await, first_5, "07-05 不重传");
+    assert_ne!(uploaded_at(&drive, day_6).await, first_6, "07-06 重传");
+}
+
+/// 有一天的 `local_date` 不是日期：只跳过这一天，别的天照常上传，指纹照样记下。
+#[tokio::test]
+async fn push_skips_a_memory_day_that_is_not_a_date() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    enable_optional_sync(&a).await;
+    // 按日期排，坏的一天排在前面：它要是让推送停下，后面那天就传不上去
+    insert_memory_session(&a, "2026-07", "t1", "g1").await;
+    insert_memory_session(&a, "2026-07-05", "t2", "g2").await;
+    let cloud = a.engine.cloud();
+
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
+        .await
+        .unwrap();
+
+    uploaded_at(&drive, "device.device-a.memory.2026-07-05.ndjson").await;
+    let fingerprint = cloud.push_fingerprint_name(Dataset::Memory);
+    assert_eq!(
+        sync_cursor::read_or_epoch(&a.pool, &fingerprint)
+            .await
+            .unwrap(),
+        "t2"
+    );
 }
 
 /// 一轮 push 传上去了活动、图标文件生成不了：这一轮报错，manifest 文件照样写，
@@ -4647,7 +5189,7 @@ async fn webdav_a_failed_legacy_cleanup_does_not_stop_the_push_and_runs_again() 
     dav.fail_gets_under(Some(("manifest.device-b.json", 500)))
         .await;
     let from = dav.calls().await.len();
-    super::push::push_locked(&a.engine.inner, &cloud, None)
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .expect("清理失败不影响上传");
     assert!(read_b_manifest_since(&dav, from).await);
@@ -4659,7 +5201,7 @@ async fn webdav_a_failed_legacy_cleanup_does_not_stop_the_push_and_runs_again() 
 
     dav.fail_gets_under(None).await;
     let from = dav.calls().await.len();
-    super::push::push_locked(&a.engine.inner, &cloud, None)
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .unwrap();
     assert!(
@@ -4668,7 +5210,7 @@ async fn webdav_a_failed_legacy_cleanup_does_not_stop_the_push_and_runs_again() 
     );
 
     let from = dav.calls().await.len();
-    super::push::push_locked(&a.engine.inner, &cloud, None)
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .unwrap();
     assert!(
@@ -4791,7 +5333,7 @@ async fn a_failed_optional_dataset_does_not_stop_the_outbox_files() {
     let captured = queue_an_ai_summary_and_an_activity(&a).await;
 
     drive.fail_next_upserts(1);
-    super::push::push_locked(&a.engine.inner, &a.engine.cloud(), None)
+    super::push::PushRound::run(&a.engine.inner, &a.engine.cloud(), None)
         .await
         .expect("这一轮算成功");
 
@@ -4821,12 +5363,12 @@ async fn a_failed_ai_summaries_upload_is_retried_next_round() {
     let cloud = a.engine.cloud();
 
     drive.fail_next_upserts(1);
-    super::push::push_locked(&a.engine.inner, &cloud, None)
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .unwrap();
     assert!(drive.find_by_name(name).await.unwrap().is_none());
 
-    super::push::push_locked(&a.engine.inner, &cloud, None)
+    super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .unwrap();
     assert!(drive.find_by_name(name).await.unwrap().is_some());
@@ -4861,7 +5403,7 @@ async fn a_file_that_cannot_be_built_does_not_stop_the_other_files() {
             insert_sealed(&a, "Code", *day, 30).await;
         }
 
-        let err = super::push::push_locked(&a.engine.inner, &cloud, None)
+        let err = super::push::PushRound::run(&a.engine.inner, &cloud, None)
             .await
             .expect_err("图标文件生成不了，这一轮报错");
 

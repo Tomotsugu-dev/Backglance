@@ -200,10 +200,10 @@ const CROSS_OS_CLEANUP_SQL: &str = "";
 /// 结束的那条会话入 outbox，历史日期没机会被重新触发 → Drive 上缺一大堆 ndjson。
 ///
 /// 这里按 local_date 分组，每个日期一行 outbox：
-///   - payload.localDate 是 [group_outbox] 唯一用到的字段（决定文件名 day 部分）
+///   - payload.localDate 是 [dirty_files] 唯一用到的字段（决定文件名 day 部分）
 ///   - entity_pk 用 MIN(id) 仅满足 NOT NULL 约束；build_activities_day 实际重新查全量
 ///   - next_retry_at 必须跟 chrono::to_rfc3339() 同格式 ("...+00:00") 才能被字典序对比
-///     选中（[engine.rs:read_due_outbox]）。SQLite 的 datetime() 输出 "...Z" 后缀比不过，
+///     选中（[repo/outbox.rs:read_due]）。SQLite 的 datetime() 输出 "...Z" 后缀比不过，
 ///     这里直接写远古时间字面量。
 ///
 /// 副作用：每台老设备启动后会一次性多推几次（每个历史日期一次），其它设备 pull 时会
@@ -566,7 +566,7 @@ const RESET_DRIVE_FILES_CURSOR_SQL: &str = r#"
 ///
 /// 第二段：兜底重新 enqueue 每个 (origin='local', local_date) 一条 outbox。覆盖
 /// "outbox 行从未产生" 的 edge case —— 比如 v9 切后端 + v13 backfill 之后某些天数据漏入。
-/// 不是幂等的（INSERT 不带 OR IGNORE），但 push.group_outbox 按 Activities(date) 把
+/// 不是幂等的（INSERT 不带 OR IGNORE），但 push.dirty_files 按 Activities(date) 把
 /// 同天的重复行塌成一次 build + 一次上传，最终 Drive 状态正确。
 ///
 /// 一次性副作用：升级后下个 push tick 会一口气把所有死信对应的 ndjson 重推 Drive，

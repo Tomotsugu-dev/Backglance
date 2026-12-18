@@ -8,182 +8,219 @@
 //! The per-kind builders live under `kinds/` behind [`Builder`](kinds::Builder).
 
 mod kinds;
+mod outbox;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use serde_json::Value;
-
 use super::encryption::{seal_if_needed, SyncKey};
-use super::io::{self, OutboxRow};
 use super::Inner;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::memory::MemoryDb;
-use crate::repo::outbox::OutboxEntity;
 use crate::repo::settings::Settings;
-use crate::repo::sync_versions;
-use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
-use crate::sync::cloud::{CloudBackend, FailureKind};
+use crate::repo::{sync_cursor, sync_versions};
+use crate::sync::cloud::CloudBackend;
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 use crate::sync::payload::VersionPayload;
 use kinds::Builder;
 
-const PUSH_BATCH_SIZE: usize = 200;
-
-/// 在调用方已持有 `flush_gate` 并确认登录的前提下，执行一轮 push，返回本轮出队的 outbox 行数。
-///
-/// 返回值包含已上传行数与被丢弃的无效/已关闭数据集行数。
-pub(super) async fn push_locked(
-    inner: &Arc<Inner>,
-    cloud: &CloudBackend,
-    key: Option<&SyncKey>,
-) -> Result<usize> {
-    let round = push_round(inner, cloud, key).await;
-    let ended = cloud.end_push_round().await;
-    let removed = round?;
-    ended?;
-    Ok(removed)
+/// Shared context for all steps in a single push round, constructed by
+/// [`Self::run`] once this device is confirmed not to be behind a peer's version.
+pub(super) struct PushRound<'a> {
+    inner: &'a Arc<Inner>,
+    cloud: &'a CloudBackend,
+    key: Option<&'a SyncKey>,
+    mem: Option<&'a MemoryDb>,
+    settings: Settings,
 }
 
-async fn push_round(
-    inner: &Arc<Inner>,
-    cloud: &CloudBackend,
-    key: Option<&SyncKey>,
-) -> Result<usize> {
-    // TODO(ADR-0003, ADR-0004): remove once active devices have upgraded past the
-    // releases that stopped publishing these files.
-    if !inner
+impl<'a> PushRound<'a> {
+    /// Runs one push round: publishes the version file, pushes changed optional
+    /// datasets, then flushes a batch of dirty files from the outbox. Always
+    /// calls `cloud.end_push_round()` before returning, even on error.
+    ///
+    /// Returns the number of outbox rows removed (uploaded or dropped as
+    /// invalid/disabled), or `0` after publishing the version file if this
+    /// device is behind a peer's sync version (ADR-0024).
+    ///
+    /// # Preconditions
+    ///
+    /// - Caller holds `Inner::flush_gate` (keeps `cloud` and `key` fixed for
+    ///   the round).
+    /// - Credentials are ready via [`CloudBackend::ensure_credential`], and
+    ///   `key` comes from this round's encryption preparation.
+    pub(super) async fn run(
+        inner: &'a Arc<Inner>,
+        cloud: &'a CloudBackend,
+        key: Option<&'a SyncKey>,
+    ) -> Result<usize> {
+        let pushed: Result<usize> = async {
+            delete_legacy_cloud_files_once(inner, cloud).await;
+
+            // Always publish our version first so peers can see it (ADR-0024).
+            publish_version(inner, cloud).await?;
+            // Skip other uploads while outdated so we don't strip newer fields.
+            if sync_versions::update_required(&inner.pool).await?.is_some() {
+                return Ok(0);
+            }
+
+            let settings = crate::repo::settings::load(&inner.pool).await?;
+            // Take the memory database once for this round. It can be turned off during the round,
+            // so a second `get` could disagree with the datasets chosen here
+            let mem = inner.mem.get();
+            let round = PushRound {
+                inner,
+                cloud,
+                key,
+                mem,
+                settings,
+            };
+            // The optional datasets (AI summaries, chat history and screen memory) are pushed when
+            // their fingerprints change. This runs before the early return on an empty outbox, so
+            // every push round reaches it.
+            if let Err(e) = round.push_optional().await {
+                log::warn!("push of the optional datasets failed: {e}");
+            }
+            round.push_outbox().await
+        }
+        .await;
+
+        // Always finalize the round even if `pushed` failed: WebDAV flushes any
+        // already-uploaded changes into its manifest here (ADR-0008, ADR-0009).
+        // Propagate `pushed`'s error first if both fail.
+        let ended = cloud.end_push_round().await;
+        let removed = pushed?;
+        ended?;
+        Ok(removed)
+    }
+
+    /// Pushes enabled optional datasets (`AiSummaries`, `Chat`, `Memory`) whose
+    /// fingerprint differs from the last uploaded value stored in `sync_cursor`.
+    ///
+    /// Each dataset runs independently: failures are logged as warnings without
+    /// updating its fingerprint (so the next round retries) and do not block
+    /// other datasets.
+    async fn push_optional(&self) -> Result<()> {
+        let self_id = self.inner.self_id.as_str();
+        if self_id.is_empty() {
+            return Ok(());
+        }
+
+        let builder = Builder::new(&self.inner.pool, self.mem, self_id);
+        for dataset in super::enabled_datasets(&self.settings, self.mem.is_some()) {
+            let res = match dataset {
+                // The outbox drives these; push_outbox uploads them.
+                Dataset::Core | Dataset::SiteRules | Dataset::SuperCategories => continue,
+                // Published at the start of every round by `publish_version`.
+                Dataset::Version => continue,
+                Dataset::AiSummaries => self.push_ai_summaries(&builder).await,
+                Dataset::Chat => self.push_chat(&builder).await,
+                Dataset::Memory => self.push_memory(&builder).await,
+            };
+            if let Err(e) = res {
+                log::warn!("push of {} failed: {e}", dataset.name());
+            }
+        }
+        Ok(())
+    }
+
+    async fn push_ai_summaries(&self, builder: &Builder<'_>) -> Result<()> {
+        let pool = &self.inner.pool;
+        let watermark = builder.fingerprint(Dataset::AiSummaries).await?;
+        let name = self.cloud.push_fingerprint_name(Dataset::AiSummaries);
+        if sync_cursor::read_or_epoch(pool, &name).await? == watermark {
+            return Ok(());
+        }
+        self.upload(&FileKind::AiSummaries).await?;
+        sync_cursor::write(pool, &name, &watermark).await?;
+        log::info!("push ai_summaries: uploaded");
+        Ok(())
+    }
+
+    async fn push_chat(&self, builder: &Builder<'_>) -> Result<()> {
+        let pool = &self.inner.pool;
+        let watermark = builder.fingerprint(Dataset::Chat).await?;
+        let name = self.cloud.push_fingerprint_name(Dataset::Chat);
+        if sync_cursor::read_or_epoch(pool, &name).await? == watermark {
+            return Ok(());
+        }
+        self.upload(&FileKind::Chat).await?;
+        sync_cursor::write(pool, &name, &watermark).await?;
+        log::info!("push chat: uploaded");
+        Ok(())
+    }
+
+    async fn push_memory(&self, builder: &Builder<'_>) -> Result<()> {
+        let pool = &self.inner.pool;
+        let watermark = builder.fingerprint(Dataset::Memory).await?;
+        let name = self.cloud.push_fingerprint_name(Dataset::Memory);
+        let prev = sync_cursor::read_or_epoch(pool, &name).await?;
+        if prev == watermark || watermark.is_empty() {
+            return Ok(());
+        }
+        // TODO: the fingerprint is written only after the last day, so one failed
+        // day makes the next round upload every day again. The first push sends
+        // every day, so a rate-limited server gets the same uploads each round.
+        let days = builder.changed_memory_days(prev).await?;
+        for day in &days {
+            let Ok(date) = day.parse::<chrono::NaiveDate>() else {
+                log::warn!("push memory: local_date {day:?} is not a date, skipped");
+                continue;
+            };
+            self.upload(&FileKind::Memory(date)).await?;
+        }
+        sync_cursor::write(pool, &name, &watermark).await?;
+        if !days.is_empty() {
+            log::info!("push memory: uploaded {} day files", days.len());
+        }
+        Ok(())
+    }
+
+    /// Builds the whole content of the file `kind` and uploads it.
+    async fn upload(&self, kind: &FileKind) -> Result<()> {
+        let content = self.build_content(kind).await?;
+        self.cloud
+            .upsert_by_name(&self.file_name(kind), &content)
+            .await?;
+        Ok(())
+    }
+
+    /// Builds the whole content to upload for the file `kind`, and seals it
+    /// when encryption is on.
+    async fn build_content(&self, kind: &FileKind) -> Result<Vec<u8>> {
+        let plain = Builder::new(&self.inner.pool, self.mem, &self.inner.self_id)
+            .build(kind)
+            .await?;
+        seal_if_needed(self.key, &self.file_name(kind), plain)
+    }
+
+    fn file_name(&self, kind: &FileKind) -> String {
+        FileName {
+            device_id: self.inner.self_id.clone(),
+            kind: kind.clone(),
+        }
+        .to_file_name()
+    }
+}
+
+/// Deletes legacy cloud files left by older versions once per process startup;
+/// failures are logged and retried on the next round.
+// TODO(ADR-0003, ADR-0004): remove once active devices have upgraded past the
+// releases that stopped publishing these files.
+async fn delete_legacy_cloud_files_once(inner: &Arc<Inner>, cloud: &CloudBackend) {
+    if inner
         .legacy_cloud_files_checked
         .load(std::sync::atomic::Ordering::SeqCst)
     {
-        match delete_legacy_cloud_files(inner, cloud).await {
-            Ok(()) => inner
-                .legacy_cloud_files_checked
-                .store(true, std::sync::atomic::Ordering::SeqCst),
-            Err(e) => {
-                log::warn!("push: old cloud files not removed, retrying next tick: {e}")
-            }
+        return;
+    }
+    match delete_legacy_cloud_files(inner, cloud).await {
+        Ok(()) => inner
+            .legacy_cloud_files_checked
+            .store(true, std::sync::atomic::Ordering::SeqCst),
+        Err(e) => {
+            log::warn!("push: old cloud files not removed, retrying next tick: {e}")
         }
     }
-
-    // 版本文件每轮最先传，落后的设备也传：别的设备要靠它知道这台设备的版本（ADR-0024）。
-    // 传不上就结束这一轮，下一轮再试：后面的文件多半也会失败，比如空间满了。
-    publish_version(inner, cloud).await?;
-    // 本机落后时不上传别的文件：旧版本改过的共享数据会丢掉新版本加的字段。
-    // 待上传的行留在队列里，更新以后照常上传。
-    if sync_versions::update_required(&inner.pool).await?.is_some() {
-        return Ok(0);
-    }
-
-    let cfg = crate::repo::settings::load(&inner.pool).await?;
-    // Take the memory database once for this round. It can be turned off during the round, so a
-    // second `get` could disagree with the datasets chosen here
-    let mem = inner.mem.get();
-    // The optional datasets (AI summaries, chat history and screen memory) are pushed when their
-    // fingerprints change. This runs before the early return on an empty outbox, so every push
-    // round reaches it.
-    if let Err(e) = push_optional(inner, cloud, key, &cfg, mem).await {
-        log::warn!("push of the optional datasets failed: {e}");
-    }
-
-    // When screen memory sync is on but the memory database cannot be used, keep the memory rows in
-    // the outbox until the database works again. Do not read them now: they would fill the batch and
-    // hold back the other rows
-    let keep_memory = cfg.sync_screen_memory && mem.is_none();
-    let rows = io::read_due_outbox(&inner.pool, PUSH_BATCH_SIZE, keep_memory).await?;
-    if rows.is_empty() {
-        return Ok(0);
-    }
-
-    // 把 outbox 行分组到"脏文件"
-    let (mut groups, mut dropped_ids) = group_outbox(&rows);
-    let enabled = super::enabled_datasets(&cfg, mem.is_some());
-    groups.retain(|kind, ids| {
-        let on = enabled.contains(&kind.dataset());
-        if !on {
-            dropped_ids.append(ids);
-        }
-        on
-    });
-    // Drop the rows that will not be uploaded: rows nothing recognizes, and rows of
-    // a dataset that is switched off. Kept, they would be read again every round,
-    // take places in each batch, and keep "pending" on the Devices page from going
-    // down.
-    if !dropped_ids.is_empty() {
-        io::delete_outbox_rows(&inner.pool, &dropped_ids).await?;
-    }
-    let dropped = dropped_ids.len();
-    if groups.is_empty() {
-        return Ok(dropped);
-    }
-
-    let self_id = inner.self_id.as_str();
-    if self_id.is_empty() {
-        log::debug!("sync push 跳过：self_id 为空（device 未初始化）");
-        return Ok(dropped);
-    }
-    let mut succeeded_ids: Vec<i64> = Vec::new();
-    let mut failed_ids: Vec<i64> = Vec::new();
-    let mut last_err: Option<Error> = None;
-
-    let builder = Builder::new(&inner.pool, mem, self_id);
-    for (kind, ids) in groups {
-        let name = FileName {
-            device_id: self_id.to_string(),
-            kind: kind.clone(),
-        }
-        .to_file_name();
-        let content = match builder
-            .build(&kind)
-            .await
-            .and_then(|plain| seal_if_needed(key, &name, plain))
-        {
-            Ok(c) => c,
-            Err(e) => {
-                log::warn!("生成 {} 内容失败: {e}", name);
-                failed_ids.extend(&ids);
-                last_err = Some(e);
-                continue;
-            }
-        };
-        let upsert_res = cloud.upsert_by_name(&name, &content).await;
-        match upsert_res {
-            Ok(_) => succeeded_ids.extend(&ids),
-            Err(e) => {
-                log::warn!("上传 {} 失败: {e}", name);
-                failed_ids.extend(&ids);
-                // A failure the user has to fix (out of space, expired account,
-                // invalid credential) stops the other files too: end the round
-                // here instead of sending requests that will fail. So does a
-                // server that asks us to slow down (ServerBusy).
-                let stop = cloud.failure_kind(&e) != FailureKind::Transient;
-                last_err = Some(e);
-                if stop {
-                    break;
-                }
-            }
-        }
-    }
-
-    if !succeeded_ids.is_empty() {
-        io::delete_outbox_rows(&inner.pool, &succeeded_ids).await?;
-        let mut s = inner.status.write().await;
-        s.last_pushed_at = Some(utc_now_rfc3339());
-        s.last_error = None;
-    }
-
-    if let Some(e) = last_err {
-        // Only a Transient failure counts one more failure on these rows and
-        // delays their next try. Any other failure leaves the rows as they
-        // are: once the problem is fixed, the next round uploads them.
-        if cloud.failure_kind(&e) == FailureKind::Transient {
-            io::bump_outbox_retry(&inner.pool, &failed_ids, &e.to_string()).await?;
-        }
-        return Err(e);
-    }
-
-    log::info!("sync push 成功，共 {} 行 outbox 出队", succeeded_ids.len());
-    Ok(succeeded_ids.len() + dropped)
 }
 
 /// Cloud files this device no longer publishes, by kind: `app_categories`
@@ -213,63 +250,16 @@ async fn delete_legacy_cloud_files(inner: &Arc<Inner>, cloud: &CloudBackend) -> 
     Ok(())
 }
 
-/// Outbox 行按它们要重写的文件分组：同一个文件只重写一次。
-/// 返回 (可分组的脏文件映射, 没法分组必须直接 drop 的行 id)。
-/// 没法分组的行如果不删，会在每个 batch 里既进不了 succeeded 也进不了 failed，
-/// 永远留在 outbox（读取按 id ASC，它们还总排在最前面）。
-fn group_outbox(rows: &[OutboxRow]) -> (HashMap<FileKind, Vec<i64>>, Vec<i64>) {
-    let mut groups: HashMap<FileKind, Vec<i64>> = HashMap::new();
-    let mut ungroupable: Vec<i64> = Vec::new();
-    for row in rows {
-        match from_outbox(row) {
-            Some(kind) => groups.entry(kind).or_default().push(row.id),
-            None => ungroupable.push(row.id),
-        }
-    }
-    (groups, ungroupable)
-}
-
-/// Returns the file that `row` marks dirty, or `None` when its entity is
-/// unknown or an activity or memory row has no usable `localDate`.
-fn from_outbox(row: &OutboxRow) -> Option<FileKind> {
-    let Some(entity) = OutboxEntity::parse(&row.entity) else {
-        log::warn!("outbox row {} entity 未知: {}", row.id, row.entity);
-        return None;
-    };
-    let kind = match entity {
-        OutboxEntity::Activity => FileKind::Activities(local_date(row)?),
-        OutboxEntity::Memory => FileKind::Memory(local_date(row)?),
-        OutboxEntity::Category => FileKind::Categories,
-        OutboxEntity::SuperCategory => FileKind::SuperCategories,
-        OutboxEntity::SiteRule => FileKind::SiteRules,
-        OutboxEntity::Device => FileKind::DeviceMeta,
-        OutboxEntity::AppIcon => FileKind::AppIcons,
-        OutboxEntity::AppGroup => FileKind::AppGroups,
-        OutboxEntity::AppGroupMember => FileKind::AppGroupMembers,
-    };
-    Some(kind)
-}
-
-/// Reads which day a day-file row points to: the `localDate` in its payload.
-fn local_date(row: &OutboxRow) -> Option<chrono::NaiveDate> {
-    let date = serde_json::from_str::<Value>(&row.payload)
-        .ok()
-        .and_then(|p| p.get("localDate")?.as_str()?.parse().ok());
-    if date.is_none() {
-        log::warn!("outbox row {} has no usable localDate", row.id);
-    }
-    date
-}
-
-/// 版本文件和上次上传的不一样时上传它（ADR-0024）。文件内容就是推送指纹，所以开关加密、
-/// 清掉推送指纹以后会重传。不加密：没有口令的设备也要读到它。
+/// Uploads this device's plaintext version file when its content differs from
+/// the last uploaded fingerprint (ADR-0024). Kept unencrypted so peers without
+/// a passphrase can read it; clearing push fingerprints forces a re-upload.
 async fn publish_version(inner: &Arc<Inner>, cloud: &CloudBackend) -> Result<()> {
     if inner.self_id.is_empty() {
         return Ok(());
     }
     let content = serde_json::to_string(&VersionPayload::this_app())?;
     let fingerprint = cloud.version_fingerprint_name();
-    if io::read_cursor(&inner.pool, &fingerprint).await? == content {
+    if sync_cursor::read_or_epoch(&inner.pool, &fingerprint).await? == content {
         return Ok(());
     }
     let name = FileName {
@@ -278,162 +268,7 @@ async fn publish_version(inner: &Arc<Inner>, cloud: &CloudBackend) -> Result<()>
     }
     .to_file_name();
     cloud.upsert_by_name(&name, content.as_bytes()).await?;
-    io::write_cursor(&inner.pool, &fingerprint, &content).await?;
-    Ok(())
-}
-
-/// 把一张表全量 SELECT 出来 → 每行映射成 `T` → 整体序列化成 JSON 字节。
-///
-// TODO: the list below is out of date: process_paths is no longer synced
-// (ADR-0003), and site_rules and super_categories use this too.
-/// 5 个共享表 (categories / process_paths / app_icons / app_groups /
-/// app_group_members) 的 build_* 函数都是这一模板的实例化。
-async fn build_table_rows<T, F>(pool: &DbPool, sql: &str, map: F) -> Result<Vec<u8>>
-where
-    T: serde::Serialize + Send + 'static,
-    F: Fn(&rusqlite::Row) -> rusqlite::Result<T> + Send + Sync + 'static,
-{
-    // Owned copy so a `format!`-built query can cross into the 'static closure.
-    let sql = sql.to_string();
-    let rows: Vec<T> = pool
-        .0
-        .call(move |conn| {
-            let mut stmt = conn.prepare(&sql).db()?;
-            let rows = stmt
-                .query_map([], |r| map(r))
-                .db()?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .db()?;
-            Ok(rows)
-        })
-        .await?;
-    Ok(serde_json::to_vec(&rows)?)
-}
-
-/// 每轮 push 调一次:对启用的数据集做水位线检测,变了才上传。
-/// 单个数据集失败只记 warn(下一轮水位线仍不同会重试),不阻塞其它数据集。
-///
-/// 与 outbox 驱动的核心数据集不同,这三类走**水位线检测**:
-/// 每轮 push 先算数据集当前水位(最大时间戳+行数),与 sync_cursor 里存的
-/// 上次推送水位比对,变了才全量重建文件上传——记忆库没有 outbox,
-/// ai_summaries 也明确不入 outbox,这条路径对两边一视同仁。
-///
-/// 开关语义:settings 三挡分别门控各自数据集的**推与拉**。拉取时每一类有自己的
-/// 游标(`pull.ai_summaries` / `pull.chat` / `pull.memory`,见 ADR-0006):开关关着
-/// 那一类不拉、游标不动,打开后从停下的地方接着拉,历史文件自然补上。
-async fn push_optional(
-    inner: &Arc<Inner>,
-    cloud: &CloudBackend,
-    key: Option<&SyncKey>,
-    cfg: &Settings,
-    mem: Option<&MemoryDb>,
-) -> Result<()> {
-    let self_id = inner.self_id.as_str();
-    if self_id.is_empty() {
-        return Ok(());
-    }
-
-    let builder = Builder::new(&inner.pool, mem, self_id);
-    for dataset in super::enabled_datasets(cfg, mem.is_some()) {
-        let res = match dataset {
-            // The outbox drives these; push_round uploads them.
-            Dataset::Core | Dataset::SiteRules | Dataset::SuperCategories => continue,
-            // publish_version 每轮开头上传。
-            Dataset::Version => continue,
-            Dataset::AiSummaries => push_ai_summaries(inner, cloud, key, &builder).await,
-            Dataset::Chat => push_chat(inner, cloud, key, &builder).await,
-            Dataset::Memory => push_memory(inner, cloud, key, &builder).await,
-        };
-        if let Err(e) = res {
-            log::warn!("push {} 失败: {e}", dataset.name());
-        }
-    }
-    Ok(())
-}
-
-/// 按需封装密文后上传本机的单个数据文件。
-async fn upload(
-    inner: &Arc<Inner>,
-    cloud: &CloudBackend,
-    key: Option<&SyncKey>,
-    kind: FileKind,
-    content: Vec<u8>,
-) -> Result<()> {
-    let name = FileName {
-        device_id: inner.self_id.clone(),
-        kind,
-    }
-    .to_file_name();
-    let body = seal_if_needed(key, &name, content)?;
-    cloud.upsert_by_name(&name, &body).await?;
-    Ok(())
-}
-
-async fn push_ai_summaries(
-    inner: &Arc<Inner>,
-    cloud: &CloudBackend,
-    key: Option<&SyncKey>,
-    builder: &Builder<'_>,
-) -> Result<()> {
-    let watermark = builder.fingerprint(Dataset::AiSummaries).await?;
-    let name = cloud.push_fingerprint_name(Dataset::AiSummaries);
-    if io::read_cursor(&inner.pool, &name).await? == watermark {
-        return Ok(());
-    }
-    let content = builder.build(&FileKind::AiSummaries).await?;
-    upload(inner, cloud, key, FileKind::AiSummaries, content).await?;
-    io::write_cursor(&inner.pool, &name, &watermark).await?;
-    log::info!("push ai_summaries: uploaded");
-    Ok(())
-}
-
-async fn push_chat(
-    inner: &Arc<Inner>,
-    cloud: &CloudBackend,
-    key: Option<&SyncKey>,
-    builder: &Builder<'_>,
-) -> Result<()> {
-    let watermark = builder.fingerprint(Dataset::Chat).await?;
-    let name = cloud.push_fingerprint_name(Dataset::Chat);
-    if io::read_cursor(&inner.pool, &name).await? == watermark {
-        return Ok(());
-    }
-    let content = builder.build(&FileKind::Chat).await?;
-    upload(inner, cloud, key, FileKind::Chat, content).await?;
-    io::write_cursor(&inner.pool, &name, &watermark).await?;
-    log::info!("push chat: uploaded");
-    Ok(())
-}
-
-async fn push_memory(
-    inner: &Arc<Inner>,
-    cloud: &CloudBackend,
-    key: Option<&SyncKey>,
-    builder: &Builder<'_>,
-) -> Result<()> {
-    let watermark = builder.fingerprint(Dataset::Memory).await?;
-    let name = cloud.push_fingerprint_name(Dataset::Memory);
-    let prev = io::read_cursor(&inner.pool, &name).await?;
-    if prev == watermark || watermark.is_empty() {
-        return Ok(());
-    }
-    // TODO: the fingerprint is written only after the last day, so one failed
-    // day makes the next round upload every day again. The first push sends
-    // every day, so a rate-limited server gets the same uploads each round.
-    let days = builder.changed_memory_days(prev).await?;
-    for day in &days {
-        let Ok(date) = day.parse::<chrono::NaiveDate>() else {
-            log::warn!("push memory: local_date {day:?} is not a date, skipped");
-            continue;
-        };
-        let kind = FileKind::Memory(date);
-        let content = builder.build(&kind).await?;
-        upload(inner, cloud, key, kind, content).await?;
-    }
-    io::write_cursor(&inner.pool, &name, &watermark).await?;
-    if !days.is_empty() {
-        log::info!("push memory: {} 天的会话文件", days.len());
-    }
+    sync_cursor::write(&inner.pool, &fingerprint, &content).await?;
     Ok(())
 }
 
@@ -442,72 +277,6 @@ mod tests {
     use super::*;
     use crate::repo::test_util::{fresh_test_pool, TEST_SELF_ID};
     use crate::sync::payload::SuperCategoryPayload;
-
-    /// 测 [`group_outbox`]：同一 local_date 的 5 条 outbox 应塌成 1 个
-    /// `FileKind::Activities(date)` 键，5 个 row id 全部进 value。
-    /// 防"push 把同一天 ndjson 重写 5 次"的回归（早期 bug 引起 Drive quota 抖动）。
-    #[test]
-    fn group_outbox_collapses_same_local_date() {
-        let make_row = |id: i64, date: &str| OutboxRow {
-            id,
-            entity: "activity".into(),
-            payload: serde_json::json!({ "localDate": date }).to_string(),
-        };
-        let rows = vec![
-            make_row(1, "2026-05-15"),
-            make_row(2, "2026-05-15"),
-            make_row(3, "2026-05-15"),
-            make_row(4, "2026-05-15"),
-            make_row(5, "2026-05-15"),
-        ];
-        let (groups, ungroupable) = group_outbox(&rows);
-
-        assert_eq!(
-            groups.len(),
-            1,
-            "5 行同一 local_date 应只产生 1 个 FileKind"
-        );
-        assert!(ungroupable.is_empty(), "合法行不应进 ungroupable");
-        let ids = groups
-            .get(&FileKind::Activities("2026-05-15".parse().unwrap()))
-            .expect("Activities key should exist");
-        let mut ids = ids.clone();
-        ids.sort();
-        assert_eq!(
-            ids,
-            vec![1, 2, 3, 4, 5],
-            "所有 5 个 outbox row id 都应进入 value"
-        );
-    }
-
-    /// 不同 local_date 的 outbox 行应进入不同的 FileKind 桶。
-    #[test]
-    fn group_outbox_splits_different_local_dates() {
-        let make_row = |id: i64, date: &str| OutboxRow {
-            id,
-            entity: "activity".into(),
-            payload: serde_json::json!({ "localDate": date }).to_string(),
-        };
-        let rows = vec![
-            make_row(1, "2026-05-15"),
-            make_row(2, "2026-05-16"),
-            make_row(3, "2026-05-15"),
-        ];
-        let (groups, ungroupable) = group_outbox(&rows);
-        assert_eq!(groups.len(), 2);
-        assert!(ungroupable.is_empty(), "合法行不应进 ungroupable");
-        let mut d1 = groups
-            .get(&FileKind::Activities("2026-05-15".parse().unwrap()))
-            .unwrap()
-            .clone();
-        d1.sort();
-        assert_eq!(d1, vec![1, 3]);
-        let d2 = groups
-            .get(&FileKind::Activities("2026-05-16".parse().unwrap()))
-            .unwrap()
-            .clone();
-        assert_eq!(d2, vec![2]);
-    }
 
     #[tokio::test]
     async fn build_super_categories_exports_rows_with_tombstones() {
@@ -534,30 +303,5 @@ mod tests {
             .any(|r| r.id == "work" && r.deleted_at.is_none()));
         let gone = rows.iter().find(|r| r.id == "zz").unwrap();
         assert_eq!(gone.deleted_at.as_deref(), Some("2026-06-01T00:00:00Z"));
-    }
-
-    /// 每种 outbox 行都要找得到它要重写的文件。找不到的行会被当成认不出的删掉，改动就丢了。
-    #[test]
-    fn every_outbox_entity_maps_to_a_file_kind() {
-        for entity in OutboxEntity::ALL {
-            let row = OutboxRow {
-                id: 1,
-                entity: entity.as_str().into(),
-                payload: serde_json::json!({ "localDate": "2026-05-15" }).to_string(),
-            };
-            assert!(from_outbox(&row).is_some(), "{entity:?} 没有对应的文件");
-        }
-    }
-
-    #[test]
-    fn group_outbox_routes_super_category() {
-        let rows = vec![OutboxRow {
-            id: 1,
-            entity: "super_category".into(),
-            payload: "{}".into(),
-        }];
-        let (groups, bad) = group_outbox(&rows);
-        assert!(bad.is_empty());
-        assert_eq!(groups.get(&FileKind::SuperCategories), Some(&vec![1]));
     }
 }

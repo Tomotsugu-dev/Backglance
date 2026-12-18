@@ -1,4 +1,4 @@
-use super::build_table_rows;
+use super::snapshot::build_table_rows;
 use crate::error::Result;
 use crate::storage::DbPool;
 use crate::sync::payload::SiteRulePayload;

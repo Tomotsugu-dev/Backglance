@@ -12,9 +12,9 @@ mod chat;
 mod device_meta;
 mod memory;
 mod site_rules;
+mod snapshot;
 mod super_categories;
 
-use super::build_table_rows;
 use crate::error::{Error, Result};
 use crate::memory::MemoryDb;
 use crate::storage::DbPool;
