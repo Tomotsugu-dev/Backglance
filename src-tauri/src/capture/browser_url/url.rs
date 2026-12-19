@@ -28,6 +28,7 @@ pub fn host_for_stats(url: &str) -> Option<String> {
 ///
 /// Preserves known schemes (including internal pages such as `chrome://`, `about:`, `file://`,
 /// and `moz-extension://`) and prepends `https://` to bare domains or `localhost` addresses.
+/// `http(s)` URLs are canonicalized via [`standard_form`].
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
 pub(crate) fn normalize_url(raw: &str) -> Option<String> {
     let s = raw.trim();
@@ -35,11 +36,12 @@ pub(crate) fn normalize_url(raw: &str) -> Option<String> {
         return None;
     }
     let lower = s.to_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Some(standard_form(s));
+    }
     // Keep strings that already carry a recognized scheme (internal pages are preserved for
     // privacy keyword matching upstream).
-    if lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("chrome://")
+    if lower.starts_with("chrome://")
         || lower.starts_with("edge://")
         || lower.starts_with("about:")
         || lower.starts_with("file://")
@@ -47,16 +49,25 @@ pub(crate) fn normalize_url(raw: &str) -> Option<String> {
     {
         return Some(s.to_string());
     }
-    // Some browsers hide `https://` in the address bar (e.g. "example.com/path" or "localhost:5173/...").
-    // Prepend `https://` when there are no spaces or characters >= U+4E00 (to reject common CJK search
-    // queries) and the text contains `.` or starts with bare `localhost`.
+    // Browsers often hide `https://` in the address bar (e.g. "example.com/path", "localhost:5173").
+    // Reject CJK only in the host (to filter search queries) because decoded paths/queries may contain CJK.
     if !s.contains(' ') && (s.contains('.') || is_bare_localhost(&lower)) {
-        let has_cjk = s.chars().any(|c| c >= '\u{4E00}');
-        if !has_cjk {
-            return Some(format!("https://{s}"));
+        let host = s.split(['/', '?', '#']).next().unwrap_or_default();
+        let host_has_cjk = host.chars().any(|c| c >= '\u{4E00}');
+        if !host_has_cjk {
+            return Some(standard_form(&format!("https://{s}")));
         }
     }
     None
+}
+
+/// Canonicalizes `url` via `url::Url`, returning it unchanged if parsing fails.
+///
+/// Keeps display-formatted address bar text (omitted trailing `/`, decoded UTF-8) and raw
+/// document URLs identical for the same page.
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
+fn standard_form(url: &str) -> String {
+    url::Url::parse(url).map_or_else(|_| url.to_string(), String::from)
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
@@ -145,7 +156,7 @@ mod tests {
         );
         assert_eq!(
             normalize_url("localhost").as_deref(),
-            Some("https://localhost")
+            Some("https://localhost/")
         );
     }
 
@@ -155,5 +166,34 @@ mod tests {
         assert!(normalize_url("hello world").is_none());
         assert!(normalize_url("Search with Google or enter address").is_none());
         assert!(normalize_url("").is_none());
+    }
+
+    /// 地址栏会把路径和查询里的中文解码后显示（Firefox 实测如此）；只有域名里的中文才拒收。
+    #[test]
+    fn normalize_url_路径里的中文照收() {
+        assert!(normalize_url("example.com/中文/页面?q=测试").is_some());
+        assert!(normalize_url("example.com#章节").is_some());
+        assert!(normalize_url("中文.com").is_none());
+        assert!(normalize_url("中文.com/path").is_none());
+    }
+
+    /// 同一个页面，地址栏显示的和页面给的写法不同，规范化后必须是同一串：采集按整串网址判断换没换页面。
+    /// 右列是 Firefox 实测从页面读到的值；第三组是带 scheme 的中文域名。
+    #[test]
+    fn normalize_url_同一页面两种写法结果相同() {
+        for (shown, page) in [
+            ("example.com", "https://example.com/"),
+            (
+                "example.com/中文/页面?q=测试",
+                "https://example.com/%E4%B8%AD%E6%96%87/%E9%A1%B5%E9%9D%A2?q=%E6%B5%8B%E8%AF%95",
+            ),
+            (
+                "https://例子测试不存在.com/path",
+                "https://xn--ihq29ad1otregb823svx8b.com/path",
+            ),
+        ] {
+            assert_eq!(normalize_url(shown).as_deref(), Some(page), "{shown}");
+            assert_eq!(normalize_url(page).as_deref(), Some(page), "{page}");
+        }
     }
 }
