@@ -195,7 +195,7 @@ fn frontmost_matches_pid(expected_pid: u32) -> bool {
 ///
 /// Returns `None` silently when macOS Accessibility permission is missing, when the foreground
 /// process changed, or when no URL can be extracted within the traversal budget.
-pub(super) fn read_url_via_ax(window: &WindowInfo) -> Option<String> {
+pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
     if !crate::permissions::is_accessibility_granted()
         || window.pid == 0
         || window.pid > i32::MAX as u32
@@ -313,7 +313,7 @@ mod tests {
             "granted={} foreground={:?} url={:?}",
             crate::permissions::is_accessibility_granted(),
             info,
-            read_url_via_ax(&info)
+            read_url(&info)
         );
     }
 }

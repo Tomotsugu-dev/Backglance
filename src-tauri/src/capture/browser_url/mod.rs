@@ -6,6 +6,8 @@
 //! - macOS → [`macos`]
 //! - Linux → [`linux`]
 //!
+//! [`read_url`] 先按应用名判断是哪类浏览器（[`BrowserKind`]），再交给本系统的实现，由它按种类决定怎么读。
+//!
 //! The browser name list is in [`browsers`], and the URL string helpers are in [`url`](self::url).
 //! Each system's implementation only reads the text in the address bar.
 
@@ -13,6 +15,8 @@ use crate::capture::focus::WindowInfo;
 
 mod browsers;
 mod url;
+
+use browsers::BrowserKind;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -36,5 +40,6 @@ pub use browsers::is_browser_app;
 ///
 /// It blocks for tens to hundreds of milliseconds, so callers must run it on a background thread.
 pub fn read_url(window: &WindowInfo) -> Option<String> {
-    imp::read_url(window)
+    let kind = BrowserKind::from_app_name(&window.app_name)?;
+    imp::read_url(window, kind)
 }
