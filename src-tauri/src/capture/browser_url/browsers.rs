@@ -97,6 +97,37 @@ mod tests {
         assert!(is_browser_app("Opera GX"));
     }
 
+    /// Chromium 系和 Safari 在三个系统上常见的应用名都算浏览器。
+    #[test]
+    fn chromium_and_safari_names_on_every_system_are_browsers() {
+        for name in [
+            // macOS：应用的显示名
+            "Google Chrome",
+            "Microsoft Edge",
+            "Brave Browser",
+            "Vivaldi",
+            "Opera",
+            "Opera GX",
+            "Arc",
+            "Safari",
+            "Safari Technology Preview",
+            // Windows：进程的文件名
+            "chrome.exe",
+            "msedge.exe",
+            "brave.exe",
+            "vivaldi.exe",
+            "opera.exe",
+            "arc.exe",
+            // Linux：窗口类名
+            "google-chrome",
+            "microsoft-edge",
+            "brave-browser",
+            "vivaldi-stable",
+        ] {
+            assert!(is_browser_app(name), "{name} should be a browser");
+        }
+    }
+
     #[test]
     fn gecko_browsers_match() {
         for name in [
