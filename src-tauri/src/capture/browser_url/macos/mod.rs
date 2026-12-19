@@ -14,7 +14,7 @@
 //!   `tell application "Safari" to get URL of front document`
 //!
 //! Firefox 系（Firefox / Developer Edition / Nightly / ESR / Zen / LibreWolf / Waterfox /
-//! Floorp / Tor Browser）：不暴露 AppleScript URL 接口，改由 [`super::macos_ax::read_url_via_ax`]
+//! Floorp / Tor Browser）：不暴露 AppleScript URL 接口，改由 [`accessibility::read_url_via_ax`]
 //! 走 macOS Accessibility API（`AXUIElement`，需「辅助功能」权限）读取。
 //!
 //! 权限：第一次调会触发"自动化"权限弹框（System Settings → Privacy & Security
@@ -29,6 +29,8 @@ use std::process::Command;
 use super::browsers::is_gecko_browser;
 use super::url::normalize_url;
 use crate::capture::focus::WindowInfo;
+
+mod accessibility;
 
 const OSASCRIPT: &str = "/usr/bin/osascript";
 
@@ -55,7 +57,7 @@ fn classify_browser(app_name: &str) -> Option<BrowserKind> {
 /// 同步阻塞：按窗口的应用名选脚本，调 osascript 拿 URL；Firefox / Gecko 改走 Accessibility。
 pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
     match classify_browser(&window.app_name)? {
-        BrowserKind::Gecko => super::macos_ax::read_url_via_ax(window),
+        BrowserKind::Gecko => accessibility::read_url_via_ax(window),
         BrowserKind::Safari | BrowserKind::Chromium => {
             let script = build_script(&window.app_name)?;
             let output = Command::new(OSASCRIPT)

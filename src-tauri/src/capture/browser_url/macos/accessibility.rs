@@ -21,7 +21,7 @@ use core_foundation_sys::string::{
 };
 use core_foundation_sys::url::{CFURLGetString, CFURLGetTypeID};
 
-use super::url::{is_firefox_browser_document, normalize_url, pick_best_document_url};
+use super::super::url::{is_firefox_browser_document, normalize_url, pick_best_document_url};
 use crate::capture::focus::WindowInfo;
 
 const AX_ERROR_SUCCESS: i32 = 0;
