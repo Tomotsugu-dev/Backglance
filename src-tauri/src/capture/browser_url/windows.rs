@@ -1,52 +1,54 @@
-//! Windows: UI Automation 抠前台窗口 URL。
+//! Windows 平台通过 UI Automation 读取前台浏览器窗口的当前 URL。
 //!
-//! 设计：
-//!   1. `GetForegroundWindow()` 拿到当前前台窗口 HWND；它的进程不是焦点读到的那个就不读
-//!   2. UI Automation 扫该窗口下所有 Edit / Document 控件
-//!   3. 拿每个控件的 value pattern / legacy IAccessible value / name，
-//!      第一个能解析成 URL（含 chrome:// 等内部 scheme）就返回
-//!   4. 找不到返回 None
+//! 按浏览器内核采用不同查找策略：
+//! - Chromium 系（[`read_chromium`]）：扫描 `Edit` 与 `Document` 控件，返回首个可规范化的 URL。
+//!   不依赖控件类名或启发式评分，避免浏览器升级改动地址栏类名或访问 `chrome://` 等内部页时漏读。
+//! - Firefox / Gecko 系（[`read_gecko`]）：优先按 `AutomationId` 定位地址栏，再依次回退到
+//!   `ComboBox`、`Document`（过滤界面外壳文档）与 `Edit`。
 //!
-//! 不评分、不挑"最像地址栏的那个" —— 我们只用结果做"要不要存截图"的判断，
-//! 偶尔误把表单 URL 当地址栏 URL 影响很小（最坏只是少截一张截图，对隐私是
-//! 更安全的方向）；而评分门槛会在 Chrome 高版本改 omnibox classname、
-//! chrome:// 不带 http(s) 等场景里把真正的地址栏挡掉。
-//!
-//! 注意 matcher 必须显式 `.depth(50)` —— uiautomation 0.24 的 matcher 默认
-//! 只看直接子节点，浏览器地址栏埋在很深的子树里，不开 depth 永远找不到。
-//!
-//! 性能：UIA 偶尔卡 ~300ms。
+//! UIA 调用偶尔会阻塞数百毫秒，调用方应在后台线程执行。
 
-use super::browsers::is_gecko_browser;
-use super::url::{normalize_url, pick_best_document_url};
+use uiautomation::types::{ControlType, Handle, TreeScope, UIProperty};
+use uiautomation::variants::Variant;
+use uiautomation::{UIAutomation, UIElement};
+
+use super::browsers::BrowserKind;
+use super::gecko::{pick_page_url, URLBAR_ID};
+use super::url::normalize_url;
 use crate::capture::focus::WindowInfo;
 
-/// 同步阻塞：从前台窗口抠 URL。前台已经换成别的进程时返回 None。
-pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
+/// 同步读取前台浏览器窗口的当前 URL；若前台窗口已切换为其他进程或读取失败，返回 `None`。
+pub(super) fn read_url(window: &WindowInfo, kind: BrowserKind) -> Option<String> {
     let expected_pid = window.pid;
-    let is_gecko = is_gecko_browser(&window.app_name);
-    // catch_unwind 防 COM 异常一路把进程带崩
-    std::panic::catch_unwind(move || get_url_via_uiautomation(expected_pid, is_gecko))
-        .ok()
-        .flatten()
+    // 捕获 UIA / COM 可能触发的 panic，避免拖垮主进程
+    std::panic::catch_unwind(move || {
+        let (automation, window_element) = foreground_window(expected_pid)?;
+        match kind {
+            BrowserKind::Chromium => read_chromium(&automation, &window_element),
+            BrowserKind::Gecko => read_gecko(&automation, &window_element),
+            // Windows 平台无 Safari
+            BrowserKind::Safari => None,
+        }
+    })
+    .ok()
+    .flatten()
 }
 
-/// `expected_pid` 为 0 表示焦点没读到 pid，这时不核对。
-fn get_url_via_uiautomation(expected_pid: u32, is_gecko: bool) -> Option<String> {
-    use uiautomation::types::{ControlType, Handle, TreeScope, UIProperty};
-    use uiautomation::variants::Variant;
-    use uiautomation::UIAutomation;
+/// 获取当前前台窗口的 UI Automation 实例与根元素。
+///
+/// 若 `expected_pid` 非 0 且与当前前台窗口所属进程不一致，返回 `None`；
+/// `expected_pid == 0` 表示焦点采集未获取到 PID，此时跳过进程校验。
+fn foreground_window(expected_pid: u32) -> Option<(UIAutomation, UIElement)> {
     use winapi::um::winuser::{GetForegroundWindow, GetWindowThreadProcessId};
 
-    // SAFETY: 不收参数，只返回当前前台窗口的句柄，没有前台窗口时返回空指针
+    // SAFETY: Win32 `GetForegroundWindow` 无前置条件，无前台窗口时返回空指针。
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.is_null() {
         return None;
     }
-    // 读焦点和读网址之间用户可能已经切走。前台换了进程就不读，免得把别的窗口里的文字
-    // 记成这个浏览器的网址
+    // 焦点采集与 URL 读取之间前台可能已切换；校验 PID 避免把其他窗口文本误记为当前浏览器的 URL
     let mut pid: u32 = 0;
-    // SAFETY: hwnd 是上面刚拿到的非空句柄，&mut pid 指向本地变量
+    // SAFETY: `hwnd` 已判非空，`&mut pid` 指向有效可写栈变量。
     unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
     if expected_pid != 0 && pid != 0 && pid != expected_pid {
         return None;
@@ -57,94 +59,110 @@ fn get_url_via_uiautomation(expected_pid: u32, is_gecko: bool) -> Option<String>
     let window_element = automation
         .element_from_handle(Handle::from(hwnd_raw))
         .ok()?;
+    Some((automation, window_element))
+}
 
-    // 任何 Edit / Document 控件的 value 第一个能解析成 URL 的就用——见文件头注释里的设计说明。
-    fn try_extract(elem: &uiautomation::UIElement) -> Option<String> {
-        use uiautomation::patterns::{UILegacyIAccessiblePattern, UIValuePattern};
-        if let Ok(p) = elem.get_pattern::<UIValuePattern>() {
-            if let Ok(v) = p.get_value() {
-                if let Some(u) = normalize_url(&v) {
-                    return Some(u);
-                }
+/// 读取 Chromium 系浏览器的 URL：优先扫描 `Edit` 控件，未命中时回退至 `Document`。
+fn read_chromium(automation: &UIAutomation, window: &UIElement) -> Option<String> {
+    // 地址栏通常暴露为 Edit，少数版本/模式下仅在 Document 上暴露当前页面 URL
+    first_url(automation, window, ControlType::Edit, 50, 2000)
+        .or_else(|| first_url(automation, window, ControlType::Document, 50, 2000))
+}
+
+/// 读取 Firefox / Gecko 系浏览器的 URL，按定位精度依次回退至兜底控件。
+fn read_gecko(automation: &UIAutomation, window: &UIElement) -> Option<String> {
+    // 1. 直接按原生 AutomationId (`urlbar-input`) 定位地址栏，兼容新版 ComboBox 与旧版/分支 Edit
+    if let Ok(cond) = automation.create_property_condition(
+        UIProperty::AutomationId,
+        Variant::from(URLBAR_ID),
+        None,
+    ) {
+        if let Ok(urlbar) = window.find_first(TreeScope::Descendants, &cond) {
+            if let Some(url) = try_extract(&urlbar) {
+                return Some(url);
             }
         }
-        if let Ok(p) = elem.get_pattern::<UILegacyIAccessiblePattern>() {
-            if let Ok(v) = p.get_value() {
-                if let Some(u) = normalize_url(&v) {
-                    return Some(u);
-                }
-            }
-        }
-        if let Ok(name) = elem.get_name() {
-            if let Some(u) = normalize_url(&name) {
+    }
+    // 2. 浅层 ComboBox 回退，兼容修改了 `urlbar-input` ID 的 Gecko 分支
+    if let Some(url) = first_url(automation, window, ControlType::ComboBox, 15, 1500) {
+        return Some(url);
+    }
+    // 3. Document 回退（过滤 chrome://browser 等界面外壳文档），覆盖新标签页、全屏/紧凑模式或正在输入搜索词的场景
+    let documents = all_urls(automation, window, ControlType::Document, 50, 2000);
+    if let Some(url) = pick_page_url(&documents) {
+        return Some(url);
+    }
+    // 4. Edit 回退，兼容更早期的 Gecko 版本
+    first_url(automation, window, ControlType::Edit, 50, 2000)
+}
+
+/// 在 `window` 子树中查找指定控件类型，返回首个可规范化为 URL 的值。
+fn first_url(
+    automation: &UIAutomation,
+    window: &UIElement,
+    control_type: ControlType,
+    depth: u32,
+    timeout: u64,
+) -> Option<String> {
+    find(automation, window, control_type, depth, timeout)
+        .iter()
+        .find_map(try_extract)
+}
+
+/// 在 `window` 子树中查找指定控件类型，按遍历顺序返回所有可规范化为 URL 的值。
+fn all_urls(
+    automation: &UIAutomation,
+    window: &UIElement,
+    control_type: ControlType,
+    depth: u32,
+    timeout: u64,
+) -> Vec<String> {
+    find(automation, window, control_type, depth, timeout)
+        .iter()
+        .filter_map(try_extract)
+        .collect()
+}
+
+/// 在 `window` 子树中按控件类型、最大深度与超时时间枚举 UIA 元素，失败时返回空列表。
+fn find(
+    automation: &UIAutomation,
+    window: &UIElement,
+    control_type: ControlType,
+    depth: u32,
+    timeout: u64,
+) -> Vec<UIElement> {
+    // uiautomation 0.24 的 matcher 默认仅查直接子节点，必须显式设置 depth 才能深入浏览器控件子树
+    automation
+        .create_matcher()
+        .from(window.clone())
+        .control_type(control_type)
+        .timeout(timeout)
+        .depth(depth)
+        .find_all()
+        .unwrap_or_default()
+}
+
+/// 从单个 UIA 元素提取可规范化为 URL 的字符串，依次尝试 `Value`、`LegacyIAccessible` 与 `Name`。
+fn try_extract(elem: &UIElement) -> Option<String> {
+    use uiautomation::patterns::{UILegacyIAccessiblePattern, UIValuePattern};
+    if let Ok(p) = elem.get_pattern::<UIValuePattern>() {
+        if let Ok(v) = p.get_value() {
+            if let Some(u) = normalize_url(&v) {
                 return Some(u);
             }
         }
-        None
     }
-
-    let scan_control_type =
-        |control_type: ControlType, depth: u32, timeout: u64| -> Option<String> {
-            let elements = automation
-                .create_matcher()
-                .from(window_element.clone())
-                .control_type(control_type)
-                .timeout(timeout)
-                .depth(depth)
-                .find_all()
-                .ok()?;
-            for el in elements {
-                if let Some(url) = try_extract(&el) {
-                    return Some(url);
-                }
-            }
-            None
-        };
-
-    let scan_documents = || -> Option<String> {
-        let docs = automation
-            .create_matcher()
-            .from(window_element.clone())
-            .control_type(ControlType::Document)
-            .timeout(2000)
-            .depth(50)
-            .find_all()
-            .ok()?;
-        let candidates: Vec<String> = docs.iter().filter_map(try_extract).collect();
-        pick_best_document_url(&candidates)
-    };
-
-    if is_gecko {
-        // 1. Fast native COM lookup for Firefox / Gecko's address bar (`urlbar-input`), which may
-        //    be exposed as ComboBox (modern Firefox) or Edit (older Firefox / ESR / forks).
-        if let Ok(cond) = automation.create_property_condition(
-            UIProperty::AutomationId,
-            Variant::from("urlbar-input"),
-            None,
-        ) {
-            if let Ok(urlbar) = window_element.find_first(TreeScope::Descendants, &cond) {
-                if let Some(url) = try_extract(&urlbar) {
-                    return Some(url);
-                }
+    if let Ok(p) = elem.get_pattern::<UILegacyIAccessiblePattern>() {
+        if let Ok(v) = p.get_value() {
+            if let Some(u) = normalize_url(&v) {
+                return Some(u);
             }
         }
-        // 2. Shallow ComboBox fallback for Gecko forks that rename `urlbar-input`.
-        if let Some(url) = scan_control_type(ControlType::ComboBox, 15, 1500) {
-            return Some(url);
-        }
-        // 3. Document fallback (skipping chrome://browser shell docs) for empty new-tab bars,
-        //    fullscreen/compact modes, or while the user is typing search text.
-        if let Some(url) = scan_documents() {
-            return Some(url);
-        }
-        // 4. Edit fallback for older Gecko versions.
-        return scan_control_type(ControlType::Edit, 50, 2000);
     }
-
-    // 先扫 Edit（地址栏几乎都是 Edit）
-    if let Some(url) = scan_control_type(ControlType::Edit, 50, 2000) {
-        return Some(url);
+    if let Ok(name) = elem.get_name() {
+        if let Some(u) = normalize_url(&name) {
+            return Some(u);
+        }
     }
-    // 再扫 Document 兜底（少数浏览器版本把 URL 放在 Document 上）
-    scan_documents()
+    None
 }

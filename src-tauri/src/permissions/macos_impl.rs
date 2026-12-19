@@ -5,6 +5,9 @@
 //!   System Settings → Privacy & Security → Screen Recording 列表，同步等用户决定
 //!
 //! 这俩 API 都来自 CoreGraphics.framework。Tauri 已经间接连了 CG，不用额外加 link 配置。
+//!
+//! 辅助功能权限用 ApplicationServices 的 `AXIsProcessTrusted`（只查询）和
+//! `AXIsProcessTrustedWithOptions`（没权限就弹框、把 app 加进列表）。
 
 use super::ScreenRecordingState;
 
@@ -61,9 +64,7 @@ pub fn ensure_screen_recording() -> ScreenRecordingState {
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXIsProcessTrusted() -> u8;
-    fn AXIsProcessTrustedWithOptions(
-        options: core_foundation_sys::dictionary::CFDictionaryRef,
-    ) -> u8;
+    fn AXIsProcessTrustedWithOptions(options: &objc2_core_foundation::CFDictionary) -> u8;
 }
 
 /// Checks whether macOS Accessibility permission is granted without displaying any prompt.
@@ -75,43 +76,15 @@ pub fn is_accessibility_granted() -> bool {
 /// Registers Backglance in macOS Accessibility settings (when not yet granted) and opens the
 /// Privacy & Security -> Accessibility pane.
 pub fn open_accessibility_settings() -> crate::error::Result<()> {
-    use core_foundation_sys::base::{kCFAllocatorDefault, CFIndex, CFRelease};
-    use core_foundation_sys::dictionary::{
-        kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks, CFDictionaryCreate,
-    };
-    use core_foundation_sys::number::kCFBooleanTrue;
-    use core_foundation_sys::string::{kCFStringEncodingUTF8, CFStringCreateWithBytes};
-    use std::ffi::c_void;
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CFString};
 
     if !is_accessibility_granted() {
-        const PROMPT_KEY: &[u8] = b"AXTrustedCheckOptionPrompt";
-        // SAFETY: CoreFoundation and ApplicationServices C APIs; every created CF object is
-        // checked for null and released before returning.
+        let key = CFString::from_static_str("AXTrustedCheckOptionPrompt");
+        let options =
+            CFDictionary::<CFString, CFBoolean>::from_slices(&[&key], &[CFBoolean::new(true)]);
+        // SAFETY: `options` is a valid CFDictionary for the whole call.
         unsafe {
-            let key = CFStringCreateWithBytes(
-                kCFAllocatorDefault,
-                PROMPT_KEY.as_ptr(),
-                PROMPT_KEY.len() as CFIndex,
-                kCFStringEncodingUTF8,
-                0,
-            );
-            if !key.is_null() {
-                let keys = [key.cast::<c_void>()];
-                let values = [kCFBooleanTrue.cast::<c_void>()];
-                let dict = CFDictionaryCreate(
-                    kCFAllocatorDefault,
-                    keys.as_ptr(),
-                    values.as_ptr(),
-                    1,
-                    &raw const kCFTypeDictionaryKeyCallBacks,
-                    &raw const kCFTypeDictionaryValueCallBacks,
-                );
-                if !dict.is_null() {
-                    let _ = AXIsProcessTrustedWithOptions(dict);
-                    CFRelease(dict.cast());
-                }
-                CFRelease(key.cast());
-            }
+            let _ = AXIsProcessTrustedWithOptions(options.as_opaque());
         }
     }
 
