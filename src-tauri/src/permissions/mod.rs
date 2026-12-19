@@ -1,17 +1,18 @@
-//! 平台特定的运行时权限。
+//! 平台特定的运行时权限。目前有两项，都只有 macOS 需要：
 //!
-//! 当前只关心一件事：macOS 上的 Screen Recording 权限。没有它 xcap 拿不到其它
-//! 进程的窗口标题（[CGWindowListCopyWindowInfo] 静默降级返回空 kCGWindowName），
-//! 直接破坏「焦点窗口采集」的核心功能。
+//! - Screen Recording：没有它 xcap 拿不到其它进程的窗口标题（[CGWindowListCopyWindowInfo]
+//!   静默降级返回空 kCGWindowName），直接破坏「焦点窗口采集」的核心功能。
+//! - 辅助功能：读 Firefox 系浏览器的网址要用。采集时只静默检查，不弹框；用户在设置里点按钮时
+//!   才请求。
 //!
-//! API 形状刻意做成跨平台：Windows 直接 no-op，macOS 调 CG 系统接口。
+//! API 形状刻意做成跨平台：Windows、Linux 直接 no-op，macOS 调系统接口。
 
 #[cfg(target_os = "macos")]
 mod macos_impl;
 // 非 macOS 平台（Windows + Linux 等）走同一份 stub：
 // - Windows：Win32 GDI / DWM 直接给所有窗口的 owner pid + title，无 OS-level 屏幕录制权限模型
 // - Linux：xcap 用 X11 / Wayland 拿窗口，亦无统一权限模型
-// 都返回 Granted，让上层 ensure_screen_recording 可以无条件调。
+// 都当作已授权，让上层可以无条件调。
 #[cfg(not(target_os = "macos"))]
 mod stub_impl {
     pub fn ensure_screen_recording() -> super::ScreenRecordingState {

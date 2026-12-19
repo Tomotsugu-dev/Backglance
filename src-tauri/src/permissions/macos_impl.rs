@@ -5,6 +5,9 @@
 //!   System Settings → Privacy & Security → Screen Recording 列表，同步等用户决定
 //!
 //! 这俩 API 都来自 CoreGraphics.framework。Tauri 已经间接连了 CG，不用额外加 link 配置。
+//!
+//! 辅助功能权限用 ApplicationServices 的 `AXIsProcessTrusted`（只查询）和
+//! `AXIsProcessTrustedWithOptions`（没权限就弹框、把 app 加进列表）。
 
 use super::ScreenRecordingState;
 
