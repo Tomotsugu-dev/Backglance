@@ -135,7 +135,7 @@ fn check_range(plugin: &Plugin, date: NaiveDate, today: NaiveDate) -> Result<()>
 }
 
 /// Turns the device selected in the main window into a query filter. Never selected (`None`)
-/// and `"self"`, left by older versions, mean this computer, as in the main window.
+/// and `"self"` both mean this computer, as in the main window.
 fn selected_device(device: Option<String>, self_id: &str) -> DeviceFilter {
     match device.as_deref() {
         Some("all") => DeviceFilter::All,
