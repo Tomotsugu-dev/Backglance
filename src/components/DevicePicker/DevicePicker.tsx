@@ -2,6 +2,7 @@ import { type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ChevronDown, Layers } from "lucide-react";
 import { useDeviceFilter, type Device } from "../../state/deviceFilter";
+import { isSelected, selectedDevice, selectionFor } from "../../state/deviceSelection";
 import { resolveCategoryIcon } from "../../config/categoryIcons";
 import { useMouseGlow } from "../../hooks/useMouseGlow";
 import { usePicker } from "../../hooks/usePicker";
@@ -14,8 +15,7 @@ export function DevicePicker() {
   const { ref: triggerRef } = useMouseGlow<HTMLButtonElement>();
 
   const showAllOption = devices.length >= 2;
-  const currentDevice =
-    selected === "all" ? null : (devices.find((d) => d.id === selected) ?? null);
+  const currentDevice = selectedDevice(selected, devices);
   const currentLabel =
     selected === "all"
       ? t("components.devicePicker.all")
@@ -62,9 +62,9 @@ export function DevicePicker() {
               label={d.name}
               hint={d.current ? t("components.devicePicker.thisDevice") : undefined}
               tile={<DeviceTile device={d} all={false} />}
-              checked={selected === d.id}
+              checked={isSelected(selected, d)}
               onClick={() => {
-                setSelected(d.id);
+                setSelected(selectionFor(d));
                 close();
               }}
             />
