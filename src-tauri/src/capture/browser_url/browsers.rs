@@ -1,9 +1,10 @@
-//! 浏览器应用识别与内核分类（单一数据源）。
+//! Browser application detection and engine classification (single source of truth).
 //!
-//! 误将普通应用识别为浏览器会触发无效的平台 URL 读取（macOS 弹出自动化授权框、Windows 执行 UIA
-//! 扫描，且读取失败时隐私过滤会按未知 URL 跳过截图），因此所有短名称均采用词边界或精确匹配以避免误伤。
+//! Misclassifying a non-browser app triggers spurious platform URL queries (macOS Automation
+//! prompts, Windows UIA scans, and fail-closed screenshot skips when no URL is returned), so short
+//! names use word-boundary or exact matching to avoid false positives.
 
-/// 浏览器内核分类，决定各平台选用的 URL 读取策略。
+/// Browser engine family, used to select each platform's URL extraction strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BrowserKind {
     Safari,
@@ -12,7 +13,7 @@ pub(super) enum BrowserKind {
 }
 
 impl BrowserKind {
-    /// 根据应用名或进程名识别浏览器内核；非已知浏览器返回 `None`。
+    /// Classifies an application or process name into a browser engine; returns `None` for non-browsers.
     pub(super) fn from_app_name(app_name: &str) -> Option<Self> {
         let lower = app_name.trim().to_lowercase();
         if is_safari(&lower) {
@@ -27,7 +28,7 @@ impl BrowserKind {
     }
 }
 
-/// 判断给定应用名或进程名是否属于已知浏览器。
+/// Returns `true` if `app_name` matches a known browser application or process name.
 pub fn is_browser_app(app_name: &str) -> bool {
     BrowserKind::from_app_name(app_name).is_some()
 }
@@ -36,10 +37,10 @@ fn is_safari(lower: &str) -> bool {
     lower.contains("safari")
 }
 
-/// 判断小写应用名是否属于 Chromium 系浏览器。
+/// Returns `true` if the lowercased app name identifies a Chromium-based browser.
 fn is_chromium(lower: &str) -> bool {
-    // 较长且无歧义的名称走子串匹配；edge / opera / arc 等短词必须按词边界匹配，
-    // 避免误伤 "Ledger Live"、"Operator"、"Archive Utility" 等非浏览器应用
+    // Long unambiguous names use substring matching; short words (`edge`, `opera`, `arc`) require
+    // word-boundary matching to avoid false positives like "Ledger Live", "Operator", or "Archive Utility".
     lower.contains("chrome")
         || lower.contains("chromium")
         || lower.contains("msedge")
@@ -50,10 +51,10 @@ fn is_chromium(lower: &str) -> bool {
             .any(|w| name_has_word(lower, w))
 }
 
-/// 判断小写应用名是否属于 Firefox 及主流 Gecko 系分支浏览器。
+/// Returns `true` if the lowercased app name identifies Firefox or a major Gecko-based fork.
 fn is_gecko(lower: &str) -> bool {
-    // 覆盖 Firefox 各发布渠道（Release / Developer Edition / Nightly / Beta / ESR）
-    // 及主流分支（Zen Browser、LibreWolf、Waterfox、Floorp、Tor Browser）
+    // Covers official Firefox channels (Release, Developer Edition, Nightly, Beta, ESR)
+    // and major Gecko forks (Zen Browser, LibreWolf, Waterfox, Floorp, Tor Browser).
     if lower.contains("firefox")
         || lower.contains("librewolf")
         || lower.contains("waterfox")
@@ -70,11 +71,12 @@ fn is_gecko(lower: &str) -> bool {
     {
         return true;
     }
-    // "zen" / "zen.exe" 必须精确匹配，避免误伤 "ZenlessZoneZero.exe"、"Zen Pinball"、"Citizen"、"Frozen"、"Ryzen Master"
+    // Match `"zen"` / `"zen.exe"` exactly to avoid false positives such as "ZenlessZoneZero.exe",
+    // "Zen Pinball", "Citizen", "Frozen", or "Ryzen Master".
     matches!(lower, "zen" | "zen.exe")
 }
 
-/// 判断 `needle` 是否在按非字母数字分词后的 `app_name_lower` 中作为独立词出现。
+/// Returns `true` if `needle` appears as a whole token in `app_name_lower` split on non-alphanumerics.
 fn name_has_word(app_name_lower: &str, needle: &str) -> bool {
     app_name_lower
         .split(|c: char| !c.is_alphanumeric())
@@ -99,7 +101,7 @@ mod tests {
         assert!(!is_browser_app("Code"));
         assert!(!is_browser_app("Slack"));
         assert!(!is_browser_app("微信"));
-        // 短词误伤回归：这些名字含 arc/edge/opera 子串但不是浏览器
+        // Regression checks: names containing `arc` / `edge` / `opera` substrings that are not browsers.
         assert!(!is_browser_app("Archive Utility"));
         assert!(!is_browser_app("Ledger Live"));
         assert!(!is_browser_app("Operator"));
@@ -114,11 +116,11 @@ mod tests {
         assert!(is_browser_app("Opera GX"));
     }
 
-    /// Chromium 系和 Safari 在三个系统上常见的应用名都算浏览器。
+    /// Common Chromium and Safari names across macOS, Windows, and Linux should match.
     #[test]
     fn chromium_and_safari_names_on_every_system_are_browsers() {
         for name in [
-            // macOS：应用的显示名
+            // macOS: display names
             "Google Chrome",
             "Microsoft Edge",
             "Brave Browser",
@@ -128,14 +130,14 @@ mod tests {
             "Arc",
             "Safari",
             "Safari Technology Preview",
-            // Windows：进程的文件名
+            // Windows: executable names
             "chrome.exe",
             "msedge.exe",
             "brave.exe",
             "vivaldi.exe",
             "opera.exe",
             "arc.exe",
-            // Linux：窗口类名
+            // Linux: WM_CLASS / app IDs
             "google-chrome",
             "microsoft-edge",
             "brave-browser",
@@ -145,7 +147,7 @@ mod tests {
         }
     }
 
-    /// Chromium 的名字里没有 chrome，要单独认出来。Windows 上它的进程名是 chrome.exe，不在这里测。
+    /// Chromium names do not contain "chrome" and must match separately (on Windows it uses `chrome.exe`).
     #[test]
     fn chromium_is_a_browser() {
         for name in ["Chromium", "chromium", "chromium-browser"] {

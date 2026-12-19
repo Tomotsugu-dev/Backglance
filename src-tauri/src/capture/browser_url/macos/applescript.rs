@@ -1,11 +1,12 @@
-//! macOS 平台通过 AppleScript（`/usr/bin/osascript`）读取 Safari 与 Chromium 系浏览器的当前 URL。
+//! macOS URL reader for Safari and Chromium-based browsers via AppleScript (`/usr/bin/osascript`).
 //!
-//! 脚本直接内嵌为字符串，避免外部 `.applescript` 资源在开发与发布包中的路径差异。
+//! Scripts are embedded inline to avoid dev-vs-release bundle resource path differences.
 //!
-//! 权限与性能约束：
-//! - 首次调用会触发 macOS「自动化（Automation）」授权弹窗，说明文案取自 `Info.plist` 中的
-//!   `NSAppleEventsUsageDescription`；用户拒绝或撤销授权时 `osascript` 非零退出，模块返回 `None`。
-//! - 每次调用都会启动子进程并解析脚本，通常阻塞 50–150ms，调用方应在后台线程执行。
+//! Permissions and performance:
+//! - The first call triggers macOS's Automation permission prompt (`NSAppleEventsUsageDescription`
+//!   in `Info.plist`). If denied or revoked, `osascript` exits non-zero and this module returns `None`.
+//! - Each call spawns a subprocess and typically blocks for 50–150 ms; callers must run it on a
+//!   background thread.
 
 use std::process::Command;
 
@@ -13,7 +14,7 @@ use super::super::url::normalize_url;
 
 const OSASCRIPT: &str = "/usr/bin/osascript";
 
-/// 构造读取 Safari（含 Safari Technology Preview）当前文档 URL 的 AppleScript。
+/// Builds the AppleScript that reads the front document URL from Safari (including Technology Preview).
 pub(super) fn safari_script(app_name: &str) -> String {
     let target = if app_name.to_lowercase().contains("technology preview") {
         "Safari Technology Preview"
@@ -23,18 +24,20 @@ pub(super) fn safari_script(app_name: &str) -> String {
     format!(r#"tell application "{target}" to get URL of front document"#)
 }
 
-/// 构造读取 Chromium 系浏览器当前活动标签页 URL 的 AppleScript。
+/// Builds the AppleScript that reads the active tab URL from a Chromium-based browser.
 pub(super) fn chromium_script(app_name: &str) -> String {
-    // macOS 上窗口应用名通常直接对应 .app 显示名（如 "Google Chrome"、"Brave Browser"）
+    // On macOS, window application names normally match the `.app` display name
+    // (e.g. "Google Chrome", "Brave Browser").
     format!(
         r#"tell application "{}" to get URL of active tab of front window"#,
         escape_applescript(app_name)
     )
 }
 
-/// 同步执行 AppleScript 并将标准输出规范化为 URL。
+/// Runs `script` synchronously with `osascript` and normalizes stdout into a URL.
 ///
-/// 进程启动失败、非零退出（未授权、无活动窗口等）或输出无法解析为有效 URL 时返回 `None`。
+/// Returns `None` if spawning fails, `osascript` exits non-zero (missing permission, no active
+/// window, etc.), or stdout cannot be normalized into a URL.
 pub(super) fn run(script: &str) -> Option<String> {
     let output = Command::new(OSASCRIPT)
         .arg("-e")
@@ -50,9 +53,9 @@ pub(super) fn run(script: &str) -> Option<String> {
     normalize_url(raw.trim())
 }
 
-/// 转义 AppleScript 字符串字面量中的反斜杠与双引号。
+/// Escapes backslashes and double quotes for embedding inside an AppleScript string literal.
 fn escape_applescript(s: &str) -> String {
-    // 防御性转义，避免异常应用名破坏脚本语法或造成 AppleScript 注入
+    // Defensive escaping to prevent unusual app names from breaking syntax or injecting AppleScript.
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 

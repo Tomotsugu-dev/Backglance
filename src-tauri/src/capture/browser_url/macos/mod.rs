@@ -1,8 +1,9 @@
-//! macOS 平台浏览器 URL 读取分发模块。
+//! macOS browser URL dispatch module.
 //!
-//! 按浏览器内核路由至对应实现：
-//! - Safari 与 Chromium 系通过 AppleScript 读取（[`applescript`]）。
-//! - Firefox / Gecko 系未提供 AppleScript 脚本字典，改由辅助功能（Accessibility）树读取（[`accessibility`]）。
+//! Routes each browser engine to its extraction backend:
+//! - Safari and Chromium-based browsers via AppleScript ([`applescript`]).
+//! - Firefox / Gecko-based browsers via the Accessibility tree ([`accessibility`]), since Gecko
+//!   does not expose an AppleScript scripting dictionary.
 
 use super::browsers::BrowserKind;
 use crate::capture::focus::WindowInfo;
@@ -10,7 +11,8 @@ use crate::capture::focus::WindowInfo;
 mod accessibility;
 mod applescript;
 
-/// 按浏览器类型读取目标窗口当前的 URL；权限不足、无活动文档或解析失败时返回 `None`。
+/// Reads the current URL of `window` according to `kind`; returns `None` when permissions are
+/// missing, no active document is available, or extraction fails.
 pub(super) fn read_url(window: &WindowInfo, kind: BrowserKind) -> Option<String> {
     match kind {
         BrowserKind::Safari => applescript::run(&applescript::safari_script(&window.app_name)),

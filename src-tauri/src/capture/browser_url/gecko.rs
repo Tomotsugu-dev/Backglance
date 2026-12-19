@@ -1,18 +1,21 @@
-//! Firefox / Gecko 系浏览器的辅助功能树识别规则，供 macOS（AX）与 Windows（UIA）共用。
+//! Accessibility tree identification rules for Firefox and Gecko-based browsers, shared by
+//! macOS (AX) and Windows (UIA).
 //!
-//! Gecko 的浏览器外壳（主窗口、侧栏、对话框、开发者工具）同样以文档节点暴露在辅助功能树中，
-//! 与真实标签页混在一起。本模块区分三类文档：
-//! - 主窗口容器文档（`chrome://browser/`）：承载地址栏与标签页内容区；
-//! - 浏览器界面文档（`chrome://`、`about:devtools`）：提取页面 URL 时过滤；
-//! - 标签页内容文档（`http(s)://`、`about:newtab`、`file://`、`moz-extension://` 等）：候选页面 URL。
+//! Gecko exposes its own browser chrome (main windows, sidebars, dialogs, DevTools) as document
+//! nodes alongside web pages. This module distinguishes three document categories:
+//! - Main window container documents (`chrome://browser/`): host the address bar and tab content.
+//! - Browser UI documents (`chrome://`, `about:devtools`): skipped when selecting a page URL.
+//! - Tab content documents (`http(s)://`, `about:newtab`, `file://`, `moz-extension://`, etc.):
+//!   valid page URL candidates.
 
-/// 地址栏输入框的元素标识（macOS 对应 `AXDOMIdentifier`，Windows 对应 `AutomationId`）。
+/// Element identifier for the address bar input (`AXDOMIdentifier` on macOS, `AutomationId` on Windows).
 pub(super) const URLBAR_ID: &str = "urlbar-input";
 
-/// 判断 `url` 是否为 Firefox 浏览器主窗口容器文档（`chrome://browser/` 前缀，如 `browser.xhtml`）。
+/// Returns `true` if `url` is a Firefox main window container document (`chrome://browser/` prefix,
+/// such as `browser.xhtml`).
 ///
-/// 地址栏与标签页均嵌套在该类文档之下，遍历辅助功能树时需进入其子树；
-/// 同前缀的侧栏文档不含地址栏，进入后不会产生误匹配。
+/// Both the address bar and tab content live beneath this document, so accessibility traversal must
+/// descend into it. Sidebars sharing the prefix contain no address bar and do not cause false matches.
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn is_main_window_document(url: &str) -> bool {
     url.trim()
@@ -20,18 +23,21 @@ pub(super) fn is_main_window_document(url: &str) -> bool {
         .starts_with("chrome://browser/")
 }
 
-/// 判断 `url` 是否属于浏览器自身界面文档（`chrome://` 外壳或 `about:devtools` 面板），而非标签页内容。
+/// Returns `true` if `url` belongs to Firefox's own UI shell (`chrome://`) or DevTools
+/// (`about:devtools`) rather than tab content.
 ///
-/// `moz-extension://` 既可能是扩展标签页也可能是侧栏或弹窗，仅凭 URL 无法区分，统一视为内容页。
+/// `moz-extension://` can represent either an extension tab or a sidebar/popup and cannot be
+/// distinguished by URL alone, so it is treated as page content.
 pub(super) fn is_ui_document(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     lower.starts_with("chrome://") || lower.starts_with("about:devtools")
 }
 
-/// 从候选文档 URL 列表中选出最具代表性的页面 URL。
+/// Selects the most representative page URL from candidate document URLs.
 ///
-/// 跳过所有界面文档（[`is_ui_document`]），优先返回首个 `http://` 或 `https://` URL；
-/// 若不存在则回退至首个其余候选 URL（如 `about:newtab`、`file://`），全部被过滤时返回 `None`。
+/// Skips all UI documents ([`is_ui_document`]), preferring the first `http://` or `https://` URL,
+/// otherwise falling back to the first remaining candidate (e.g. `about:newtab`, `file://`).
+/// Returns `None` if no candidates remain.
 pub(super) fn pick_page_url(candidates: &[String]) -> Option<String> {
     let mut fallback: Option<String> = None;
     for cand in candidates {
@@ -65,7 +71,7 @@ mod tests {
         assert!(!is_main_window_document("about:newtab"));
         assert!(!is_main_window_document("https://github.com"));
 
-        // Firefox 自己的界面：窗口、侧栏、对话框、开发者工具
+        // Firefox UI documents: main window, sidebars, dialogs, and DevTools.
         for ui in [
             "chrome://browser/content/browser.xhtml",
             "chrome://browser/content/places/bookmarksSidebar.xhtml",
@@ -77,7 +83,7 @@ mod tests {
         ] {
             assert!(is_ui_document(ui), "{ui} is Firefox UI");
         }
-        // 标签页里显示的页面，内置页面也算
+        // Pages displayed inside tabs, including built-in and extension pages.
         for page in [
             "https://github.com",
             "about:newtab",
