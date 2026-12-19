@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use objc2_core_foundation::{CFArray, CFGetTypeID, CFRetained, CFString, CFType, CFTypeID, CFURL};
 
-use super::super::gecko::{is_main_window_document, pick_page_url, URLBAR_ID};
+use super::super::gecko::{pick_page_url, URLBAR_ID};
 use super::super::url::normalize_url;
 use crate::capture::focus::WindowInfo;
 
@@ -22,8 +22,8 @@ const AX_MAX_DEPTH: usize = 14;
 const AX_MAX_NODES: usize = 500;
 const AX_TIME_BUDGET: Duration = Duration::from_millis(250);
 
-// 辅助功能的元素（AXUIElement）也是 CoreFoundation 对象，这里统一当 `CFType` 用，
-// 靠 `is_ax_element` 区分。
+// `AXUIElement` values are CoreFoundation objects; we treat them uniformly as `CFType`
+// and validate them at runtime via `is_ax_element`.
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXUIElementCreateApplication(pid: i32) -> Option<NonNull<CFType>>;
@@ -36,13 +36,13 @@ extern "C" {
     fn AXUIElementGetTypeID() -> CFTypeID;
 }
 
-/// `value` 是不是辅助功能的元素。
+/// Returns `true` if `value` is an `AXUIElement`.
 fn is_ax_element(value: &CFType) -> bool {
-    // SAFETY: 不收参数，只返回 AXUIElement 的类型 id
+    // SAFETY: Takes no arguments and returns the constant CoreFoundation type ID for AXUIElement.
     CFGetTypeID(Some(value)) == unsafe { AXUIElementGetTypeID() }
 }
 
-/// 读元素 `el` 的属性 `attr`；读不到时返回 None。
+/// Reads attribute `attr` from `el`, returning `None` if unavailable.
 fn ax_copy_attr(el: &CFType, attr: &str) -> Option<CFRetained<CFType>> {
     let key = CFString::from_str(attr);
     let mut value: *const CFType = std::ptr::null();
@@ -145,38 +145,34 @@ pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
     collect_candidates(win).choose()
 }
 
-/// 遍历辅助功能树时找到的候选网址。
+/// Candidate URLs collected while traversing the accessibility tree.
 #[derive(Default)]
 struct Candidates {
-    /// 地址栏里的网址
+    /// URL read directly from the address bar (`urlbar-input`).
     urlbar: Option<String>,
-    /// 工具栏里第一个能解析成网址的文本框
-    toolbar: Option<String>,
-    /// 网页文档（`AXWebArea`）的网址，按遍历顺序
+    /// URLs of `AXWebArea` document nodes in traversal order.
     pages: Vec<String>,
 }
 
 impl Candidates {
-    /// 地址栏优先，其次是工具栏里的文本框，最后从网页文档里挑。
+    /// 地址栏优先，否则从网页文档里挑。
     fn choose(self) -> Option<String> {
-        self.urlbar
-            .or(self.toolbar)
-            .or_else(|| pick_page_url(&self.pages))
+        self.urlbar.or_else(|| pick_page_url(&self.pages))
     }
 }
 
-/// 从窗口 `win` 开始广度优先遍历辅助功能树，收集候选网址。
+/// Runs a bounded BFS over the accessibility tree of `win` to collect candidate URLs.
 ///
-/// 找到地址栏就停；走满节点数或时间预算也停。
+/// Stops early once the address bar is found or when the node or time budget is exhausted.
 fn collect_candidates(win: CFRetained<CFType>) -> Candidates {
     let started = Instant::now();
     let mut visited = 0usize;
     let mut queue = VecDeque::new();
-    queue.push_back((win, 0usize, false));
+    queue.push_back((win, 0usize));
 
     let mut found = Candidates::default();
 
-    while let Some((el, depth, in_toolbar)) = queue.pop_front() {
+    while let Some((el, depth)) = queue.pop_front() {
         if visited >= AX_MAX_NODES || started.elapsed() >= AX_TIME_BUDGET {
             break;
         }
@@ -184,42 +180,29 @@ fn collect_candidates(win: CFRetained<CFType>) -> Candidates {
 
         let role = ax_copy_string(&el, "AXRole").unwrap_or_default();
         if role == "AXWebArea" {
-            let url = ax_copy_url_string(&el, "AXURL").and_then(|raw| normalize_url(&raw));
-            let is_browser_doc = url.as_deref().is_some_and(is_main_window_document);
-            if !is_browser_doc {
-                if let Some(url) = url {
-                    found.pages.push(url);
-                }
-                // Never descend into web page DOM nodes, iframes, or DevTools documents.
-                continue;
+            if let Some(url) = ax_copy_url_string(&el, "AXURL").and_then(|raw| normalize_url(&raw))
+            {
+                found.pages.push(url);
             }
+            // Never descend into web page DOM nodes, iframes, or DevTools documents.
+            continue;
         }
         if matches!(role.as_str(), "AXMenuBar" | "AXMenu" | "AXSheet") {
             continue;
         }
 
-        if matches!(role.as_str(), "AXComboBox" | "AXTextField") {
-            let dom_id = ax_copy_string(&el, "AXDOMIdentifier");
-            if dom_id.as_deref() == Some(URLBAR_ID) {
-                if let Some(val) = ax_copy_string(&el, "AXValue") {
-                    if let Some(url) = normalize_url(&val) {
-                        found.urlbar = Some(url);
-                        break;
-                    }
-                }
-            } else if in_toolbar && found.toolbar.is_none() {
-                if let Some(val) = ax_copy_string(&el, "AXValue") {
-                    if let Some(url) = normalize_url(&val) {
-                        found.toolbar = Some(url);
-                    }
-                }
+        if matches!(role.as_str(), "AXComboBox" | "AXTextField")
+            && ax_copy_string(&el, "AXDOMIdentifier").as_deref() == Some(URLBAR_ID)
+        {
+            if let Some(url) = ax_copy_string(&el, "AXValue").and_then(|val| normalize_url(&val)) {
+                found.urlbar = Some(url);
+                break;
             }
         }
 
         if depth < AX_MAX_DEPTH {
-            let child_in_toolbar = in_toolbar || role == "AXToolbar";
             for child in ax_copy_children(&el) {
-                queue.push_back((child, depth + 1, child_in_toolbar));
+                queue.push_back((child, depth + 1));
             }
         }
     }
@@ -239,28 +222,16 @@ mod tests {
     fn urlbar_comes_first() {
         let found = Candidates {
             urlbar: Some("https://urlbar.example/".into()),
-            toolbar: Some("https://toolbar.example/".into()),
             pages: urls(&["https://page.example/"]),
         };
         assert_eq!(found.choose().as_deref(), Some("https://urlbar.example/"));
     }
 
-    #[test]
-    fn toolbar_comes_before_pages() {
-        let found = Candidates {
-            urlbar: None,
-            toolbar: Some("https://toolbar.example/".into()),
-            pages: urls(&["https://page.example/"]),
-        };
-        assert_eq!(found.choose().as_deref(), Some("https://toolbar.example/"));
-    }
-
-    /// 只剩网页文档时，跳过 Firefox 自己的界面文档
+    /// Falls back to page documents while skipping Firefox UI chrome documents.
     #[test]
     fn pages_skip_firefox_ui_documents() {
         let found = Candidates {
             urlbar: None,
-            toolbar: None,
             pages: urls(&[
                 "chrome://browser/content/browser.xhtml",
                 "https://page.example/",
