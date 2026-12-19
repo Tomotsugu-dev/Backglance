@@ -1,9 +1,12 @@
-//! 网址字符串的处理：把各系统读到的原始文字转成网址，把网址转成统计用的域名。
+//! Browser URL normalization and stats hostname extraction.
 
-/// 统计用的网站域名：只认 http/https,取 host 小写、去掉 `www.` 前缀、不带端口。
-/// 浏览器内部页（chrome:// / about: / file://）、IP 以外的解析失败、空 host 一律 None
-/// ——这些不是"网站"。子域名保留（docs.github.com 与 github.com 分开），不引入
-/// 公共后缀库。完整 URL 永不落盘，落盘的只有这个返回值。
+/// Extracts a normalized hostname for website statistics (lowercased, trailing `.` and `www.`
+/// prefix stripped, port omitted).
+///
+/// Only `http://` and `https://` URLs are accepted; internal browser pages (`chrome://`, `about:`,
+/// `file://`, etc.), unparseable strings, and empty hosts return `None`. Subdomains are preserved
+/// (e.g. `docs.github.com` stays separate from `github.com`) without a public suffix list. Only
+/// this hostname is persisted for stats; full URLs are never stored.
 pub fn host_for_stats(url: &str) -> Option<String> {
     let parsed = url::Url::parse(url.trim()).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -12,7 +15,7 @@ pub fn host_for_stats(url: &str) -> Option<String> {
     let host = parsed.host_str()?.to_ascii_lowercase();
     let host = host.trim_end_matches('.');
     let host = host.strip_prefix("www.").unwrap_or(host);
-    // "www." 这种只剩前缀的壳不是网站
+    // Reject bare prefix-only hosts such as "https://www./" or "https://www".
     if host.is_empty() || host == "www" {
         None
     } else {
@@ -20,8 +23,11 @@ pub fn host_for_stats(url: &str) -> Option<String> {
     }
 }
 
-/// 把平台拿到的字符串规范化成 URL。能解析就返回，否则 None。
-/// Windows / macOS 子模块共用。
+/// Normalizes raw text read from an address bar or document element into a URL with a scheme;
+/// returns `None` if it cannot be recognized as a URL.
+///
+/// Preserves known schemes (including internal pages such as `chrome://`, `about:`, `file://`,
+/// and `moz-extension://`) and prepends `https://` to bare domains or `localhost` addresses.
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
 pub(crate) fn normalize_url(raw: &str) -> Option<String> {
     let s = raw.trim();
@@ -29,8 +35,8 @@ pub(crate) fn normalize_url(raw: &str) -> Option<String> {
         return None;
     }
     let lower = s.to_lowercase();
-    // 已经带 scheme 的直接收（含 chrome:// / edge:// / about: / moz-extension:// 等内部页 ——
-    // 关键词列表里 /password 等子串能照常匹配上）
+    // Keep strings that already carry a recognized scheme (internal pages are preserved for
+    // privacy keyword matching upstream).
     if lower.starts_with("http://")
         || lower.starts_with("https://")
         || lower.starts_with("chrome://")
@@ -41,8 +47,9 @@ pub(crate) fn normalize_url(raw: &str) -> Option<String> {
     {
         return Some(s.to_string());
     }
-    // Chrome 默认隐藏 https:// 前缀，地址栏可能就显示 "example.com/path"（或 "localhost:5173/..."）
-    // 启发式：含 .（或裸 localhost）且不含空格、不含中文，补 https://
+    // Some browsers hide `https://` in the address bar (e.g. "example.com/path" or "localhost:5173/...").
+    // Prepend `https://` when there are no spaces or characters >= U+4E00 (to reject common CJK search
+    // queries) and the text contains `.` or starts with bare `localhost`.
     if !s.contains(' ') && (s.contains('.') || is_bare_localhost(&lower)) {
         let has_cjk = s.chars().any(|c| c >= '\u{4E00}');
         if !has_cjk {
@@ -61,7 +68,7 @@ fn is_bare_localhost(lower: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// host_for_stats:小写、去 www.、去端口、保留子域;非 http(s) 与内部页为 None。
+    /// Lowercases, strips `www.` and port, preserves subdomains; rejects non-http(s) and internal URLs.
     #[test]
     fn host_for_stats_normalizes_and_filters() {
         assert_eq!(
@@ -71,18 +78,22 @@ mod tests {
         assert_eq!(
             host_for_stats("https://docs.github.com/en"),
             Some("docs.github.com".into()),
-            "子域名保留,不并入主域"
+            "subdomains stay separate from the root domain"
         );
         assert_eq!(
             host_for_stats("http://localhost:5173/chat"),
             Some("localhost".into()),
-            "端口不进域名"
+            "port is omitted from stats host"
         );
         assert_eq!(
             host_for_stats("https://192.168.1.10:8080/"),
             Some("192.168.1.10".into())
         );
-        assert_eq!(host_for_stats("https://www./"), None, "去 www. 后为空");
+        assert_eq!(
+            host_for_stats("https://www./"),
+            None,
+            "empty after stripping www."
+        );
         for internal in [
             "chrome://settings",
             "about:blank",
@@ -92,7 +103,11 @@ mod tests {
             "edge://flags",
             "moz-extension://12345678-1234-1234-1234-1234567890ab/popup.html",
         ] {
-            assert_eq!(host_for_stats(internal), None, "{internal} 不是网站");
+            assert_eq!(
+                host_for_stats(internal),
+                None,
+                "{internal} is not a website"
+            );
         }
         assert_eq!(host_for_stats("not a url"), None);
         assert_eq!(host_for_stats(""), None);

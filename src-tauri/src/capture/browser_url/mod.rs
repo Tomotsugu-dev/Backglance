@@ -1,16 +1,16 @@
-//! Browser addresses: whether an app is a browser, and the address shown in the focused browser
-//! window.
+//! Browser URL detection: identifies browser applications and reads the active URL of a focused
+//! browser window.
 //!
-//! One implementation per system, chosen at compile time, all with the same interface:
+//! One platform implementation is selected at compile time behind a shared interface:
 //! - Windows → [`windows`]
 //! - macOS → [`macos`]
 //! - Linux → [`linux`]
 //!
-//! [`read_url`] 先按应用名判断是哪类浏览器（[`BrowserKind`]），再交给本系统的实现，由它按种类决定怎么读。
+//! [`read_url`] classifies the browser engine from the application name ([`BrowserKind`]) and
+//! delegates to the active platform implementation.
 //!
-//! The browser name list is in [`browsers`], and the URL string helpers are in [`url`](self::url).
-//! Firefox 系的界面规则在 [`gecko`]，macOS 和 Windows 共用。
-//! Each system's implementation only reads the text in the address bar.
+//! Browser name matching lives in [`browsers`], URL normalization and stats host extraction live
+//! in [`url`](self::url), and shared Firefox/Gecko accessibility rules live in [`gecko`].
 
 use crate::capture::focus::WindowInfo;
 
