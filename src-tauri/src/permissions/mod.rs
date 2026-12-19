@@ -1,18 +1,22 @@
-//! 平台特定的运行时权限。目前有两项，都只有 macOS 需要：
+//! Runtime permissions that depend on the platform. There are two, and only macOS needs them:
 //!
-//! - Screen Recording：没有它 xcap 拿不到其它进程的窗口标题（[CGWindowListCopyWindowInfo]
-//!   静默降级返回空 kCGWindowName），直接破坏「焦点窗口采集」的核心功能。
-//! - 辅助功能：读 Firefox 系浏览器的网址要用。采集时只静默检查，不弹框；用户在设置里点按钮时
-//!   才请求。
+//! - Screen Recording: without it, xcap cannot read the window titles of other processes
+//!   ([CGWindowListCopyWindowInfo] returns an empty kCGWindowName without an error). Focused
+//!   window capture, the core feature, then stops working.
+//! - Accessibility: needed to read the URL of Firefox-based browsers. Capture only checks it
+//!   silently and never shows a prompt. It is requested only when the user clicks the button in
+//!   Settings.
 //!
-//! API 形状刻意做成跨平台：Windows、Linux 直接 no-op，macOS 调系统接口。
+//! The API is the same on every platform: on Windows and Linux it does nothing, and on macOS it
+//! calls the system APIs.
 
 #[cfg(target_os = "macos")]
 mod macos_impl;
-// 非 macOS 平台（Windows + Linux 等）走同一份 stub：
-// - Windows：Win32 GDI / DWM 直接给所有窗口的 owner pid + title，无 OS-level 屏幕录制权限模型
-// - Linux：xcap 用 X11 / Wayland 拿窗口，亦无统一权限模型
-// 都当作已授权，让上层可以无条件调。
+// Every platform other than macOS (Windows, Linux) uses the same stub:
+// - Windows: Win32 GDI / DWM give every window's owner pid and title; there is no OS-level
+//   screen recording permission.
+// - Linux: xcap reads windows through X11 / Wayland; there is no common permission model either.
+// Both count as granted, so callers can call these functions on any platform.
 #[cfg(not(target_os = "macos"))]
 mod stub_impl {
     pub fn ensure_screen_recording() -> super::ScreenRecordingState {
