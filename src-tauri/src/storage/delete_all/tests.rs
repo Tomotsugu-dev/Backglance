@@ -168,6 +168,30 @@ fn deletes_every_account_database_with_its_side_files() {
 }
 
 #[test]
+fn deletes_side_files_that_appear_while_reading_a_database() {
+    let pc = Computer::new("wal");
+    let db = pc.main_db("data/hindsight.sqlite", json!({}), &[]);
+    // 改成 WAL 模式后关闭连接：最后一个连接关闭时，SQLite 会删掉 -wal 和 -shm。
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch("PRAGMA journal_mode = WAL;")
+        .unwrap();
+    let side_files = [
+        pc.path("data/hindsight.sqlite-wal"),
+        pc.path("data/hindsight.sqlite-shm"),
+    ];
+    assert!(
+        side_files.iter().all(|path| !path.exists()),
+        "前提不成立：关闭连接后附属文件应该已经不在了"
+    );
+
+    assert_eq!(pc.delete(USER_DATA), Vec::<PathBuf>::new());
+
+    assert_gone(&side_files);
+    assert_gone(&[db, pc.path("data")]);
+}
+
+#[test]
 fn deletes_the_folders_and_files_the_app_owns() {
     let pc = Computer::new("app-owned");
     let paths = [

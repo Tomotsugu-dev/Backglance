@@ -24,14 +24,24 @@ pub(super) struct StoredFolders {
 
 /// Scans all data roots and returns main and memory databases across all accounts, including
 /// SQLite companion files.
+///
+/// For each `.sqlite` file, its `-wal`, `-shm`, and `-journal` companion paths are included even
+/// if they do not exist yet, because opening a database read-only in [`read_stored_folders`] can
+/// cause SQLite to create `-wal` and `-shm` files.
 pub(super) fn find_databases(paths: &AppPaths) -> Vec<PathBuf> {
-    paths
-        .data_roots()
-        .into_iter()
-        .flat_map(regular_files_in)
-        .filter(|(_, name)| is_database_file_name(name))
-        .map(|(path, _)| path)
-        .collect()
+    let mut databases = Vec::new();
+    for (path, name) in paths.data_roots().into_iter().flat_map(regular_files_in) {
+        if !is_database_file_name(&name) {
+            continue;
+        }
+        if name.ends_with(".sqlite") {
+            for suffix in SIDE_FILE_SUFFIXES {
+                databases.push(path.with_file_name(format!("{name}{suffix}")));
+            }
+        }
+        databases.push(path);
+    }
+    databases
 }
 
 /// Opens each database read-only to extract screenshot and model directories; unreadable databases
