@@ -3,9 +3,11 @@ import { createPortal } from "react-dom";
 import { Trans, useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { ArrowRight, EyeOff, ImageOff, Plus, X, type LucideIcon } from "lucide-react";
+import { platform } from "@tauri-apps/plugin-os";
 import { Section } from "../../../components/FormLayout/Section";
 import { Row } from "../../../components/FormLayout/Row";
 import { Toggle } from "../../../components/FormControls/Toggle";
+import { Button } from "../../../components/Button/Button";
 import { AppIcon } from "../../../components/AppIcon/AppIcon";
 import { ROUTES } from "../../../config/nav";
 import { useSettings } from "../../../state/settings";
@@ -13,6 +15,14 @@ import { api, type AppGroup } from "../../../api/hindsight";
 import { logError } from "../../../lib/logger";
 import { buildAppSuggestions, filterAppSuggestions, SUGGEST_MAX } from "../../../lib/appSuggest";
 import styles from "./PrivacyTab.module.css";
+
+function detectMacOS(): boolean {
+  try {
+    return platform() === "macos";
+  } catch {
+    return false;
+  }
+}
 
 interface KeywordEditorProps {
   value: string[];
@@ -232,7 +242,47 @@ function Tier({ icon: Icon, title, description, children }: TierProps) {
 export default function PrivacyTab() {
   const { t } = useTranslation();
   const { settings, update } = useSettings();
+  const isMac = detectMacOS();
+  const [axGranted, setAxGranted] = useState<boolean | null>(null);
+  const [axError, setAxError] = useState(false);
+
+  useEffect(() => {
+    if (!isMac) return;
+    let cancelled = false;
+    const refresh = () => {
+      api
+        .getAccessibilityPermission()
+        .then((granted) => {
+          if (!cancelled) {
+            setAxGranted(granted);
+            if (granted) setAxError(false);
+          }
+        })
+        .catch((err) => {
+          logError("privacy.axCheck", err);
+        });
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", refresh);
+    };
+  }, [isMac]);
+
   if (!settings) return null;
+
+  const handleOpenAxSettings = async () => {
+    setAxError(false);
+    try {
+      await api.openAccessibilitySettings();
+      const granted = await api.getAccessibilityPermission();
+      setAxGranted(granted);
+    } catch (err) {
+      logError("privacy.openAxSettings", err);
+      setAxError(true);
+    }
+  };
 
   const urlList = settings.privacyUrlKeywords ?? [];
   const appList = settings.privacyAppKeywords ?? [];
@@ -292,6 +342,38 @@ export default function PrivacyTab() {
               onChange={(v) => update({ recordBrowserHost: v })}
             />
           </Row>
+          {isMac && (
+            <Row
+              label={t("settings.privacy.browser.firefoxAccessLabel")}
+              description={t("settings.privacy.browser.firefoxAccessInfo")}
+            >
+              <div className={styles.accessWrap}>
+                <div className={styles.accessControl}>
+                  {axGranted !== null && (
+                    <span
+                      className={`${styles.accessPill} ${
+                        axGranted ? styles.accessGranted : styles.accessMissing
+                      }`}
+                    >
+                      {axGranted
+                        ? t("settings.privacy.browser.firefoxAccessGranted")
+                        : t("settings.privacy.browser.firefoxAccessMissing")}
+                    </span>
+                  )}
+                  {axGranted !== true && (
+                    <Button variant="soft" size="sm" onClick={() => void handleOpenAxSettings()}>
+                      {t("settings.privacy.browser.firefoxAccessOpen")}
+                    </Button>
+                  )}
+                </div>
+                {axError && (
+                  <p className={styles.accessError}>
+                    {t("settings.privacy.browser.firefoxAccessOpenFailed")}
+                  </p>
+                )}
+              </div>
+            </Row>
+          )}
         </Section>
 
         <Section title={t("settings.privacy.app.title")} info={t("settings.privacy.app.info")}>

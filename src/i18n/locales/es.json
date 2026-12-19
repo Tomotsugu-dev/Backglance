@@ -520,7 +520,13 @@
         "addLabel": "Añadir fragmento de URL",
         "placeholder": "p. ej. /login",
         "hostLabel": "Registrar los dominios de los sitios",
-        "hostInfo": "Registra los dominios de los sitios que visitas (p. ej. github.com), para las estadísticas por sitio."
+        "hostInfo": "Registra los dominios de los sitios que visitas (p. ej. github.com), para las estadísticas por sitio.",
+        "firefoxAccessLabel": "Acceso de Accesibilidad para Firefox",
+        "firefoxAccessInfo": "En macOS es necesario para leer las URL en Firefox, Zen Browser, LibreWolf, Waterfox, Floorp y Tor Browser. Safari y los navegadores Chromium usan el permiso de Automatización.",
+        "firefoxAccessGranted": "Concedido",
+        "firefoxAccessMissing": "Sin permiso",
+        "firefoxAccessOpen": "Abrir Ajustes del Sistema",
+        "firefoxAccessOpenFailed": "No se pudieron abrir los Ajustes del Sistema. Ve manualmente a Ajustes del Sistema · Privacidad y seguridad · Accesibilidad."
       },
       "app": {
         "title": "Filtro de aplicaciones",
@@ -825,8 +831,8 @@
     "sites": {
       "title": "Por sitio",
       "unknown": "Sitios no identificados",
-      "unknownHint": "Registros anteriores a la actualización, navegadores sin acceso a la barra de direcciones o configuraciones sin soporte, como Firefox / Linux",
-      "noHost": "No se identificó ningún sitio en este periodo: los registros anteriores a la actualización no tienen dominio; leer la barra de direcciones requiere permiso (macOS: Ajustes del Sistema · Privacidad y seguridad · Automatización); Firefox y Linux aún no son compatibles."
+      "unknownHint": "Registros anteriores a la actualización, navegadores sin acceso a la barra de direcciones o configuraciones sin soporte, como Linux",
+      "noHost": "No se identificó ningún sitio en este periodo: los registros anteriores a la actualización no tienen dominio; leer la barra de direcciones requiere permiso en macOS (Automatización para Safari/Chromium y Accesibilidad para navegadores basados en Firefox); Linux aún no es compatible."
     }
   },
   "today": {
@@ -1106,7 +1112,7 @@
         "willDelete": "En este dispositivo se eliminará {{data}}.",
         "everyDevice": "Tus otros dispositivos sincronizados también eliminan sus registros. (Esta acción no se puede deshacer.)",
         "siteLimit": "Los registros antiguos sin dominio no se pueden eliminar.",
-        "sitePermission": "En macOS, permítelo en Automatización para reconocer los sitios. En Firefox y en Linux no se reconocen y se registran como siempre.",
+        "sitePermission": "En macOS, permítelo en Automatización (Safari/Chromium) o Accesibilidad (navegadores basados en Firefox) para reconocer los sitios. En Linux no se reconocen y se registran como siempre.",
         "waitForSync": "Si hay una sincronización en curso, la eliminación empieza cuando termine. Puede tardar un poco.",
         "saveFailed": "No se pudo guardar: {{error}}",
         "purgeFailed": "Ya no se registra, pero los datos antiguos no se eliminaron del todo: {{error}}",

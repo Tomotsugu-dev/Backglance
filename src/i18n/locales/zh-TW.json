@@ -520,7 +520,13 @@
         "addLabel": "新增 URL 字尾",
         "placeholder": "如 /login",
         "hostLabel": "記錄網站網域",
-        "hostInfo": "記錄造訪的網站網域（如 github.com），用於按網站統計。"
+        "hostInfo": "記錄造訪的網站網域（如 github.com），用於按網站統計。",
+        "firefoxAccessLabel": "Firefox 輔助使用權限",
+        "firefoxAccessInfo": "在 macOS 上讀取 Firefox、Zen Browser、LibreWolf、Waterfox、Floorp 與 Tor Browser 的網址需要此權限；Safari 與 Chromium 系瀏覽器則使用「自動化」權限。",
+        "firefoxAccessGranted": "已授權",
+        "firefoxAccessMissing": "未授權",
+        "firefoxAccessOpen": "開啟系統設定",
+        "firefoxAccessOpenFailed": "無法開啟系統設定，請手動前往「系統設定 → 隱私權與安全性 → 輔助使用」授權。"
       },
       "app": {
         "title": "應用程式過濾",
@@ -825,8 +831,8 @@
     "sites": {
       "title": "按網站",
       "unknown": "未識別網站",
-      "unknownHint": "升級前的記錄、未授權讀取位址列，或 Firefox / Linux 等暫不支援讀取網址的情況",
-      "noHost": "這段時間沒有辨識出網站：升級前的記錄不含網域；讀取位址列需要授權（macOS：系統設定 · 隱私權與安全性 · 自動化）；Firefox 與 Linux 暫不支援。"
+      "unknownHint": "升級前的記錄、未授權讀取位址列，或 Linux 等暫不支援讀取網址的情況",
+      "noHost": "這段時間沒有辨識出網站：升級前的記錄不含網域；在 macOS 上讀取位址列需要授權（Safari / Chromium 系在「自動化」授權，Firefox 系在「輔助使用」授權）；Linux 暫不支援。"
     }
   },
   "today": {
@@ -1104,7 +1110,7 @@
         "willDelete": "本機{{data}}會被刪掉。",
         "everyDevice": "同步的其他裝置也會刪掉。（此操作無法復原）",
         "siteLimit": "沒存網域的舊記錄刪不掉。",
-        "sitePermission": "macOS 要在「自動化」裡授權才認得出網站；Firefox 和 Linux 認不出，會照常記錄。",
+        "sitePermission": "macOS 需在「自動化」（Safari / Chromium）或「輔助使用」（Firefox 系）裡授權才認得出網站；Linux 認不出，會照常記錄。",
         "waitForSync": "正在同步的話，要等同步結束再刪，可能要一會兒。",
         "saveFailed": "沒能儲存：{{error}}",
         "purgeFailed": "已停止記錄，但舊資料沒有刪完：{{error}}",

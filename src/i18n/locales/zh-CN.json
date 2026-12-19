@@ -520,7 +520,13 @@
         "addLabel": "添加 URL 后缀",
         "placeholder": "如 /login",
         "hostLabel": "记录网站域名",
-        "hostInfo": "记录访问的网站域名（如 github.com），用于按网站统计。"
+        "hostInfo": "记录访问的网站域名（如 github.com），用于按网站统计。",
+        "firefoxAccessLabel": "Firefox 辅助功能权限",
+        "firefoxAccessInfo": "在 macOS 上读取 Firefox、Zen Browser、LibreWolf、Waterfox、Floorp 和 Tor Browser 的网页地址需要此权限；Safari 与 Chromium 系浏览器使用「自动化」权限。",
+        "firefoxAccessGranted": "已授权",
+        "firefoxAccessMissing": "未授权",
+        "firefoxAccessOpen": "打开系统设置",
+        "firefoxAccessOpenFailed": "无法打开系统设置，请手动前往「系统设置 → 隐私与安全性 → 辅助功能」授权。"
       },
       "app": {
         "title": "应用过滤",
@@ -825,8 +831,8 @@
     "sites": {
       "title": "按网站",
       "unknown": "未识别网站",
-      "unknownHint": "升级前的记录、未授权读取地址栏，或 Firefox / Linux 等暂不支持读取网址的情况",
-      "noHost": "这段时间没有识别出网站：升级前的记录不含域名；读取地址栏需要授权（macOS：系统设置 · 隐私与安全性 · 自动化）；Firefox 与 Linux 暂不支持。"
+      "unknownHint": "升级前的记录、未授权读取地址栏，或 Linux 等暂不支持读取网址的情况",
+      "noHost": "这段时间没有识别出网站：升级前的记录不含域名；在 macOS 上读取地址栏需要授权（Safari / Chromium 系在「自动化」中授权，Firefox 系在「辅助功能」中授权）；Linux 暂不支持。"
     }
   },
   "today": {
@@ -1104,7 +1110,7 @@
         "willDelete": "本机{{data}}会被删掉。",
         "everyDevice": "同步的其他设备也会删掉。（此操作不可恢复）",
         "siteLimit": "没存域名的旧记录删不掉。",
-        "sitePermission": "macOS 要在「自动化」里授权才认得出网站；Firefox 和 Linux 认不出，会照常记录。",
+        "sitePermission": "macOS 需在「自动化」（Safari / Chromium）或「辅助功能」（Firefox 系）里授权才认得出网站；Linux 认不出，会照常记录。",
         "waitForSync": "正在同步的话，要等同步结束再删，可能要一会儿。",
         "saveFailed": "没能保存：{{error}}",
         "purgeFailed": "已停止记录，但旧数据没有删完：{{error}}",

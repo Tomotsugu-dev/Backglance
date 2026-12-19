@@ -10,7 +10,9 @@
         "brave.exe", "brave browser", "brave-browser",
         "chrome", "chrome.exe", "google chrome", "google-chrome",
         "chromium", "chromium-browser",
-        "firefox.exe", "firefox", "org.mozilla.firefox",
+        "firefox.exe", "firefox", "firefox developer edition", "firefox nightly", "firefox-esr", "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition",
+        "floorp.exe", "floorp", "one.ablaze.floorp",
+        "librewolf.exe", "librewolf", "io.gitlab.librewolf-community",
         "msedge.exe", "microsoft edge", "microsoft-edge",
         "opera.exe", "opera",
         "operagx.exe",
@@ -19,7 +21,8 @@
         "sogouexplorer",
         "tor browser.exe", "tor browser",
         "vivaldi.exe", "vivaldi",
-        "zen"
+        "waterfox.exe", "waterfox", "net.waterfox.waterfox",
+        "zen", "zen.exe", "zen browser", "zen-browser", "app.zen_browser.zen"
       ]
     },
     {

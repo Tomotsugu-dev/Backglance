@@ -118,6 +118,10 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = ["CA
 # 系统 Vision framework OCR(ANE)——macOS 原生引擎,零模型下载、零 onnxruntime 依赖
 objc2-vision = "0.3"
 screencapturekit = { version = "2.1", features = ["macos_14_0"] }
+# CoreFoundation C bindings for macOS Accessibility (AXUIElement) Firefox URL capture and
+# Accessibility permission checks. Already in Cargo.lock via core-graphics/xcap, so nothing new
+# is compiled.
+core-foundation-sys = "0.8"
 
 # Unix（Linux + macOS）：子进程保护用 setpgid + （Linux）prctl PDEATHSIG
 [target.'cfg(unix)'.dependencies]

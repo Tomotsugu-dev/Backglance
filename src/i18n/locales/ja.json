@@ -520,7 +520,13 @@
         "addLabel": "URL の一部を追加",
         "placeholder": "例: /login",
         "hostLabel": "サイトのドメインを記録",
-        "hostInfo": "アクセスしたサイトのドメイン（例: github.com）を記録し、サイト別の統計に使います。"
+        "hostInfo": "アクセスしたサイトのドメイン（例: github.com）を記録し、サイト別の統計に使います。",
+        "firefoxAccessLabel": "Firefox アクセシビリティ権限",
+        "firefoxAccessInfo": "macOS で Firefox、Zen Browser、LibreWolf、Waterfox、Floorp、Tor Browser の URL を読み取るにはこの権限が必要です。Safari と Chromium 系ブラウザは「オートメーション」権限を使用します。",
+        "firefoxAccessGranted": "許可済み",
+        "firefoxAccessMissing": "未許可",
+        "firefoxAccessOpen": "システム設定を開く",
+        "firefoxAccessOpenFailed": "システム設定を開けませんでした。「システム設定 → プライバシーとセキュリティ → アクセシビリティ」を手動で開いてください。"
       },
       "app": {
         "title": "アプリフィルター",
@@ -825,8 +831,8 @@
     "sites": {
       "title": "サイト別",
       "unknown": "不明なサイト",
-      "unknownHint": "アップデート前の記録、アドレスバーを読み取る許可がない場合、または Firefox / Linux など未対応の環境",
-      "noHost": "この期間はサイトを特定できませんでした。アップデート前の記録にはドメインがなく、アドレスバーの読み取りには許可が必要です（macOS: システム設定 · プライバシーとセキュリティ · オートメーション）。Firefox と Linux は現在未対応です。"
+      "unknownHint": "アップデート前の記録、アドレスバーを読み取る許可がない場合、または Linux など未対応の環境",
+      "noHost": "この期間はサイトを特定できませんでした。アップデート前の記録にはドメインがなく、macOS でアドレスバーを読み取るには権限が必要です（Safari / Chromium 系は「オートメーション」、Firefox 系は「アクセシビリティ」）。Linux は現在未対応です。"
     }
   },
   "today": {
@@ -1104,7 +1110,7 @@
         "willDelete": "このデバイスの{{data}}を削除します。",
         "everyDevice": "同期している他のデバイスでも削除します。（この操作は元に戻せません）",
         "siteLimit": "ドメインのない古い記録は削除できません。",
-        "sitePermission": "macOS では「オートメーション」で許可しないとサイトを見分けられません。Firefox と Linux では見分けられず、通常どおり記録します。",
+        "sitePermission": "macOS では「オートメーション」（Safari / Chromium）または「アクセシビリティ」（Firefox 系）で許可しないとサイトを見分けられません。Linux では見分けられず、通常どおり記録します。",
         "waitForSync": "同期中なら、終わってから削除します。しばらくかかることがあります。",
         "saveFailed": "保存できませんでした：{{error}}",
         "purgeFailed": "記録は止めましたが、古いデータを削除しきれませんでした：{{error}}",

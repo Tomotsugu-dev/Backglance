@@ -4,7 +4,12 @@
   "aliases": [
     { "canonical": "Google Chrome",        "names": ["chrome", "chrome.exe", "Google Chrome", "google-chrome", "Google Chrome Helper", "Google Chrome Helper (GPU)", "Google Chrome Helper (Renderer)", "Google Chrome Helper (Plugin)", "Google Chrome Helper (Alerts)"] },
     { "canonical": "Microsoft Edge",       "names": ["msedge.exe", "Microsoft Edge", "microsoft-edge", "Microsoft Edge Helper", "Microsoft Edge Helper (GPU)", "Microsoft Edge Helper (Renderer)", "msedgewebview2.exe", "Microsoft Edge WebView2"] },
-    { "canonical": "Firefox",              "names": ["firefox", "firefox.exe", "Firefox", "org.mozilla.firefox"] },
+    { "canonical": "Firefox",              "names": ["firefox", "firefox.exe", "Firefox", "org.mozilla.firefox", "firefox-esr"] },
+    { "canonical": "Zen Browser",          "names": ["zen", "zen.exe", "Zen", "Zen Browser", "zen-browser", "app.zen_browser.zen"] },
+    { "canonical": "LibreWolf",            "names": ["librewolf", "librewolf.exe", "LibreWolf", "io.gitlab.librewolf-community"] },
+    { "canonical": "Waterfox",             "names": ["waterfox", "waterfox.exe", "Waterfox", "net.waterfox.waterfox"] },
+    { "canonical": "Floorp",               "names": ["floorp", "floorp.exe", "Floorp", "one.ablaze.floorp"] },
+    { "canonical": "Tor Browser",          "names": ["tor browser", "Tor Browser", "tor browser.exe", "Tor Browser.exe"] },
     { "canonical": "Chromium",             "names": ["chromium", "chromium-browser"] },
     { "canonical": "Safari",               "names": ["Safari"] },
     { "canonical": "Arc",                  "names": ["arc", "arc.exe", "Arc"] },

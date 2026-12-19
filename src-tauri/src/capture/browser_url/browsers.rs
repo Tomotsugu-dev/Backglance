@@ -9,6 +9,35 @@ pub(crate) fn name_has_word(app_name_lower: &str, needle: &str) -> bool {
         .any(|tok| tok == needle)
 }
 
+/// Returns `true` when `app_name` identifies Firefox or a Gecko-based browser.
+///
+/// Covers official Firefox channels (Release / Developer Edition / Nightly / Beta / ESR) and major
+/// Gecko forks (Zen Browser, LibreWolf, Waterfox, Floorp, Tor Browser).
+///
+/// Short names like `"zen"` / `"zen.exe"` are matched exactly rather than via substring to avoid
+/// false positives on `"ZenlessZoneZero.exe"`, `"Zen Pinball"`, `"Citizen"`, `"Frozen"`, or
+/// `"Ryzen Master"`.
+pub(crate) fn is_gecko_browser(app_name: &str) -> bool {
+    let s = app_name.trim().to_lowercase();
+    if s.contains("firefox")
+        || s.contains("librewolf")
+        || s.contains("waterfox")
+        || s.contains("floorp")
+        || s.contains("tor browser")
+        || s.contains("torbrowser")
+        || s.contains("zen-browser")
+        || s.contains("zen_browser")
+        || s.contains("zen browser")
+        || s.contains("zen-twilight")
+        || s.contains("zen twilight")
+        || s.contains("zen-beta")
+        || s.contains("zen-alpha")
+    {
+        return true;
+    }
+    matches!(s.as_str(), "zen" | "zen.exe")
+}
+
 /// 该应用是不是浏览器（基于进程名 / app_name 粗判）。
 /// 非浏览器就不要花平台调用的钱。
 ///
@@ -17,17 +46,16 @@ pub(crate) fn name_has_word(app_name_lower: &str, needle: &str) -> bool {
 /// 自动化授权弹窗；Windows 每 tick 白跑最多 ~4s 的 UIA 扫描。
 /// 所以短而泛的词（edge / opera / arc）必须按独立词匹配，不能裸 contains。
 pub fn is_browser_app(app_name: &str) -> bool {
+    if is_gecko_browser(app_name) {
+        return true;
+    }
     let s = app_name.to_lowercase();
     // 长且无歧义的名字子串匹配即可（覆盖 chrome.exe / Chromium / Brave Browser 等）
     if s.contains("chrome")
         || s.contains("msedge")
-        || s.contains("firefox")
         || s.contains("brave")
         || s.contains("vivaldi")
         || s.contains("safari")
-        || s.contains("zen-browser")
-        || s.contains("librewolf")
-        || s.contains("waterfox")
     {
         return true;
     }
@@ -67,5 +95,66 @@ mod tests {
         assert!(is_browser_app("Microsoft Edge"));
         assert!(is_browser_app("msedge.exe"));
         assert!(is_browser_app("Opera GX"));
+    }
+
+    #[test]
+    fn gecko_browsers_match() {
+        for name in [
+            "Firefox",
+            "firefox.exe",
+            "org.mozilla.firefox",
+            "Firefox Developer Edition",
+            "Firefox Nightly",
+            "firefox-esr",
+            "Zen",
+            "zen.exe",
+            "Zen Browser",
+            "zen-browser",
+            "app.zen_browser.zen",
+            "Zen Twilight",
+            "LibreWolf",
+            "librewolf.exe",
+            "Waterfox",
+            "waterfox.exe",
+            "Floorp",
+            "floorp.exe",
+            "Tor Browser",
+            "tor browser.exe",
+        ] {
+            assert!(is_gecko_browser(name), "{name} should be Gecko");
+            assert!(is_browser_app(name), "{name} should be a browser");
+        }
+    }
+
+    #[test]
+    fn gecko_excludes_false_positives_and_non_gecko_browsers() {
+        for non_browser in [
+            "ZenlessZoneZero.exe",
+            "Zen Pinball",
+            "Citizen",
+            "Frozen",
+            "Ryzen Master",
+            "Tor",
+        ] {
+            assert!(
+                !is_gecko_browser(non_browser),
+                "{non_browser} must not match Gecko"
+            );
+            assert!(
+                !is_browser_app(non_browser),
+                "{non_browser} must not match browser"
+            );
+        }
+
+        for other_browser in ["Google Chrome", "Safari", "Microsoft Edge"] {
+            assert!(
+                !is_gecko_browser(other_browser),
+                "{other_browser} is not Gecko"
+            );
+            assert!(
+                is_browser_app(other_browser),
+                "{other_browser} is still a browser"
+            );
+        }
     }
 }
