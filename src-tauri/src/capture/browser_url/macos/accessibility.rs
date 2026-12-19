@@ -223,13 +223,39 @@ pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
     }
     set_ax_timeout(win.0);
 
+    collect_candidates(win).choose()
+}
+
+/// 遍历辅助功能树时找到的候选网址。
+#[derive(Default)]
+struct Candidates {
+    /// 地址栏里的网址
+    urlbar: Option<String>,
+    /// 工具栏里第一个能解析成网址的文本框
+    toolbar: Option<String>,
+    /// 网页文档（`AXWebArea`）的网址，按遍历顺序
+    pages: Vec<String>,
+}
+
+impl Candidates {
+    /// 地址栏优先，其次是工具栏里的文本框，最后从网页文档里挑。
+    fn choose(self) -> Option<String> {
+        self.urlbar
+            .or(self.toolbar)
+            .or_else(|| pick_page_url(&self.pages))
+    }
+}
+
+/// 从窗口 `win` 开始广度优先遍历辅助功能树，收集候选网址。
+///
+/// 找到地址栏就停；走满节点数或时间预算也停。
+fn collect_candidates(win: CfRef) -> Candidates {
     let started = Instant::now();
     let mut visited = 0usize;
     let mut queue = VecDeque::new();
     queue.push_back((win, 0usize, false));
 
-    let mut toolbar_fallback: Option<String> = None;
-    let mut web_area_urls: Vec<String> = Vec::new();
+    let mut found = Candidates::default();
 
     while let Some((el, depth, in_toolbar)) = queue.pop_front() {
         if visited >= AX_MAX_NODES || started.elapsed() >= AX_TIME_BUDGET {
@@ -243,7 +269,7 @@ pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
             let is_browser_doc = url.as_deref().is_some_and(is_main_window_document);
             if !is_browser_doc {
                 if let Some(url) = url {
-                    web_area_urls.push(url);
+                    found.pages.push(url);
                 }
                 // Never descend into web page DOM nodes, iframes, or DevTools documents.
                 continue;
@@ -258,13 +284,14 @@ pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
             if dom_id.as_deref() == Some(URLBAR_ID) {
                 if let Some(val) = ax_copy_string(el.0, "AXValue") {
                     if let Some(url) = normalize_url(&val) {
-                        return Some(url);
+                        found.urlbar = Some(url);
+                        break;
                     }
                 }
-            } else if in_toolbar && toolbar_fallback.is_none() {
+            } else if in_toolbar && found.toolbar.is_none() {
                 if let Some(val) = ax_copy_string(el.0, "AXValue") {
                     if let Some(url) = normalize_url(&val) {
-                        toolbar_fallback = Some(url);
+                        found.toolbar = Some(url);
                     }
                 }
             }
@@ -278,12 +305,51 @@ pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
         }
     }
 
-    toolbar_fallback.or_else(|| pick_page_url(&web_area_urls))
+    found
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn urls(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn urlbar_comes_first() {
+        let found = Candidates {
+            urlbar: Some("https://urlbar.example/".into()),
+            toolbar: Some("https://toolbar.example/".into()),
+            pages: urls(&["https://page.example/"]),
+        };
+        assert_eq!(found.choose().as_deref(), Some("https://urlbar.example/"));
+    }
+
+    #[test]
+    fn toolbar_comes_before_pages() {
+        let found = Candidates {
+            urlbar: None,
+            toolbar: Some("https://toolbar.example/".into()),
+            pages: urls(&["https://page.example/"]),
+        };
+        assert_eq!(found.choose().as_deref(), Some("https://toolbar.example/"));
+    }
+
+    /// 只剩网页文档时，跳过 Firefox 自己的界面文档
+    #[test]
+    fn pages_skip_firefox_ui_documents() {
+        let found = Candidates {
+            urlbar: None,
+            toolbar: None,
+            pages: urls(&[
+                "chrome://browser/content/browser.xhtml",
+                "https://page.example/",
+            ]),
+        };
+        assert_eq!(found.choose().as_deref(), Some("https://page.example/"));
+        assert_eq!(Candidates::default().choose(), None);
+    }
 
     /// Manual smoke test (ignored by default and not run in CI): reads the URL from the focused
     /// Firefox/Gecko window using macOS Accessibility.
