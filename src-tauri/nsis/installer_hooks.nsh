@@ -95,6 +95,30 @@
     DetailPrint "Stopping hindsight.exe before uninstall..."
     nsExec::Exec '"taskkill" /F /IM hindsight.exe /T'
     Sleep 1000
+
+    ; 按确认页的勾选删数据（勾选框在 installer.nsi 的 un.ConfirmShow）：运行本软件，让它
+    ; 自己找全再删。卸载程序读不了数据库，截图和模型放在哪只有软件知道。
+    ; 必须在删程序文件之前，删完就没有 hindsight.exe 了。
+    ; 退出码：0 全删掉了；1 有东西没删掉，清单在临时文件夹；其他是没能运行。
+    StrCpy $1 ""
+    ${If} $DeleteUserDataCheckboxState = 1
+        StrCpy $1 "$1 --delete-user-data"
+    ${EndIf}
+    ${If} $DeleteAiModelsCheckboxState = 1
+        StrCpy $1 "$1 --delete-ai-models"
+    ${EndIf}
+    ${If} $1 != ""
+        DetailPrint "Deleting data..."
+        StrCpy $0 2
+        ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe"$1' $0
+        ${If} $0 = 1
+            MessageBox MB_OK|MB_ICONEXCLAMATION \
+                "Some data could not be deleted. The list is in $TEMP\Backglance-leftovers.txt." \
+                /SD IDOK
+        ${ElseIf} $0 <> 0
+            MessageBox MB_OK|MB_ICONEXCLAMATION "Backglance could not delete its data." /SD IDOK
+        ${EndIf}
+    ${EndIf}
 !macroend
 
 ; After the uninstall has deleted the program files, registry entries and shortcuts.
@@ -104,18 +128,4 @@
     ${If} $UpdateMode <> 1
         DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${OLD_NAME}"
     ${EndIf}
-
-    ; Asks whether to delete the user data too.
-    ; - SetShellVarContext current makes $APPDATA the current user's AppData\Roaming. In a
-    ;   perMachine install, SHCTX is all_users by default and $APPDATA would be ProgramData.
-    ; - /SD IDNO answers No in a silent uninstall, so data is never deleted without asking.
-    ; - Yes deletes %APPDATA%\hindsight with RMDir /r.
-    SetShellVarContext current
-    MessageBox MB_YESNO|MB_ICONQUESTION \
-        "Also delete all user data (database, screenshots, login info)?$\n$\nThis cannot be undone." \
-        /SD IDNO IDYES delete_user_data
-    Goto skip_user_data
-    delete_user_data:
-        RMDir /r "$APPDATA\hindsight"
-    skip_user_data:
 !macroend

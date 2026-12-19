@@ -51,6 +51,10 @@ pub fn run() {
                 .and_then(|s| s.parse().ok());
             ai::ocr_worker::run_worker(fast, parent_pid);
         }
+        // Invoked by the uninstaller with cleanup flags: delete selected data and exit without opening a window.
+        if let Some(scope) = storage::delete_all::DeleteScope::from_args(&argv) {
+            std::process::exit(storage::delete_all::run_for_uninstaller(scope));
+        }
     }
 
     // 默认开 hindsight=info（用户可用 RUST_LOG 覆盖）。隐私命中 / 同步错误 / 启动信息

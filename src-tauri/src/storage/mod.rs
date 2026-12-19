@@ -15,6 +15,7 @@
 //! monomorphization it is the same code. Its only purpose is to keep the noise out of SQL calls.
 
 pub mod connection;
+pub mod delete_all;
 pub mod downgrade_guard;
 pub mod migrations;
 pub mod pool;
@@ -36,16 +37,10 @@ impl<T> SqliteResultExt<T> for rusqlite::Result<T> {
     }
 }
 
-/// 当下时刻的 RFC3339 字符串，**强制 UTC**（`+00:00` 尾巴）。
+/// Returns the current timestamp in UTC RFC 3339 format (`+00:00`).
 ///
-/// 所有写到 DB `updated_at` / `created_at` 之类字段的"现在时刻"都应走这里。
-/// 跨设备 sync 的 LWW 用字符串字典序比较 updated_at，**只有所有写入点都用同一时区
-/// 才能保证字典序与时间序一致**。历史上 [`crate::repo::activities::insert_new`]
-/// 误用 `captured_at.to_rfc3339()`（local TZ，`+09:00` 等）触发了"JST 凌晨字典序
-/// 反转 → 对端 mirror stuck unsealed"的 bug（见 commit `ea7399b`）。
-///
-/// 不替换"未来时刻"表达式（如 `Utc::now() + Duration::hours(24)`）—— 那些 token
-/// expiry / retry backoff 用例与本助手语义不重合。
+/// Use this for persisted `created_at` / `updated_at` columns: cross-device sync
+/// compares timestamps lexicographically, so mixed local timezones break ordering.
 pub fn utc_now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339()
 }

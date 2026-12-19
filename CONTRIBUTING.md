@@ -41,7 +41,9 @@ Follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/):
 `ui` or `capture`. For example: `refactor(sync): stop publishing app_categories.json`.
 
 The body is optional. It says what was wrong or missing before the change, such
-as a bug, a feature users needed, or a slow step. The diff shows what changed.
+as a bug, a feature users needed, or a slow step. It also says what works
+differently after the change. It does not say how the code changed: the diff
+shows that.
 
 ## Language and comments
 

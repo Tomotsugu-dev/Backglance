@@ -10,7 +10,10 @@ import {
 import { api, type DeviceRow } from "../api/hindsight";
 import { logError } from "../lib/logger";
 import { DEVICE_SELECTED_KEY } from "./deviceFilterKey";
+import { normalizeSelection, resolveDeviceId, type DeviceFilterValue } from "./deviceSelection";
 import { getUiState, setUiState } from "./uiState";
+
+export type { DeviceFilterValue };
 
 export interface Device {
   id: string;
@@ -23,8 +26,6 @@ export interface Device {
   /** 这台设备的版本太旧，要更新（ADR-0024） */
   outdated: boolean;
 }
-
-export type DeviceFilterValue = string | "all";
 
 interface DeviceFilterState {
   devices: Device[];
@@ -82,28 +83,13 @@ export function DeviceFilterProvider({ children }: { children: ReactNode }) {
     setUiState(DEVICE_SELECTED_KEY, id);
   }, []);
 
-  // 兼容老的 "self" 字面值：第一次加载到真实 selfId 后把 "self" 替换为真实 UUID
+  // 设备列表变了就按规则整理存的选择，规则见 deviceSelection.ts
   useEffect(() => {
-    if (selected === "self" && selfId) {
-      setSelected(selfId);
-    }
-  }, [selected, selfId, setSelected]);
+    const next = normalizeSelection(selected, devices);
+    if (next !== selected) setSelected(next);
+  }, [devices, selected, setSelected]);
 
-  // selected 指向已不存在的设备 → 回落到 self
-  useEffect(() => {
-    if (devices.length === 0) return;
-    if (selected === "all") return;
-    if (selected === "self") return; // 等下一轮 useEffect 替换
-    if (!devices.some((d) => d.id === selected) && selfId) {
-      setSelected(selfId);
-    }
-  }, [devices, selected, selfId, setSelected]);
-
-  const selectedDeviceId = useMemo(() => {
-    if (selected === "all") return undefined;
-    if (selected === "self") return selfId ?? undefined;
-    return selected;
-  }, [selected, selfId]);
+  const selectedDeviceId = useMemo(() => resolveDeviceId(selected, devices), [selected, devices]);
 
   const renameSelf = useCallback((newName: string) => {
     const trimmed = newName.trim();
