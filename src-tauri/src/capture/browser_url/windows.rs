@@ -17,14 +17,14 @@
 //!
 //! 性能：UIA 偶尔卡 ~300ms。
 
-use super::browsers::is_gecko_browser;
+use super::browsers::BrowserKind;
 use super::url::{normalize_url, pick_best_document_url};
 use crate::capture::focus::WindowInfo;
 
 /// 同步阻塞：从前台窗口抠 URL。前台已经换成别的进程时返回 None。
 pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
     let expected_pid = window.pid;
-    let is_gecko = is_gecko_browser(&window.app_name);
+    let is_gecko = BrowserKind::from_app_name(&window.app_name) == Some(BrowserKind::Gecko);
     // catch_unwind 防 COM 异常一路把进程带崩
     std::panic::catch_unwind(move || get_url_via_uiautomation(expected_pid, is_gecko))
         .ok()

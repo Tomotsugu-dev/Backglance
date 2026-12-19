@@ -26,7 +26,7 @@
 
 use std::process::Command;
 
-use super::browsers::is_gecko_browser;
+use super::browsers::BrowserKind;
 use super::url::normalize_url;
 use crate::capture::focus::WindowInfo;
 
@@ -34,29 +34,9 @@ mod accessibility;
 
 const OSASCRIPT: &str = "/usr/bin/osascript";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BrowserKind {
-    Safari,
-    Chromium,
-    Gecko,
-}
-
-fn classify_browser(app_name: &str) -> Option<BrowserKind> {
-    let lower = app_name.to_lowercase();
-    if lower.contains("safari") {
-        Some(BrowserKind::Safari)
-    } else if is_chromium_macos(&lower) {
-        Some(BrowserKind::Chromium)
-    } else if is_gecko_browser(app_name) {
-        Some(BrowserKind::Gecko)
-    } else {
-        None
-    }
-}
-
 /// 同步阻塞：按窗口的应用名选脚本，调 osascript 拿 URL；Firefox / Gecko 改走 Accessibility。
 pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
-    match classify_browser(&window.app_name)? {
+    match BrowserKind::from_app_name(&window.app_name)? {
         BrowserKind::Gecko => accessibility::read_url_via_ax(window),
         BrowserKind::Safari | BrowserKind::Chromium => {
             let script = build_script(&window.app_name)?;
@@ -80,7 +60,7 @@ pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
 fn build_script(app_name: &str) -> Option<String> {
     let lower = app_name.to_lowercase();
 
-    match classify_browser(app_name)? {
+    match BrowserKind::from_app_name(app_name)? {
         // Safari（含 Safari Technology Preview）
         BrowserKind::Safari => {
             let target = if lower.contains("technology preview") {
@@ -101,18 +81,6 @@ fn build_script(app_name: &str) -> Option<String> {
         // Firefox 系不走 AppleScript
         BrowserKind::Gecko => None,
     }
-}
-
-fn is_chromium_macos(lower: &str) -> bool {
-    // 短词（edge/opera/arc）按独立词匹配，同 is_browser_app 的理由：
-    // 对误判的 app 发 AppleScript 会触发自动化授权弹窗 + 每 tick 白跑 osascript
-    lower.contains("chrome")
-        || lower.contains("chromium")
-        || lower.contains("brave")
-        || lower.contains("vivaldi")
-        || ["edge", "opera", "arc"]
-            .iter()
-            .any(|w| super::browsers::name_has_word(lower, w))
 }
 
 /// AppleScript 字面量转义：反斜杠和双引号。
@@ -169,7 +137,11 @@ mod tests {
             "Floorp",
             "Tor Browser",
         ] {
-            assert_eq!(classify_browser(name), Some(BrowserKind::Gecko), "{name}");
+            assert_eq!(
+                BrowserKind::from_app_name(name),
+                Some(BrowserKind::Gecko),
+                "{name}"
+            );
             assert!(
                 build_script(name).is_none(),
                 "{name} must not use AppleScript"
@@ -185,8 +157,8 @@ mod tests {
 
     #[test]
     fn 非浏览器返回_none() {
-        assert_eq!(classify_browser("Slack"), None);
-        assert_eq!(classify_browser("Code"), None);
+        assert_eq!(BrowserKind::from_app_name("Slack"), None);
+        assert_eq!(BrowserKind::from_app_name("Code"), None);
         assert!(build_script("Slack").is_none());
         assert!(build_script("Code").is_none());
     }

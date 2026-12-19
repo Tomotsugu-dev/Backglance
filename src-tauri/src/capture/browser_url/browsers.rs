@@ -1,41 +1,27 @@
-//! 按应用名判断是不是浏览器。
+//! 按应用名判断是不是浏览器、是哪类浏览器。浏览器名单只在这里。
 
-/// 词边界匹配：needle 必须按非字母数字切词后作为独立词出现。
-/// 给 edge/opera/arc 这类短词用——裸 contains 会把 "Ledger Live"(edge) /
-/// "Operator"(opera) / "Archive Utility"(arc) 误判成浏览器。
-pub(crate) fn name_has_word(app_name_lower: &str, needle: &str) -> bool {
-    app_name_lower
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|tok| tok == needle)
+/// 浏览器的种类。同一种类的浏览器，读网址的办法相同。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BrowserKind {
+    Safari,
+    Chromium,
+    Gecko,
 }
 
-/// Returns `true` when `app_name` identifies Firefox or a Gecko-based browser.
-///
-/// Covers official Firefox channels (Release / Developer Edition / Nightly / Beta / ESR) and major
-/// Gecko forks (Zen Browser, LibreWolf, Waterfox, Floorp, Tor Browser).
-///
-/// Short names like `"zen"` / `"zen.exe"` are matched exactly rather than via substring to avoid
-/// false positives on `"ZenlessZoneZero.exe"`, `"Zen Pinball"`, `"Citizen"`, `"Frozen"`, or
-/// `"Ryzen Master"`.
-pub(crate) fn is_gecko_browser(app_name: &str) -> bool {
-    let s = app_name.trim().to_lowercase();
-    if s.contains("firefox")
-        || s.contains("librewolf")
-        || s.contains("waterfox")
-        || s.contains("floorp")
-        || s.contains("tor browser")
-        || s.contains("torbrowser")
-        || s.contains("zen-browser")
-        || s.contains("zen_browser")
-        || s.contains("zen browser")
-        || s.contains("zen-twilight")
-        || s.contains("zen twilight")
-        || s.contains("zen-beta")
-        || s.contains("zen-alpha")
-    {
-        return true;
+impl BrowserKind {
+    /// 按应用名判断是哪类浏览器；不是浏览器时返回 None。
+    pub(super) fn from_app_name(app_name: &str) -> Option<Self> {
+        let lower = app_name.trim().to_lowercase();
+        if is_safari(&lower) {
+            Some(Self::Safari)
+        } else if is_chromium(&lower) {
+            Some(Self::Chromium)
+        } else if is_gecko(&lower) {
+            Some(Self::Gecko)
+        } else {
+            None
+        }
     }
-    matches!(s.as_str(), "zen" | "zen.exe")
 }
 
 /// 该应用是不是浏览器（基于进程名 / app_name 粗判）。
@@ -46,22 +32,60 @@ pub(crate) fn is_gecko_browser(app_name: &str) -> bool {
 /// 自动化授权弹窗；Windows 每 tick 白跑最多 ~4s 的 UIA 扫描。
 /// 所以短而泛的词（edge / opera / arc）必须按独立词匹配，不能裸 contains。
 pub fn is_browser_app(app_name: &str) -> bool {
-    if is_gecko_browser(app_name) {
-        return true;
-    }
-    let s = app_name.to_lowercase();
-    // 长且无歧义的名字子串匹配即可（覆盖 chrome.exe / Chromium / Brave Browser 等）
-    if s.contains("chrome")
-        || s.contains("msedge")
-        || s.contains("brave")
-        || s.contains("vivaldi")
-        || s.contains("safari")
+    BrowserKind::from_app_name(app_name).is_some()
+}
+
+fn is_safari(lower: &str) -> bool {
+    lower.contains("safari")
+}
+
+fn is_chromium(lower: &str) -> bool {
+    // 长且无歧义的名字按子串匹配；短词按独立词匹配，理由见 is_browser_app 的文档
+    lower.contains("chrome")
+        || lower.contains("chromium")
+        || lower.contains("msedge")
+        || lower.contains("brave")
+        || lower.contains("vivaldi")
+        || ["edge", "opera", "arc"]
+            .iter()
+            .any(|w| name_has_word(lower, w))
+}
+
+/// Returns `true` when `lower` identifies Firefox or a Gecko-based browser.
+///
+/// Covers official Firefox channels (Release / Developer Edition / Nightly / Beta / ESR) and major
+/// Gecko forks (Zen Browser, LibreWolf, Waterfox, Floorp, Tor Browser).
+///
+/// Short names like `"zen"` / `"zen.exe"` are matched exactly rather than via substring to avoid
+/// false positives on `"ZenlessZoneZero.exe"`, `"Zen Pinball"`, `"Citizen"`, `"Frozen"`, or
+/// `"Ryzen Master"`.
+fn is_gecko(lower: &str) -> bool {
+    if lower.contains("firefox")
+        || lower.contains("librewolf")
+        || lower.contains("waterfox")
+        || lower.contains("floorp")
+        || lower.contains("tor browser")
+        || lower.contains("torbrowser")
+        || lower.contains("zen-browser")
+        || lower.contains("zen_browser")
+        || lower.contains("zen browser")
+        || lower.contains("zen-twilight")
+        || lower.contains("zen twilight")
+        || lower.contains("zen-beta")
+        || lower.contains("zen-alpha")
     {
         return true;
     }
-    ["edge", "opera", "arc"]
-        .iter()
-        .any(|w| name_has_word(&s, w))
+    matches!(lower, "zen" | "zen.exe")
+}
+
+/// 词边界匹配：needle 必须按非字母数字切词后作为独立词出现。
+/// 给 edge/opera/arc 这类短词用——裸 contains 会把 "Ledger Live"(edge) /
+/// "Operator"(opera) / "Archive Utility"(arc) 误判成浏览器。
+fn name_has_word(app_name_lower: &str, needle: &str) -> bool {
+    app_name_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|tok| tok == needle)
 }
 
 #[cfg(test)]
@@ -128,6 +152,30 @@ mod tests {
         }
     }
 
+    /// Chromium 的名字里没有 chrome，要单独认出来。Windows 上它的进程名是 chrome.exe，不在这里测。
+    #[test]
+    fn chromium_is_a_browser() {
+        for name in ["Chromium", "chromium", "chromium-browser"] {
+            assert!(is_browser_app(name), "{name} should be a browser");
+        }
+    }
+
+    #[test]
+    fn browser_names_map_to_their_kind() {
+        for (name, kind) in [
+            ("Safari", BrowserKind::Safari),
+            ("Safari Technology Preview", BrowserKind::Safari),
+            ("Google Chrome", BrowserKind::Chromium),
+            ("msedge.exe", BrowserKind::Chromium),
+            ("Chromium", BrowserKind::Chromium),
+            ("Arc", BrowserKind::Chromium),
+            ("Firefox", BrowserKind::Gecko),
+            ("zen.exe", BrowserKind::Gecko),
+        ] {
+            assert_eq!(BrowserKind::from_app_name(name), Some(kind), "{name}");
+        }
+    }
+
     #[test]
     fn gecko_browsers_match() {
         for name in [
@@ -152,8 +200,11 @@ mod tests {
             "Tor Browser",
             "tor browser.exe",
         ] {
-            assert!(is_gecko_browser(name), "{name} should be Gecko");
-            assert!(is_browser_app(name), "{name} should be a browser");
+            assert_eq!(
+                BrowserKind::from_app_name(name),
+                Some(BrowserKind::Gecko),
+                "{name} should be Gecko"
+            );
         }
     }
 
@@ -167,24 +218,20 @@ mod tests {
             "Ryzen Master",
             "Tor",
         ] {
-            assert!(
-                !is_gecko_browser(non_browser),
-                "{non_browser} must not match Gecko"
-            );
-            assert!(
-                !is_browser_app(non_browser),
+            assert_eq!(
+                BrowserKind::from_app_name(non_browser),
+                None,
                 "{non_browser} must not match browser"
             );
         }
 
         for other_browser in ["Google Chrome", "Safari", "Microsoft Edge"] {
-            assert!(
-                !is_gecko_browser(other_browser),
+            let kind = BrowserKind::from_app_name(other_browser);
+            assert!(kind.is_some(), "{other_browser} is still a browser");
+            assert_ne!(
+                kind,
+                Some(BrowserKind::Gecko),
                 "{other_browser} is not Gecko"
-            );
-            assert!(
-                is_browser_app(other_browser),
-                "{other_browser} is still a browser"
             );
         }
     }
