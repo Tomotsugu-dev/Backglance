@@ -520,7 +520,13 @@
         "addLabel": "Adicionar fragmento de URL",
         "placeholder": "ex.: /login",
         "hostLabel": "Registrar domínios dos sites",
-        "hostInfo": "Registra os domínios dos sites que você visita (ex.: github.com), para as estatísticas por site."
+        "hostInfo": "Registra os domínios dos sites que você visita (ex.: github.com), para as estatísticas por site.",
+        "firefoxAccessLabel": "Acesso de Acessibilidade para Firefox",
+        "firefoxAccessInfo": "No macOS, é necessário para ler URLs no Firefox, Zen Browser, LibreWolf, Waterfox, Floorp e Tor Browser. Safari e navegadores Chromium usam a permissão de Automação.",
+        "firefoxAccessGranted": "Permitido",
+        "firefoxAccessMissing": "Sem permissão",
+        "firefoxAccessOpen": "Abrir Ajustes do Sistema",
+        "firefoxAccessOpenFailed": "Não foi possível abrir os Ajustes do Sistema. Abra manualmente Ajustes do Sistema · Privacidade e Segurança · Acessibilidade."
       },
       "app": {
         "title": "Filtro de aplicativos",
@@ -825,8 +831,8 @@
     "sites": {
       "title": "Por site",
       "unknown": "Sites não identificados",
-      "unknownHint": "Registros anteriores à atualização, navegadores sem acesso à barra de endereços ou configurações sem suporte, como Firefox / Linux",
-      "noHost": "Nenhum site foi identificado neste período: registros anteriores à atualização não têm domínio; ler a barra de endereços exige permissão (macOS: Ajustes do Sistema · Privacidade e Segurança · Automação); Firefox e Linux ainda não são suportados."
+      "unknownHint": "Registros anteriores à atualização, navegadores sem acesso à barra de endereços ou configurações sem suporte, como Linux",
+      "noHost": "Nenhum site foi identificado neste período: registros anteriores à atualização não têm domínio; ler a barra de endereços exige permissão no macOS (Automação para Safari/Chromium e Acessibilidade para navegadores baseados em Firefox); Linux ainda não é suportado."
     }
   },
   "today": {
@@ -1106,7 +1112,7 @@
         "willDelete": "Neste dispositivo, será excluído {{data}}.",
         "everyDevice": "Seus outros dispositivos sincronizados também excluem os registros deles. (Esta ação não pode ser desfeita.)",
         "siteLimit": "Registros antigos sem domínio não podem ser excluídos.",
-        "sitePermission": "No macOS, permita em Automação para reconhecer sites. No Firefox e no Linux, os sites não são reconhecidos e são registrados normalmente.",
+        "sitePermission": "No macOS, permita em Automação (Safari/Chromium) ou Acessibilidade (navegadores baseados em Firefox) para reconhecer sites. No Linux, os sites não são reconhecidos e são registrados normalmente.",
         "waitForSync": "Se houver uma sincronização em andamento, a exclusão começa quando ela terminar. Pode demorar um pouco.",
         "saveFailed": "Não foi possível salvar: {{error}}",
         "purgeFailed": "O registro parou, mas os dados antigos não foram excluídos por completo: {{error}}",

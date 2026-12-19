@@ -781,6 +781,8 @@ export const api = {
   // "ready" 时页面不显示 GNOME 扩展的提示
   getGnomeExtensionStatus: async (): Promise<GnomeExtensionStatus> => "ready",
   enableGnomeExtension: async (): Promise<GnomeExtensionStatus> => "ready",
+  getAccessibilityPermission: async (): Promise<boolean> => true,
+  openAccessibilitySettings: async (): Promise<void> => {},
 
   // ─── Settings ──────────────────────────────
   getSettings: async (): Promise<Settings> => settingsInPageLanguage(),

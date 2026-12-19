@@ -941,6 +941,10 @@ export const api = {
   getGnomeExtensionStatus: () => invoke<GnomeExtensionStatus>("get_gnome_extension_status"),
   /** 打开 Hindsight 的 GNOME 扩展，返回打开后的状态。 */
   enableGnomeExtension: () => invoke<GnomeExtensionStatus>("enable_gnome_extension"),
+  /** Returns whether macOS Accessibility permission is granted (always true on non-macOS). */
+  getAccessibilityPermission: () => invoke<boolean>("get_accessibility_permission"),
+  /** Prompts for macOS Accessibility permission if needed and opens System Settings. */
+  openAccessibilitySettings: () => invoke<void>("open_accessibility_settings"),
   getAppIcon: (processName: string) => invoke<string | null>("get_app_icon", { processName }),
   /** 导出 HTML 报告用：图标直接返回 base64 data URL，不用再经过文件路径。 */
   getAppIconDataUrl: (processName: string) =>

@@ -15,6 +15,7 @@ pub mod export;
 pub mod gnome_extension;
 pub mod icons;
 pub mod island;
+pub mod permissions;
 pub mod plugins;
 pub mod screen_memory;
 pub mod settings;

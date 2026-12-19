@@ -61,7 +61,7 @@ pub trait FocusSource: Send + Sync {
         None
     }
 
-    /// Reads the address in the address bar of the browser window `window`, see
+    /// Reads the URL of the page shown in the browser window `window`, see
     /// [`browser_url::read_url`]. Callers run it in `spawn_blocking`. None means it cannot be
     /// read.
     fn read_url(&self, window: &WindowInfo) -> Option<String> {

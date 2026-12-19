@@ -1,21 +1,34 @@
-//! 平台特定的运行时权限。
+//! Runtime permissions that depend on the platform. There are two, and only macOS needs them:
 //!
-//! 当前只关心一件事：macOS 上的 Screen Recording 权限。没有它 xcap 拿不到其它
-//! 进程的窗口标题（[CGWindowListCopyWindowInfo] 静默降级返回空 kCGWindowName），
-//! 直接破坏「焦点窗口采集」的核心功能。
+//! - Screen Recording: without it, xcap cannot read the window titles of other processes
+//!   ([CGWindowListCopyWindowInfo] returns an empty kCGWindowName without an error). Focused
+//!   window capture, the core feature, then stops working.
+//! - Accessibility: needed to read the URL of Firefox-based browsers. Capture only checks it
+//!   silently and never shows a prompt. It is requested only when the user clicks the button in
+//!   Settings.
 //!
-//! API 形状刻意做成跨平台：Windows 直接 no-op，macOS 调 CG 系统接口。
+//! The API is the same on every platform: on Windows and Linux it does nothing, and on macOS it
+//! calls the system APIs.
 
 #[cfg(target_os = "macos")]
 mod macos_impl;
-// 非 macOS 平台（Windows + Linux 等）走同一份 stub：
-// - Windows：Win32 GDI / DWM 直接给所有窗口的 owner pid + title，无 OS-level 屏幕录制权限模型
-// - Linux：xcap 用 X11 / Wayland 拿窗口，亦无统一权限模型
-// 都返回 Granted，让上层 ensure_screen_recording 可以无条件调。
+// Every platform other than macOS (Windows, Linux) uses the same stub:
+// - Windows: Win32 GDI / DWM give every window's owner pid and title; there is no OS-level
+//   screen recording permission.
+// - Linux: xcap reads windows through X11 / Wayland; there is no common permission model either.
+// Both count as granted, so callers can call these functions on any platform.
 #[cfg(not(target_os = "macos"))]
 mod stub_impl {
     pub fn ensure_screen_recording() -> super::ScreenRecordingState {
         super::ScreenRecordingState::Granted
+    }
+
+    pub fn is_accessibility_granted() -> bool {
+        true
+    }
+
+    pub fn open_accessibility_settings() -> crate::error::Result<()> {
+        Ok(())
     }
 }
 
@@ -43,4 +56,15 @@ pub enum ScreenRecordingState {
 /// 返回值 = 当前最终的状态。
 pub fn ensure_screen_recording() -> ScreenRecordingState {
     imp::ensure_screen_recording()
+}
+
+/// Returns whether Accessibility permission is granted on macOS (always `true` elsewhere).
+pub fn is_accessibility_granted() -> bool {
+    imp::is_accessibility_granted()
+}
+
+/// Opens macOS Accessibility settings (and prompts/registers Backglance once if not yet granted).
+/// No-op on other platforms.
+pub fn open_accessibility_settings() -> crate::error::Result<()> {
+    imp::open_accessibility_settings()
 }
