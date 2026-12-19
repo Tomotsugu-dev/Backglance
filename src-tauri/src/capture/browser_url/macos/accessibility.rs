@@ -7,19 +7,10 @@
 //! "urlbar-input"`) or falls back to the active `AXWebArea`'s `AXURL`.
 
 use std::collections::VecDeque;
-use std::ffi::c_void;
-use std::os::raw::c_char;
+use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
-use core_foundation_sys::array::{CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex};
-use core_foundation_sys::base::{
-    kCFAllocatorDefault, CFGetTypeID, CFIndex, CFRelease, CFRetain, CFTypeID, CFTypeRef,
-};
-use core_foundation_sys::string::{
-    kCFStringEncodingUTF8, CFStringCreateWithBytes, CFStringGetCString, CFStringGetLength,
-    CFStringGetMaximumSizeForEncoding, CFStringGetTypeID, CFStringRef,
-};
-use core_foundation_sys::url::{CFURLGetString, CFURLGetTypeID};
+use objc2_core_foundation::{CFArray, CFGetTypeID, CFRetained, CFString, CFType, CFTypeID, CFURL};
 
 use super::super::gecko::{is_main_window_document, pick_page_url, URLBAR_ID};
 use super::super::url::normalize_url;
@@ -31,153 +22,79 @@ const AX_MAX_DEPTH: usize = 14;
 const AX_MAX_NODES: usize = 500;
 const AX_TIME_BUDGET: Duration = Duration::from_millis(250);
 
+// 辅助功能的元素（AXUIElement）也是 CoreFoundation 对象，这里统一当 `CFType` 用，
+// 靠 `is_ax_element` 区分。
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
-    fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
+    fn AXUIElementCreateApplication(pid: i32) -> Option<NonNull<CFType>>;
     fn AXUIElementCopyAttributeValue(
-        element: CFTypeRef,
-        attribute: CFStringRef,
-        value: *mut CFTypeRef,
+        element: &CFType,
+        attribute: &CFString,
+        value: &mut *const CFType,
     ) -> i32;
-    fn AXUIElementSetMessagingTimeout(element: CFTypeRef, timeout_in_seconds: f32) -> i32;
+    fn AXUIElementSetMessagingTimeout(element: &CFType, timeout_in_seconds: f32) -> i32;
     fn AXUIElementGetTypeID() -> CFTypeID;
 }
 
-/// Owns a retained CoreFoundation object reference and releases it on drop.
-struct CfRef(CFTypeRef);
-
-impl CfRef {
-    fn from_retained(raw: CFTypeRef) -> Option<Self> {
-        if raw.is_null() {
-            None
-        } else {
-            Some(Self(raw))
-        }
-    }
+/// `value` 是不是辅助功能的元素。
+fn is_ax_element(value: &CFType) -> bool {
+    // SAFETY: 不收参数，只返回 AXUIElement 的类型 id
+    CFGetTypeID(Some(value)) == unsafe { AXUIElementGetTypeID() }
 }
 
-impl Drop for CfRef {
-    fn drop(&mut self) {
-        // SAFETY: `CfRef` is only constructed from non-null, retained CoreFoundation references.
-        unsafe { CFRelease(self.0) };
-    }
-}
-
-fn cf_string(s: &str) -> Option<CfRef> {
-    // SAFETY: `s.as_ptr()` is valid for `s.len()` bytes; `CFStringCreateWithBytes` copies them.
-    let raw = unsafe {
-        CFStringCreateWithBytes(
-            kCFAllocatorDefault,
-            s.as_ptr(),
-            s.len() as CFIndex,
-            kCFStringEncodingUTF8,
-            0,
-        )
-    };
-    CfRef::from_retained(raw.cast())
-}
-
-fn cf_string_to_rust(cf_str: CFStringRef) -> Option<String> {
-    if cf_str.is_null() {
-        return None;
-    }
-    // SAFETY: Caller verified `cf_str` is a valid `CFStringRef`.
-    unsafe {
-        let len = CFStringGetLength(cf_str);
-        if len < 0 {
-            return None;
-        }
-        let max_size = CFStringGetMaximumSizeForEncoding(len, kCFStringEncodingUTF8);
-        if max_size < 0 {
-            return None;
-        }
-        let buf_len = (max_size as usize).saturating_add(1);
-        let mut buf = vec![0u8; buf_len];
-        if CFStringGetCString(
-            cf_str,
-            buf.as_mut_ptr().cast::<c_char>(),
-            buf_len as CFIndex,
-            kCFStringEncodingUTF8,
-        ) == 0
-        {
-            return None;
-        }
-        let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-        String::from_utf8(buf[..nul].to_vec()).ok()
-    }
-}
-
-fn ax_copy_attr(el: CFTypeRef, attr: &str) -> Option<CfRef> {
-    let key = cf_string(attr)?;
-    let mut value: CFTypeRef = std::ptr::null();
-    // SAFETY: `el` is a valid AXUIElementRef and `key.0` is a valid CFStringRef.
-    let err = unsafe { AXUIElementCopyAttributeValue(el, key.0.cast(), &raw mut value) };
+/// 读元素 `el` 的属性 `attr`；读不到时返回 None。
+fn ax_copy_attr(el: &CFType, attr: &str) -> Option<CFRetained<CFType>> {
+    let key = CFString::from_str(attr);
+    let mut value: *const CFType = std::ptr::null();
+    // SAFETY: `el` is an AXUIElement and `key` is a CFString. On success `value` holds a
+    // reference that the caller owns (the Copy rule), which `CFRetained` releases on drop.
+    let err = unsafe { AXUIElementCopyAttributeValue(el, &key, &mut value) };
     if err != AX_ERROR_SUCCESS {
         return None;
     }
-    CfRef::from_retained(value)
+    let value = NonNull::new(value.cast_mut())?;
+    // SAFETY: See above.
+    Some(unsafe { CFRetained::from_raw(value) })
 }
 
-fn ax_copy_string(el: CFTypeRef, attr: &str) -> Option<String> {
-    let val = ax_copy_attr(el, attr)?;
-    // SAFETY: `val.0` is a valid non-null CFTypeRef; we verify its type ID before casting.
-    unsafe {
-        if CFGetTypeID(val.0) != CFStringGetTypeID() {
-            return None;
-        }
-        cf_string_to_rust(val.0.cast())
+fn ax_copy_string(el: &CFType, attr: &str) -> Option<String> {
+    let value = ax_copy_attr(el, attr)?;
+    value.downcast_ref::<CFString>().map(ToString::to_string)
+}
+
+fn ax_copy_url_string(el: &CFType, attr: &str) -> Option<String> {
+    let value = ax_copy_attr(el, attr)?;
+    if let Some(url) = value.downcast_ref::<CFURL>() {
+        return Some(url.string().to_string());
     }
+    value.downcast_ref::<CFString>().map(ToString::to_string)
 }
 
-fn ax_copy_url_string(el: CFTypeRef, attr: &str) -> Option<String> {
-    let val = ax_copy_attr(el, attr)?;
-    // SAFETY: `val.0` is a valid non-null CFTypeRef; `CFURLGetString` returns a borrowed
-    // `CFStringRef` owned by `val` for the lifetime of `val`.
-    unsafe {
-        let tid = CFGetTypeID(val.0);
-        if tid == CFURLGetTypeID() {
-            let cf_str = CFURLGetString(val.0.cast());
-            cf_string_to_rust(cf_str)
-        } else if tid == CFStringGetTypeID() {
-            cf_string_to_rust(val.0.cast())
-        } else {
-            None
-        }
-    }
-}
-
-fn set_ax_timeout(el: CFTypeRef) {
-    // SAFETY: `el` is a valid non-null AXUIElementRef. Apple's messaging timeout applies per
-    // element unless configured system-wide, so we apply it to the app, window, and each child.
+fn set_ax_timeout(el: &CFType) {
+    // SAFETY: `el` is an AXUIElement. Apple's messaging timeout applies per element unless
+    // configured system-wide, so we apply it to the app, window, and each child.
     unsafe {
         let _ = AXUIElementSetMessagingTimeout(el, AX_MESSAGING_TIMEOUT_SECS);
     }
 }
 
-fn ax_copy_children(el: CFTypeRef) -> Vec<CfRef> {
-    let Some(arr) = ax_copy_attr(el, "AXChildren") else {
+fn ax_copy_children(el: &CFType) -> Vec<CFRetained<CFType>> {
+    let Some(children) = ax_copy_attr(el, "AXChildren") else {
         return Vec::new();
     };
-    // SAFETY: `arr.0` is a valid non-null CFTypeRef; elements are retained before returning.
-    unsafe {
-        if CFGetTypeID(arr.0) != CFArrayGetTypeID() {
-            return Vec::new();
+    let Some(children) = children.downcast_ref::<CFArray>() else {
+        return Vec::new();
+    };
+    // SAFETY: Every item of a CFArray is a CoreFoundation object.
+    let children: &CFArray<CFType> = unsafe { children.cast_unchecked() };
+    let mut out = Vec::with_capacity(children.len());
+    for child in children.iter() {
+        if is_ax_element(&child) {
+            set_ax_timeout(&child);
+            out.push(child);
         }
-        let ax_tid = AXUIElementGetTypeID();
-        let count = CFArrayGetCount(arr.0.cast());
-        let mut out = Vec::with_capacity(count.max(0) as usize);
-        for idx in 0..count {
-            let item: *const c_void = CFArrayGetValueAtIndex(arr.0.cast(), idx);
-            if item.is_null() || CFGetTypeID(item) != ax_tid {
-                continue;
-            }
-            if let Some(child) = CfRef::from_retained(CFRetain(item)) {
-                set_ax_timeout(child.0);
-                out.push(child);
-            }
-        }
-        out
     }
+    out
 }
 
 fn frontmost_matches_pid(expected_pid: u32) -> bool {
@@ -207,21 +124,23 @@ pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
         return None;
     }
 
-    // SAFETY: `AXUIElementCreateApplication` returns a retained AXUIElementRef (or null).
-    let ax_app = CfRef::from_retained(unsafe { AXUIElementCreateApplication(window.pid as i32) })?;
-    set_ax_timeout(ax_app.0);
+    // SAFETY: `AXUIElementCreateApplication` takes a pid and returns an AXUIElement that the
+    // caller owns, or null.
+    let ax_app = unsafe { AXUIElementCreateApplication(window.pid as i32) }?;
+    // SAFETY: See above.
+    let ax_app = unsafe { CFRetained::from_raw(ax_app) };
+    set_ax_timeout(&ax_app);
 
     // Querying `AXRole` on the application triggers Gecko's lazy accessibility initialization
     // (`GeckoNSApplication::accessibilityRole`) without setting `AXEnhancedUserInterface`.
-    let _ = ax_copy_attr(ax_app.0, "AXRole");
+    let _ = ax_copy_attr(&ax_app, "AXRole");
 
-    let win = ax_copy_attr(ax_app.0, "AXFocusedWindow")
-        .or_else(|| ax_copy_attr(ax_app.0, "AXMainWindow"))?;
-    // SAFETY: Verify the returned attribute is actually an AXUIElementRef.
-    if unsafe { CFGetTypeID(win.0) != AXUIElementGetTypeID() } {
+    let win = ax_copy_attr(&ax_app, "AXFocusedWindow")
+        .or_else(|| ax_copy_attr(&ax_app, "AXMainWindow"))?;
+    if !is_ax_element(&win) {
         return None;
     }
-    set_ax_timeout(win.0);
+    set_ax_timeout(&win);
 
     collect_candidates(win).choose()
 }
@@ -249,7 +168,7 @@ impl Candidates {
 /// 从窗口 `win` 开始广度优先遍历辅助功能树，收集候选网址。
 ///
 /// 找到地址栏就停；走满节点数或时间预算也停。
-fn collect_candidates(win: CfRef) -> Candidates {
+fn collect_candidates(win: CFRetained<CFType>) -> Candidates {
     let started = Instant::now();
     let mut visited = 0usize;
     let mut queue = VecDeque::new();
@@ -263,9 +182,9 @@ fn collect_candidates(win: CfRef) -> Candidates {
         }
         visited += 1;
 
-        let role = ax_copy_string(el.0, "AXRole").unwrap_or_default();
+        let role = ax_copy_string(&el, "AXRole").unwrap_or_default();
         if role == "AXWebArea" {
-            let url = ax_copy_url_string(el.0, "AXURL").and_then(|raw| normalize_url(&raw));
+            let url = ax_copy_url_string(&el, "AXURL").and_then(|raw| normalize_url(&raw));
             let is_browser_doc = url.as_deref().is_some_and(is_main_window_document);
             if !is_browser_doc {
                 if let Some(url) = url {
@@ -280,16 +199,16 @@ fn collect_candidates(win: CfRef) -> Candidates {
         }
 
         if matches!(role.as_str(), "AXComboBox" | "AXTextField") {
-            let dom_id = ax_copy_string(el.0, "AXDOMIdentifier");
+            let dom_id = ax_copy_string(&el, "AXDOMIdentifier");
             if dom_id.as_deref() == Some(URLBAR_ID) {
-                if let Some(val) = ax_copy_string(el.0, "AXValue") {
+                if let Some(val) = ax_copy_string(&el, "AXValue") {
                     if let Some(url) = normalize_url(&val) {
                         found.urlbar = Some(url);
                         break;
                     }
                 }
             } else if in_toolbar && found.toolbar.is_none() {
-                if let Some(val) = ax_copy_string(el.0, "AXValue") {
+                if let Some(val) = ax_copy_string(&el, "AXValue") {
                     if let Some(url) = normalize_url(&val) {
                         found.toolbar = Some(url);
                     }
@@ -299,7 +218,7 @@ fn collect_candidates(win: CfRef) -> Candidates {
 
         if depth < AX_MAX_DEPTH {
             let child_in_toolbar = in_toolbar || role == "AXToolbar";
-            for child in ax_copy_children(el.0) {
+            for child in ax_copy_children(&el) {
                 queue.push_back((child, depth + 1, child_in_toolbar));
             }
         }
