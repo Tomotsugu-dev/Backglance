@@ -18,7 +18,8 @@
 //! 性能：UIA 偶尔卡 ~300ms。
 
 use super::browsers::BrowserKind;
-use super::url::{normalize_url, pick_best_document_url};
+use super::gecko::{pick_page_url, URLBAR_ID};
+use super::url::normalize_url;
 use crate::capture::focus::WindowInfo;
 
 /// 同步阻塞：从前台窗口抠 URL。前台已经换成别的进程时返回 None。
@@ -111,7 +112,7 @@ fn get_url_via_uiautomation(expected_pid: u32, is_gecko: bool) -> Option<String>
             .find_all()
             .ok()?;
         let candidates: Vec<String> = docs.iter().filter_map(try_extract).collect();
-        pick_best_document_url(&candidates)
+        pick_page_url(&candidates)
     };
 
     if is_gecko {
@@ -119,7 +120,7 @@ fn get_url_via_uiautomation(expected_pid: u32, is_gecko: bool) -> Option<String>
         //    be exposed as ComboBox (modern Firefox) or Edit (older Firefox / ESR / forks).
         if let Ok(cond) = automation.create_property_condition(
             UIProperty::AutomationId,
-            Variant::from("urlbar-input"),
+            Variant::from(URLBAR_ID),
             None,
         ) {
             if let Ok(urlbar) = window_element.find_first(TreeScope::Descendants, &cond) {

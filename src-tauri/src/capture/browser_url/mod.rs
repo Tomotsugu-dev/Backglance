@@ -9,11 +9,14 @@
 //! [`read_url`] 先按应用名判断是哪类浏览器（[`BrowserKind`]），再交给本系统的实现，由它按种类决定怎么读。
 //!
 //! The browser name list is in [`browsers`], and the URL string helpers are in [`url`](self::url).
+//! Firefox 系的界面规则在 [`gecko`]，macOS 和 Windows 共用。
 //! Each system's implementation only reads the text in the address bar.
 
 use crate::capture::focus::WindowInfo;
 
 mod browsers;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod gecko;
 mod url;
 
 use browsers::BrowserKind;

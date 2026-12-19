@@ -21,7 +21,8 @@ use core_foundation_sys::string::{
 };
 use core_foundation_sys::url::{CFURLGetString, CFURLGetTypeID};
 
-use super::super::url::{is_firefox_browser_document, normalize_url, pick_best_document_url};
+use super::super::gecko::{is_main_window_document, pick_page_url, URLBAR_ID};
+use super::super::url::normalize_url;
 use crate::capture::focus::WindowInfo;
 
 const AX_ERROR_SUCCESS: i32 = 0;
@@ -239,7 +240,7 @@ pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
         let role = ax_copy_string(el.0, "AXRole").unwrap_or_default();
         if role == "AXWebArea" {
             let url = ax_copy_url_string(el.0, "AXURL").and_then(|raw| normalize_url(&raw));
-            let is_browser_doc = url.as_deref().is_some_and(is_firefox_browser_document);
+            let is_browser_doc = url.as_deref().is_some_and(is_main_window_document);
             if !is_browser_doc {
                 if let Some(url) = url {
                     web_area_urls.push(url);
@@ -254,7 +255,7 @@ pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
 
         if matches!(role.as_str(), "AXComboBox" | "AXTextField") {
             let dom_id = ax_copy_string(el.0, "AXDOMIdentifier");
-            if dom_id.as_deref() == Some("urlbar-input") {
+            if dom_id.as_deref() == Some(URLBAR_ID) {
                 if let Some(val) = ax_copy_string(el.0, "AXValue") {
                     if let Some(url) = normalize_url(&val) {
                         return Some(url);
@@ -277,7 +278,7 @@ pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
         }
     }
 
-    toolbar_fallback.or_else(|| pick_best_document_url(&web_area_urls))
+    toolbar_fallback.or_else(|| pick_page_url(&web_area_urls))
 }
 
 #[cfg(test)]
