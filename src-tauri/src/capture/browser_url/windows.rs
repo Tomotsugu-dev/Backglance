@@ -4,8 +4,7 @@
 //! - Chromium ([`read_chromium`]): scans `Edit` then `Document` controls and returns the first
 //!   normalizable URL. Avoids brittle class-name or heuristic scoring so browser updates and
 //!   internal pages (`chrome://`) still match.
-//! - Firefox / Gecko ([`read_gecko`])：先按 `AutomationId` 找地址栏；地址栏里不是网址时，
-//!   从当前标签页的文档里挑。
+//! - Firefox / Gecko ([`read_gecko`]): picks the URL from the documents of the current tab.
 //!
 //! UIA queries can occasionally block for several hundred milliseconds; callers must run them on
 //! a background thread.
@@ -15,7 +14,7 @@ use uiautomation::variants::Variant;
 use uiautomation::{UIAutomation, UIElement};
 
 use super::browsers::BrowserKind;
-use super::gecko::{pick_page_url, URLBAR_ID};
+use super::gecko::pick_page_url;
 use super::url::normalize_url;
 use crate::capture::focus::WindowInfo;
 
@@ -74,29 +73,17 @@ fn read_chromium(automation: &UIAutomation, window: &UIElement) -> Option<String
         .or_else(|| first_url(automation, window, ControlType::Document, 50, 2000))
 }
 
-/// 读 Firefox 系浏览器的网址：地址栏里是网址就用它，否则从当前标签页的文档里挑。
+/// Reads the URL of a Firefox-based browser from the documents of the current tab.
 fn read_gecko(automation: &UIAutomation, window: &UIElement) -> Option<String> {
-    // 1. Direct native COM lookup by `AutomationId` (`urlbar-input`), covering both modern
-    //    ComboBox and legacy/fork Edit address bars.
-    if let Ok(cond) = automation.create_property_condition(
-        UIProperty::AutomationId,
-        Variant::from(URLBAR_ID),
-        None,
-    ) {
-        if let Ok(urlbar) = window.find_first(TreeScope::Descendants, &cond) {
-            if let Some(url) = try_extract(&urlbar) {
-                return Some(url);
-            }
-        }
-    }
-    // 2. 地址栏是空的（新标签页）、是搜索词或者没找到时，读当前标签页的文档。
-    //    页面里的下拉框、输入框不读：它们的值可能像网址，却不是当前的网址。
+    // Drop-downs and text fields in the page are not read: their values can look like URLs
+    // without being the current URL.
     pick_page_url(&current_tab_documents(automation, window))
 }
 
-/// 当前标签页的文档网址，按 UIA 返回的顺序。
+/// Returns the URLs of the documents in the current tab, in the order UIA returns them.
 ///
-/// 后台标签页和预加载的新标签页也是文档，它们的 `IsOffscreen` 是 true，这里排除掉。
+/// Background tabs and the preloaded new tab are documents too, but their `IsOffscreen` is true,
+/// so they are left out.
 fn current_tab_documents(automation: &UIAutomation, window: &UIElement) -> Vec<String> {
     let condition = automation
         .create_property_condition(

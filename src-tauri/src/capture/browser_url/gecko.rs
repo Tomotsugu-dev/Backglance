@@ -1,14 +1,14 @@
 //! Accessibility tree identification rules for Firefox and Gecko-based browsers, shared by
 //! macOS (AX) and Windows (UIA).
 //!
+//! Both readers take the URL from the document nodes, never from the address bar: the address
+//! bar can hold text the user typed and left without pressing Enter, even after it loses focus.
+//!
 //! Gecko exposes parts of its own UI (for example, dialogs and DevTools) as document nodes
 //! alongside web pages. This module distinguishes two document categories:
 //! - Browser UI documents (`chrome://`, `about:devtools`): skipped when selecting a page URL.
 //! - Tab content documents (`http(s)://`, `about:newtab`, `file://`, `moz-extension://`, etc.):
 //!   valid page URL candidates.
-
-/// Element identifier for the address bar input (`AXDOMIdentifier` on macOS, `AutomationId` on Windows).
-pub(super) const URLBAR_ID: &str = "urlbar-input";
 
 /// Returns `true` if `url` belongs to Firefox's own UI shell (`chrome://`) or DevTools
 /// (`about:devtools`) rather than tab content.

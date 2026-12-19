@@ -38,8 +38,8 @@ use windows as imp;
 pub use self::url::host_for_stats;
 pub use browsers::is_browser_app;
 
-/// Returns the address in the address bar of the focused window `window`, or None when it cannot
-/// be read.
+/// Returns the URL of the page shown in the focused browser window `window`, or None when it
+/// cannot be read.
 ///
 /// It blocks for tens to hundreds of milliseconds, so callers must run it on a background thread.
 pub fn read_url(window: &WindowInfo) -> Option<String> {

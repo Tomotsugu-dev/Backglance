@@ -3,8 +3,7 @@
 //! Firefox does not expose an AppleScript scripting dictionary for tabs. Instead, querying
 //! `AXRole` on its `AXUIElement` application wakes Gecko's accessibility tree (without setting
 //! `AXEnhancedUserInterface`, avoiding window manager side effects from Bug 1664992), and a
-//! bounded BFS over the focused window extracts the address bar (`AXDOMIdentifier ==
-//! "urlbar-input"`) or falls back to the active `AXWebArea`'s `AXURL`.
+//! bounded BFS over the focused window collects the `AXURL` of the `AXWebArea` documents.
 
 use std::collections::VecDeque;
 use std::ptr::NonNull;
@@ -12,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use objc2_core_foundation::{CFArray, CFGetTypeID, CFRetained, CFString, CFType, CFTypeID, CFURL};
 
-use super::super::gecko::{pick_page_url, URLBAR_ID};
+use super::super::gecko::pick_page_url;
 use super::super::url::normalize_url;
 use crate::capture::focus::WindowInfo;
 
@@ -142,35 +141,19 @@ pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
     }
     set_ax_timeout(&win);
 
-    collect_candidates(win).choose()
+    pick_page_url(&page_urls(win))
 }
 
-/// Candidate URLs collected while traversing the accessibility tree.
-#[derive(Default)]
-struct Candidates {
-    /// URL read directly from the address bar (`urlbar-input`).
-    urlbar: Option<String>,
-    /// URLs of `AXWebArea` document nodes in traversal order.
-    pages: Vec<String>,
-}
-
-impl Candidates {
-    /// 地址栏优先，否则从网页文档里挑。
-    fn choose(self) -> Option<String> {
-        self.urlbar.or_else(|| pick_page_url(&self.pages))
-    }
-}
-
-/// Runs a bounded BFS over the accessibility tree of `win` to collect candidate URLs.
+/// Returns the URLs of the `AXWebArea` documents in `win`, in BFS order.
 ///
-/// Stops early once the address bar is found or when the node or time budget is exhausted.
-fn collect_candidates(win: CFRetained<CFType>) -> Candidates {
+/// Stops when the node or time budget is exhausted.
+fn page_urls(win: CFRetained<CFType>) -> Vec<String> {
     let started = Instant::now();
     let mut visited = 0usize;
     let mut queue = VecDeque::new();
     queue.push_back((win, 0usize));
 
-    let mut found = Candidates::default();
+    let mut pages = Vec::new();
 
     while let Some((el, depth)) = queue.pop_front() {
         if visited >= AX_MAX_NODES || started.elapsed() >= AX_TIME_BUDGET {
@@ -182,22 +165,18 @@ fn collect_candidates(win: CFRetained<CFType>) -> Candidates {
         if role == "AXWebArea" {
             if let Some(url) = ax_copy_url_string(&el, "AXURL").and_then(|raw| normalize_url(&raw))
             {
-                found.pages.push(url);
+                pages.push(url);
             }
             // Never descend into web page DOM nodes, iframes, or DevTools documents.
             continue;
         }
-        if matches!(role.as_str(), "AXMenuBar" | "AXMenu" | "AXSheet") {
+        // These hold no documents. The tab strip (`AXTabGroup`) alone has a few nodes per open
+        // tab, and with hundreds of tabs it would use up the node budget before the page is reached.
+        if matches!(
+            role.as_str(),
+            "AXMenuBar" | "AXMenu" | "AXSheet" | "AXToolbar" | "AXTabGroup"
+        ) {
             continue;
-        }
-
-        if matches!(role.as_str(), "AXComboBox" | "AXTextField")
-            && ax_copy_string(&el, "AXDOMIdentifier").as_deref() == Some(URLBAR_ID)
-        {
-            if let Some(url) = ax_copy_string(&el, "AXValue").and_then(|val| normalize_url(&val)) {
-                found.urlbar = Some(url);
-                break;
-            }
         }
 
         if depth < AX_MAX_DEPTH {
@@ -207,39 +186,12 @@ fn collect_candidates(win: CFRetained<CFType>) -> Candidates {
         }
     }
 
-    found
+    pages
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn urls(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn urlbar_comes_first() {
-        let found = Candidates {
-            urlbar: Some("https://urlbar.example/".into()),
-            pages: urls(&["https://page.example/"]),
-        };
-        assert_eq!(found.choose().as_deref(), Some("https://urlbar.example/"));
-    }
-
-    /// Falls back to page documents while skipping Firefox UI chrome documents.
-    #[test]
-    fn pages_skip_firefox_ui_documents() {
-        let found = Candidates {
-            urlbar: None,
-            pages: urls(&[
-                "chrome://browser/content/browser.xhtml",
-                "https://page.example/",
-            ]),
-        };
-        assert_eq!(found.choose().as_deref(), Some("https://page.example/"));
-        assert_eq!(Candidates::default().choose(), None);
-    }
 
     /// Manual smoke test (ignored by default and not run in CI): reads the URL from the focused
     /// Firefox/Gecko window using macOS Accessibility.
