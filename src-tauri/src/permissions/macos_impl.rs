@@ -6,6 +6,9 @@
 //! - Accessibility: ApplicationServices `AXIsProcessTrusted` (query only) and
 //!   `AXIsProcessTrustedWithOptions` (registers the app and optionally prompts).
 
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
 use super::ScreenRecordingState;
 
 extern "C" {
@@ -62,6 +65,10 @@ extern "C" {
     fn AXIsProcessTrustedWithOptions(options: &objc2_core_foundation::CFDictionary) -> u8;
 }
 
+/// Name of the marker file that records the Accessibility request. It is written to
+/// `<data_root>/.accessibility_requested`, so the prompt is not shown again after a restart.
+const ACCESSIBILITY_MARKER_FILE: &str = ".accessibility_requested";
+
 /// Checks whether macOS Accessibility permission is granted without displaying any prompt.
 pub fn is_accessibility_granted() -> bool {
     // SAFETY: AXIsProcessTrusted is a thread-safe ApplicationServices C API with no pointer args.
@@ -89,4 +96,104 @@ pub fn open_accessibility_settings() -> crate::error::Result<()> {
                 "could not open macOS Accessibility settings: {e}"
             ))
         })
+}
+
+/// Calls `prompt` once when permission is not granted and was never requested, and writes the
+/// `marker` file.
+///
+/// `asked` limits it to one call in this process, also when the marker file cannot be written.
+/// `marker` stops it from running again after a restart.
+fn ask_once(granted: bool, marker: &Path, asked: &AtomicBool, prompt: impl FnOnce()) {
+    // TODO: implemented in the next commit.
+    let _ = (granted, marker, asked, prompt);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// 测试用临时目录，析构时自动清理。
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "hindsight-permissions-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn marker(&self) -> PathBuf {
+            self.0.join(ACCESSIBILITY_MARKER_FILE)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn 没权限且没弹过_弹一次并留标记() {
+        let dir = TempDir::new();
+        let prompts = Cell::new(0);
+        ask_once(false, &dir.marker(), &AtomicBool::new(false), || {
+            prompts.set(prompts.get() + 1)
+        });
+        assert_eq!(prompts.get(), 1);
+        assert!(dir.marker().exists());
+    }
+
+    #[test]
+    fn 已有标记_不再弹() {
+        let dir = TempDir::new();
+        std::fs::write(dir.marker(), b"1").unwrap();
+        let prompts = Cell::new(0);
+        ask_once(false, &dir.marker(), &AtomicBool::new(false), || {
+            prompts.set(prompts.get() + 1)
+        });
+        assert_eq!(prompts.get(), 0);
+    }
+
+    #[test]
+    fn 已授权_不弹也不留标记() {
+        let dir = TempDir::new();
+        let prompts = Cell::new(0);
+        ask_once(true, &dir.marker(), &AtomicBool::new(false), || {
+            prompts.set(prompts.get() + 1)
+        });
+        assert_eq!(prompts.get(), 0);
+        assert!(!dir.marker().exists());
+    }
+
+    #[test]
+    fn 弹框时标记已经写好() {
+        let dir = TempDir::new();
+        let marker = dir.marker();
+        let marker_at_prompt = Cell::new(None);
+        ask_once(false, &marker, &AtomicBool::new(false), || {
+            marker_at_prompt.set(Some(marker.exists()))
+        });
+        assert_eq!(marker_at_prompt.get(), Some(true));
+    }
+
+    #[test]
+    fn 标记写不进去_本次运行只弹一次() {
+        let dir = TempDir::new();
+        // 父路径为普通文件，模拟无法创建目录导致标记文件写入失败的场景
+        let not_a_dir = dir.0.join("not-a-dir");
+        std::fs::write(&not_a_dir, b"").unwrap();
+        let marker = not_a_dir.join(ACCESSIBILITY_MARKER_FILE);
+        let asked = AtomicBool::new(false);
+        let prompts = Cell::new(0);
+        for _ in 0..2 {
+            ask_once(false, &marker, &asked, || prompts.set(prompts.get() + 1));
+        }
+        assert_eq!(prompts.get(), 1);
+        assert!(!marker.exists());
+    }
 }
