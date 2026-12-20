@@ -11,7 +11,7 @@ exit steps and loses at most the last 30 s of the fake user's activity.
 
 The fake user uses the first text editor, file manager and calculator it finds (Text Editor,
 Files and Calculator on Ubuntu). Do not use the computer during the run; two rounds of the
-seven settings take about 3.5 hours.
+four settings take about 1.3 hours.
 
     sudo apt install wmctrl xdotool
     uv run --with psutil python bench_linux.py
