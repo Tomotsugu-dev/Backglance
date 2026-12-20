@@ -345,8 +345,9 @@ pub fn run() {
             commands::categories::translate_default_category_names,
             commands::categories::purge_private_data,
             commands::categories::count_target_data,
-            // --- site_rules: website rules (ADR-0013) ---
+            // --- site_rules: website rules (ADR-0013, ADR-0025) ---
             commands::site_rules::list_sites,
+            commands::site_rules::list_site_browsers,
             commands::site_rules::set_site_rule,
             commands::site_rules::remove_site_rule,
             commands::site_rules::purge_site_data,

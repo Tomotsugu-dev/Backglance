@@ -1711,7 +1711,26 @@ mod tests {
         assert_eq!(recorded(&pool).await, []);
     }
 
-    /// 这台设备第一次记录这个进程名，它所在的应用组已经是隐私的：第一段就要认出来。
+    /// 这台设备第一次记录这个进程名：规则是别的设备设好同步过来的，存在应用组
+    /// Google Chrome 上。第一段就要认出来，不能等记完一段、建好组以后才生效。
+    #[tokio::test]
+    async fn first_capture_of_a_browser_obeys_private_rules() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        app_groups::ensure_group(&pool, "Google Chrome")
+            .await
+            .unwrap();
+        crate::repo::site_rules::set_for_browser(&pool, "google.com", "Google Chrome", "private")
+            .await
+            .unwrap();
+        let (service, focus, _rx) = fake_service(&pool);
+
+        focus.show("chrome.exe", Some("https://google.com/"));
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(recorded(&pool).await, []);
+    }
+
+    /// 同上，整个应用是隐私的。
     #[tokio::test]
     async fn first_capture_of_a_private_app_under_another_name_is_not_recorded() {
         let pool = crate::repo::test_util::fresh_test_pool().await;

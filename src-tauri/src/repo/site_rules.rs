@@ -1,9 +1,12 @@
-//! Website classification (ADR-0013): the user assigns a website to a category, e.g.
-//! `bilibili.com` to Media, and statistics then count the time spent on that website in
-//! a browser toward that category.
+//! Website classification rules (ADR-0013, ADR-0025): maps websites to categories so browser
+//! usage counts toward the matching category.
 //!
-//! This module lists websites, and sets and removes rules. Rules apply to all browsers
-//! and all devices.
+//! Each rule is either global ([`ALL_BROWSERS`], applying to all browsers) or scoped to a single
+//! browser app group; rules are device-agnostic.
+//!
+//! Entry points:
+//! - Query: [`list`], [`list_for_browser`], [`list_browsers`], [`category_of`]
+//! - Mutate: [`set`], [`set_for_browser`], [`remove`], [`remove_for_browser`]
 
 use std::collections::HashMap;
 
@@ -31,40 +34,149 @@ pub struct SiteRow {
     /// it as "inherited from bilibili.com". `None` when the category comes from the
     /// website's own rule, or no rule applies
     pub follows: Option<String>,
+    /// `true` when listing a specific browser and the effective rule falls back to the global rule.
+    pub from_all_browsers: bool,
+    /// Per-browser overrides for this website; populated only when listing global rules.
+    pub browser_rules: Vec<BrowserRule>,
 }
 
-/// Websites for the website classification page: each one's time and the category it
-/// counts toward, most used first.
+/// A per-browser category override for a website.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserRule {
+    pub browser_group_id: String,
+    /// Display name of the browser app group.
+    pub name: String,
+    pub category_id: String,
+}
+
+/// A browser entry selectable on the website classification page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteBrowser {
+    /// App group ID.
+    pub id: String,
+    /// Display name of the app group.
+    pub name: String,
+    /// Most-used process name in the group, used to resolve its icon.
+    pub icon_process: String,
+    /// Total website time in the last 30 days (including today).
+    pub minutes_30d: u32,
+}
+
+/// Sentinel `browser_group_id` value representing a global rule that applies to all browsers.
+pub const ALL_BROWSERS: &str = "";
+
+/// Lists global website rules and combined usage across all browsers (shorthand for
+/// [`list_for_browser`] with [`ALL_BROWSERS`]).
 pub async fn list(pool: &DbPool, today: NaiveDate) -> Result<Vec<SiteRow>> {
-    let from = (today - Duration::days(29)).format("%Y-%m-%d").to_string();
-    let to = today.format("%Y-%m-%d").to_string();
+    list_for_browser(pool, ALL_BROWSERS, today).await
+}
+
+/// Lists browsers that have recorded website usage or per-browser rules, ordered by 30-day usage
+/// descending.
+pub async fn list_browsers(pool: &DbPool, today: NaiveDate) -> Result<Vec<SiteBrowser>> {
+    let (from, to) = last_30_days(today);
+    let browsers = pool
+        .0
+        .call(move |conn| {
+            let browsers = conn
+                .prepare(
+                    "WITH seen(id, process_name, secs_30d, secs_total) AS (
+                         SELECT gm.group_id, a.process_name,
+                                SUM(CASE WHEN a.local_date BETWEEN ?1 AND ?2
+                                         THEN a.duration_secs ELSE 0 END),
+                                SUM(a.duration_secs)
+                           FROM activities a
+                           JOIN app_group_members gm
+                             ON gm.process_name = a.process_name AND gm.deleted_at IS NULL
+                          WHERE a.url_host IS NOT NULL AND a.excluded = 0
+                          GROUP BY gm.group_id, a.process_name
+                         UNION ALL
+                         SELECT browser, browser, 0, 0 FROM site_rules
+                          WHERE browser <> '' AND device = '' AND deleted_at IS NULL
+                     )
+                     -- With MAX(), SQLite picks process_name from the row with the highest total duration.
+                     SELECT s.id, COALESCE(g.display_name, s.id) AS name, s.process_name,
+                            SUM(s.secs_30d) AS secs_30d, MAX(s.secs_total)
+                       FROM seen s LEFT JOIN app_groups g ON g.id = s.id
+                      GROUP BY s.id
+                      ORDER BY secs_30d DESC, name",
+                )
+                .db()?
+                .query_map([from, to], |r| {
+                    Ok(SiteBrowser {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        icon_process: r.get(2)?,
+                        minutes_30d: to_minutes(r.get(3)?),
+                    })
+                })
+                .db()?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .db()?;
+            Ok(browsers)
+        })
+        .await?;
+    Ok(browsers)
+}
+
+/// Lists websites with their usage and effective category rules, ordered by 30-day usage descending.
+///
+/// Pass a browser app group ID to scope usage and rules to that browser, or [`ALL_BROWSERS`] for
+/// combined usage and global rules.
+pub async fn list_for_browser(
+    pool: &DbPool,
+    browser_group_id: &str,
+    today: NaiveDate,
+) -> Result<Vec<SiteRow>> {
+    let browser_group_id = browser_group_id.to_string();
+    let (from, to) = last_30_days(today);
+    // Website sessions recorded in browser `?1` (or all browsers when `?1 = ''`).
+    let sessions = "FROM activities a
+                    LEFT JOIN app_group_members gm
+                      ON gm.process_name = a.process_name AND gm.deleted_at IS NULL
+                   WHERE a.url_host IS NOT NULL AND a.excluded = 0
+                     AND (?1 = '' OR gm.group_id = ?1)";
     // Time per domain
-    let usage_sql = "SELECT url_host,
-                            SUM(CASE WHEN local_date BETWEEN ?1 AND ?2
-                                     THEN duration_secs ELSE 0 END),
-                            SUM(duration_secs)
-                       FROM activities
-                      WHERE url_host IS NOT NULL AND excluded = 0
-                      GROUP BY url_host";
+    let usage_sql = format!(
+        "SELECT a.url_host,
+                SUM(CASE WHEN a.local_date BETWEEN ?2 AND ?3 THEN a.duration_secs ELSE 0 END),
+                SUM(a.duration_secs)
+           {sessions}
+          GROUP BY a.url_host"
+    );
     // The rule for each domain: domains seen in sessions, plus domains that only have a rule
     let rules_sql = format!(
         "WITH RECURSIVE {}
-         SELECT host, rule_host, category_id FROM host_rule",
-        matching_rule_host_sql(
-            "SELECT url_host FROM activities WHERE url_host IS NOT NULL AND excluded = 0
+         SELECT h.host, COALESCE(own.rule_host, general.rule_host),
+                COALESCE(own.category_id, general.category_id), own.host IS NULL
+           FROM hosts h
+           LEFT JOIN host_rule own ON own.host = h.host AND own.browser = ?1
+           LEFT JOIN host_rule general ON general.host = h.host AND general.browser = ''
+          WHERE COALESCE(own.host, general.host) IS NOT NULL",
+        matching_rule_host_sql(&format!(
+            "SELECT a.url_host {sessions}
              UNION
              SELECT host FROM site_rules
-              WHERE browser = '' AND device = '' AND deleted_at IS NULL"
-        ),
+              WHERE browser = ?1 AND device = '' AND deleted_at IS NULL"
+        )),
     );
+    // Per-browser overrides, populated only when listing global rules (`?1 = ''`).
+    let browser_rules_sql = "SELECT r.host, r.browser, COALESCE(g.display_name, r.browser) AS name,
+                                    r.category_id
+                               FROM site_rules r LEFT JOIN app_groups g ON g.id = r.browser
+                              WHERE ?1 = '' AND r.browser <> '' AND r.device = ''
+                                AND r.deleted_at IS NULL
+                              ORDER BY name";
 
-    let (usage, rules) = pool
+    let (usage, rules, browser_rules) = pool
         .0
         .call(move |conn| {
             let usage = conn
-                .prepare(usage_sql)
+                .prepare(&usage_sql)
                 .db()?
-                .query_map(rusqlite::params![from, to], |r| {
+                .query_map(rusqlite::params![browser_group_id, from, to], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, i64>(1)?,
@@ -77,17 +189,32 @@ pub async fn list(pool: &DbPool, today: NaiveDate) -> Result<Vec<SiteRow>> {
             let rules = conn
                 .prepare(&rules_sql)
                 .db()?
-                .query_map([], |r| {
+                .query_map([&browser_group_id], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
+                        r.get::<_, bool>(3)?,
                     ))
                 })
                 .db()?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .db()?;
-            Ok((usage, rules))
+            let browser_rules = conn
+                .prepare(browser_rules_sql)
+                .db()?
+                .query_map([&browser_group_id], |r| {
+                    let rule = BrowserRule {
+                        browser_group_id: r.get(1)?,
+                        name: r.get(2)?,
+                        category_id: r.get(3)?,
+                    };
+                    Ok((r.get::<_, String>(0)?, rule))
+                })
+                .db()?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .db()?;
+            Ok((usage, rules, browser_rules))
         })
         .await?;
 
@@ -102,15 +229,22 @@ pub async fn list(pool: &DbPool, today: NaiveDate) -> Result<Vec<SiteRow>> {
     // Each row of `rules`: `host` is the website; `rule_host` is the domain of the rule
     // that applies to it, the website itself or a parent domain; `category_id` is that
     // rule's category
-    for (host, rule_host, category_id) in rules {
+    for (host, rule_host, category_id, from_all_browsers) in rules {
         let row = rows
             .entry(host.clone())
             .or_insert_with(|| SiteRow::new(host.clone()));
         row.category_id = Some(category_id);
+        row.from_all_browsers = from_all_browsers;
         // A parent domain's rule applies: record which parent domain
         if rule_host != host {
             row.follows = Some(rule_host);
         }
+    }
+    for (host, rule) in browser_rules {
+        rows.entry(host.clone())
+            .or_insert_with(|| SiteRow::new(host))
+            .browser_rules
+            .push(rule);
     }
 
     let mut rows: Vec<SiteRow> = rows.into_values().collect();
@@ -131,18 +265,34 @@ impl SiteRow {
             minutes_total: 0,
             category_id: None,
             follows: None,
+            from_all_browsers: false,
+            browser_rules: Vec::new(),
         }
     }
+}
+
+/// Sets the global rule for `host` (shorthand for [`set_for_browser`] with [`ALL_BROWSERS`]).
+pub async fn set(pool: &DbPool, host: &str, category_id: &str) -> Result<()> {
+    set_for_browser(pool, host, ALL_BROWSERS, category_id).await
 }
 
 /// Assigns website `host` to category `category_id`: creates the rule if there is none,
 /// changes its category otherwise, and restores a removed rule.
 ///
+/// The rule applies only in the browser `browser_group_id`, or is the global rule with
+/// [`ALL_BROWSERS`].
+///
 /// Writes nothing, `updated_at` included, when the category is unchanged: sync keeps the
 /// latest change, so refreshing the time without changing anything would overwrite a real
 /// change made on another device.
-pub async fn set(pool: &DbPool, host: &str, category_id: &str) -> Result<()> {
+pub async fn set_for_browser(
+    pool: &DbPool,
+    host: &str,
+    browser_group_id: &str,
+    category_id: &str,
+) -> Result<()> {
     let host = normalize_host(host)?;
+    let browser_group_id = browser_group_id.to_string();
     let cat = category_id.trim().to_string();
     if cat.is_empty() {
         return Err(Error::InvalidInput("category id must not be empty"));
@@ -165,17 +315,32 @@ pub async fn set(pool: &DbPool, host: &str, category_id: &str) -> Result<()> {
             if !category_exists {
                 return Ok(Err("category does not exist or was deleted"));
             }
+            // The `browser` column has no FK constraint; soft-deleted app groups are still accepted
+            // since they revive automatically when captured again.
+            let group_exists = browser_group_id == ALL_BROWSERS
+                || tx
+                    .query_row(
+                        "SELECT 1 FROM app_groups WHERE id = ?1",
+                        [&browser_group_id],
+                        |_| Ok(()),
+                    )
+                    .optional()
+                    .db()?
+                    .is_some();
+            if !group_exists {
+                return Ok(Err("browser is not an app group"));
+            }
             let changed = tx
                 .execute(
-                    "INSERT INTO site_rules(host, category_id, updated_at)
-                 VALUES(?1, ?2, ?3)
+                    "INSERT INTO site_rules(host, browser, category_id, updated_at)
+                 VALUES(?1, ?2, ?3, ?4)
                  ON CONFLICT(host, browser, device) DO UPDATE
                     SET category_id = excluded.category_id,
                         updated_at = excluded.updated_at,
                         deleted_at = NULL
                   WHERE site_rules.category_id IS NOT excluded.category_id
                      OR site_rules.deleted_at IS NOT NULL",
-                    rusqlite::params![host, cat, now],
+                    rusqlite::params![host, browser_group_id, cat, now],
                 )
                 .db()?;
             if changed > 0 {
@@ -188,19 +353,27 @@ pub async fn set(pool: &DbPool, host: &str, category_id: &str) -> Result<()> {
     outcome.map_err(Error::InvalidInput)
 }
 
+/// Removes the global rule for `host` (shorthand for [`remove_for_browser`] with [`ALL_BROWSERS`]).
+pub async fn remove(pool: &DbPool, host: &str) -> Result<()> {
+    remove_for_browser(pool, host, ALL_BROWSERS).await
+}
+
 /// Removes the website's own rule by setting `deleted_at`. The row stays so that sync can
 /// carry the removal to other devices. Does nothing when there is no rule.
-pub async fn remove(pool: &DbPool, host: &str) -> Result<()> {
+///
+/// `browser_group_id` follows the same convention as [`set_for_browser`].
+pub async fn remove_for_browser(pool: &DbPool, host: &str, browser_group_id: &str) -> Result<()> {
     let host = normalize_host(host)?;
+    let browser_group_id = browser_group_id.to_string();
     let now = utc_now_rfc3339();
     pool.0
         .call(move |conn| {
             let tx = conn.transaction().db()?;
             let changed = tx
                 .execute(
-                    "UPDATE site_rules SET deleted_at = ?2, updated_at = ?2
-                 WHERE host = ?1 AND browser = '' AND device = '' AND deleted_at IS NULL",
-                    rusqlite::params![host, now],
+                    "UPDATE site_rules SET deleted_at = ?3, updated_at = ?3
+                 WHERE host = ?1 AND browser = ?2 AND device = '' AND deleted_at IS NULL",
+                    rusqlite::params![host, browser_group_id, now],
                 )
                 .db()?;
             if changed > 0 {
@@ -212,13 +385,13 @@ pub async fn remove(pool: &DbPool, host: &str) -> Result<()> {
     Ok(())
 }
 
-/// Returns the category of the rule a website uses now: its own rule, or else the rule of the
-/// nearest parent domain. `None` if neither exists.
+/// Returns the effective global category for `host` (its own rule or nearest parent domain),
+/// or `None` if neither exists.
 pub async fn category_of(pool: &DbPool, host: &str) -> Result<Option<String>> {
     let host = host.to_string();
     let sql = format!(
         "WITH RECURSIVE {}
-         SELECT category_id FROM host_rule",
+         SELECT category_id FROM host_rule WHERE browser = ''",
         matching_rule_host_sql("SELECT ?1"),
     );
     let category = pool
@@ -244,6 +417,15 @@ fn normalize_host(host: &str) -> Result<String> {
     Ok(host)
 }
 
+/// Returns the inclusive `(start, end)` dates for the last 30 days formatted as `YYYY-MM-DD`.
+fn last_30_days(today: NaiveDate) -> (String, String) {
+    let from = today - Duration::days(29);
+    (
+        from.format("%Y-%m-%d").to_string(),
+        today.format("%Y-%m-%d").to_string(),
+    )
+}
+
 fn to_minutes(secs: i64) -> u32 {
     (secs.max(0) as f64 / 60.0).round() as u32
 }
@@ -251,6 +433,7 @@ fn to_minutes(secs: i64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::repo::reports::test_seed::insert_visit;
     use crate::repo::test_util::{fresh_test_pool, TEST_SELF_ID};
 
     fn day(s: &str) -> NaiveDate {
@@ -411,28 +594,199 @@ mod tests {
         );
     }
 
-    /// 只限某个浏览器的规则不参与：列表里既不算这个网站自己的规则，也不算跟随。
-    #[tokio::test]
-    async fn browser_specific_rules_are_ignored() {
-        let pool = fresh_test_pool().await;
-        visit(&pool, TODAY, "bilibili.com", 600, false).await;
-        visit(&pool, TODAY, "live.bilibili.com", 600, false).await;
-        pool.0
-            .call(|conn| {
-                conn.execute(
-                    "INSERT INTO site_rules(host, browser, category_id, updated_at)
-                     VALUES ('bilibili.com', 'Safari', 'video', '2026-10-07T00:00:00Z')",
-                    [],
-                )
-                .db()?;
-                Ok(())
-            })
+    /// 今天在 `app` 里看了 `secs` 秒。应用组跟采集时一样建好。
+    async fn visit_in(pool: &DbPool, app: &str, host: &str, secs: i64) {
+        crate::repo::app_groups::ensure_group(pool, app)
             .await
             .unwrap();
+        insert_visit(pool, TODAY, app, Some(host), secs).await;
+    }
+
+    async fn row_in(pool: &DbPool, browser: &str, host: &str) -> Option<SiteRow> {
+        list_for_browser(pool, browser, day(TODAY))
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.host == host)
+    }
+
+    /// 只给 Firefox 设的规则不影响通用设置那一页的分类；那一页列出各浏览器单独设了什么，
+    /// 只有浏览器规则、没有会话的网站也列出来。
+    #[tokio::test]
+    async fn the_general_list_shows_browser_rules_without_applying_them() {
+        let pool = fresh_test_pool().await;
+        visit_in(&pool, "firefox.exe", "bilibili.com", 600).await;
+        visit_in(&pool, "firefox.exe", "live.bilibili.com", 600).await;
+        crate::repo::app_groups::rename(&pool, "Firefox", "火狐")
+            .await
+            .unwrap();
+        for host in ["bilibili.com", "unseen.example"] {
+            set_for_browser(&pool, host, "Firefox", "video")
+                .await
+                .unwrap();
+        }
 
         let parent = row(&pool, "bilibili.com").await.unwrap();
         assert_eq!((parent.category_id, parent.follows), (None, None));
-        assert_eq!(row(&pool, "live.bilibili.com").await.unwrap().follows, None);
+        let firefox = BrowserRule {
+            browser_group_id: "Firefox".into(),
+            name: "火狐".into(),
+            category_id: "video".into(),
+        };
+        assert_eq!(parent.browser_rules, vec![firefox.clone()]);
+        let live = row(&pool, "live.bilibili.com").await.unwrap();
+        assert_eq!((live.category_id, live.follows), (None, None));
+        assert_eq!(live.browser_rules, vec![], "子域名自己没有规则");
+        let unseen = row(&pool, "unseen.example").await.unwrap();
+        assert_eq!(unseen.browser_rules, vec![firefox]);
+    }
+
+    /// 选中一个浏览器，只列它访问过的网站、只算它的时长；同组的两个进程名合在一起算。
+    #[tokio::test]
+    async fn list_counts_only_the_chosen_browser() {
+        let pool = fresh_test_pool().await;
+        visit_in(&pool, "chrome.exe", "google.com", 600).await;
+        visit_in(&pool, "Google Chrome", "google.com", 1200).await;
+        visit_in(&pool, "firefox.exe", "google.com", 300).await;
+        visit_in(&pool, "firefox.exe", "github.com", 300).await;
+
+        let chrome = list_for_browser(&pool, "Google Chrome", day(TODAY))
+            .await
+            .unwrap();
+        let got: Vec<(&str, u32, u32)> = chrome
+            .iter()
+            .map(|r| (r.host.as_str(), r.minutes_30d, r.minutes_total))
+            .collect();
+        assert_eq!(got, vec![("google.com", 30, 30)]);
+        assert_eq!(row(&pool, "google.com").await.unwrap().minutes_30d, 35);
+    }
+
+    /// 选中一个浏览器，每一行说清规则从哪来：浏览器自己的、它上级域名的、通用设置的。
+    /// 通用设置里是隐私的，浏览器自己有规则也显示隐私。
+    #[tokio::test]
+    async fn list_says_where_the_rule_of_a_browser_comes_from() {
+        let pool = fresh_test_pool().await;
+        for host in [
+            "google.com",
+            "mail.google.com",
+            "pay.google.com",
+            "github.com",
+            "gist.github.com",
+            "none.example",
+        ] {
+            visit_in(&pool, "firefox.exe", host, 600).await;
+        }
+        set(&pool, "mail.google.com", "talk").await.unwrap();
+        set(&pool, "pay.google.com", "private").await.unwrap();
+        set(&pool, "github.com", "code").await.unwrap();
+        set_for_browser(&pool, "google.com", "Firefox", "video")
+            .await
+            .unwrap();
+
+        for (host, category, follows, from_all_browsers) in [
+            ("google.com", Some("video"), None, false),
+            ("mail.google.com", Some("video"), Some("google.com"), false),
+            ("pay.google.com", Some("private"), None, true),
+            ("github.com", Some("code"), None, true),
+            ("gist.github.com", Some("code"), Some("github.com"), true),
+            ("none.example", None, None, false),
+        ] {
+            let r = row_in(&pool, "Firefox", host).await.unwrap();
+            assert_eq!(
+                (
+                    r.category_id.as_deref(),
+                    r.follows.as_deref(),
+                    r.from_all_browsers
+                ),
+                (category, follows, from_all_browsers),
+                "{host}"
+            );
+        }
+    }
+
+    /// 一条浏览器规则都没有时，选中浏览器看到的分类全部来自通用设置。
+    #[tokio::test]
+    async fn a_browser_without_rules_lists_the_general_ones() {
+        let pool = fresh_test_pool().await;
+        visit_in(&pool, "Safari", "github.com", 600).await;
+        set(&pool, "github.com", "code").await.unwrap();
+
+        let r = row_in(&pool, "Safari", "github.com").await.unwrap();
+
+        assert_eq!(
+            (r.category_id.as_deref(), r.from_all_browsers),
+            (Some("code"), true)
+        );
+    }
+
+    /// 可选的浏览器：有网站记录的，和只有规则的；用得多的在前。没有网站记录的应用不列。
+    /// 图标取组里用得最多的进程的。
+    #[tokio::test]
+    async fn list_browsers_has_those_with_websites_or_rules() {
+        let pool = fresh_test_pool().await;
+        assert_eq!(list_browsers(&pool, day(TODAY)).await.unwrap(), vec![]);
+        visit_in(&pool, "firefox.exe", "google.com", 300).await;
+        visit_in(&pool, "chrome.exe", "google.com", 900).await;
+        visit_in(&pool, "Google Chrome", "github.com", 300).await;
+        for app in ["Code", "Safari"] {
+            crate::repo::app_groups::ensure_group(&pool, app)
+                .await
+                .unwrap();
+        }
+        for browser in ["Safari", "Firefox"] {
+            set_for_browser(&pool, "google.com", browser, "video")
+                .await
+                .unwrap();
+        }
+
+        let browsers = list_browsers(&pool, day(TODAY)).await.unwrap();
+
+        let got: Vec<(&str, &str, u32)> = browsers
+            .iter()
+            .map(|b| (b.id.as_str(), b.icon_process.as_str(), b.minutes_30d))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("Google Chrome", "chrome.exe", 20),
+                ("Firefox", "firefox.exe", 5),
+                ("Safari", "Safari", 0),
+            ]
+        );
+    }
+
+    /// 浏览器的规则和通用设置各存各的：改一边、取消一边，另一边不动。应用组里没有的浏览器拒绝。
+    #[tokio::test]
+    async fn browser_rules_are_set_and_removed_on_their_own() {
+        let pool = fresh_test_pool().await;
+        visit_in(&pool, "firefox.exe", "google.com", 600).await;
+        set(&pool, "google.com", "code").await.unwrap();
+
+        set_for_browser(&pool, "google.com", "Firefox", "video")
+            .await
+            .unwrap();
+        let r = row_in(&pool, "Firefox", "google.com").await.unwrap();
+        assert_eq!(r.category_id.as_deref(), Some("video"));
+        assert_eq!(
+            category_of(&pool, "google.com").await.unwrap().as_deref(),
+            Some("code"),
+            "插件读到的是通用设置"
+        );
+
+        remove_for_browser(&pool, "google.com", "Firefox")
+            .await
+            .unwrap();
+        let r = row_in(&pool, "Firefox", "google.com").await.unwrap();
+        assert_eq!(
+            (r.category_id.as_deref(), r.from_all_browsers),
+            (Some("code"), true)
+        );
+        assert_eq!(rule_outbox_count(&pool).await, 3);
+
+        let err = set_for_browser(&pool, "google.com", "NoSuchBrowser", "video")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
     }
 
     /// 近 30 天和全部时长分开算，被忽略的会话不算；先按近 30 天、再按全部时长排；

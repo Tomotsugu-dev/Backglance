@@ -1540,6 +1540,117 @@ mod tests {
         );
     }
 
+    /// 每条规则写成（网站，浏览器的应用组 id，分类），空 id 是通用设置；浏览器都归在 browse。
+    async fn browsers_with_rules(rules: &[(&str, &str, &str)]) -> DbPool {
+        let pool = fresh_test_pool().await;
+        for app in ["Google Chrome", "chrome.exe", "Firefox", "Safari"] {
+            assign_app(&pool, app, "browse").await.unwrap();
+        }
+        for (host, browser, category) in rules {
+            crate::repo::site_rules::set_for_browser(&pool, host, browser, category)
+                .await
+                .unwrap();
+        }
+        pool
+    }
+
+    /// 升级前存下的规则 `browser` 都是空的，升级后对每个浏览器都有效。
+    #[tokio::test]
+    async fn existing_rules_apply_to_every_browser() {
+        let pool = browsers_with_rules(&[]).await;
+        pool.0
+            .call(|conn| {
+                conn.execute(
+                    "INSERT INTO site_rules(host, category_id, updated_at)
+                     VALUES ('youtube.com', 'video', '2026-10-07T00:00:00Z')",
+                    [],
+                )
+                .db()
+            })
+            .await
+            .unwrap();
+
+        for browser in ["Google Chrome", "chrome.exe", "Firefox", "Safari"] {
+            let got = category_of(&pool, browser, Some("www.youtube.com")).await;
+            assert_eq!(got, "video", "{browser}");
+        }
+    }
+
+    /// 浏览器优先于域名：浏览器自己在上级域名上有规则，就不看通用设置，哪怕通用设置的
+    /// 域名更具体。别的浏览器照旧用通用设置。
+    #[tokio::test]
+    async fn browser_rule_wins_over_a_general_subdomain_rule() {
+        let pool = browsers_with_rules(&[
+            ("google.com", "", "video"),
+            ("mail.google.com", "", "talk"),
+            ("google.com", "Firefox", "code"),
+        ])
+        .await;
+
+        for (browser, host, want) in [
+            ("Firefox", "google.com", "code"),
+            ("Firefox", "mail.google.com", "code"),
+            ("Safari", "google.com", "video"),
+            ("Safari", "mail.google.com", "talk"),
+        ] {
+            let got = category_of(&pool, browser, Some(host)).await;
+            assert_eq!(got, want, "{browser} {host}");
+        }
+    }
+
+    /// 浏览器只在别的网站上有规则：这个网站用通用设置；通用设置也没有，用应用的分类。
+    #[tokio::test]
+    async fn browser_without_own_rule_uses_the_general_rule() {
+        let pool = browsers_with_rules(&[
+            ("github.com", "", "code"),
+            ("google.com", "Firefox", "video"),
+        ])
+        .await;
+
+        for (browser, host, want) in [
+            ("Firefox", "gist.github.com", "code"),
+            ("Firefox", "example.com", "browse"),
+            ("Safari", "google.com", "browse"),
+        ] {
+            let got = category_of(&pool, browser, Some(host)).await;
+            assert_eq!(got, want, "{browser} {host}");
+        }
+    }
+
+    /// 同一个应用组的进程名共用这个浏览器的规则。
+    #[tokio::test]
+    async fn apps_in_one_group_share_browser_rules() {
+        let pool = browsers_with_rules(&[("google.com", "Google Chrome", "video")]).await;
+
+        for browser in ["Google Chrome", "chrome.exe"] {
+            let got = category_of(&pool, browser, Some("google.com")).await;
+            assert_eq!(got, "video", "{browser}");
+        }
+    }
+
+    /// 通用设置里是隐私的网站，浏览器的规则放不开；浏览器也可以只把自己这边设成隐私。
+    #[tokio::test]
+    async fn general_private_rule_wins_in_every_browser() {
+        let pool = browsers_with_rules(&[
+            ("pay.google.com", "", "private"),
+            ("google.com", "Firefox", "code"),
+            ("pay.google.com", "Firefox", "code"),
+            ("bank.example", "", "browse"),
+            ("bank.example", "Firefox", "private"),
+        ])
+        .await;
+
+        for (browser, host, want) in [
+            ("Firefox", "pay.google.com", "private"),
+            ("Safari", "pay.google.com", "private"),
+            ("Firefox", "www.bank.example", "private"),
+            ("Safari", "www.bank.example", "browse"),
+        ] {
+            let got = category_of(&pool, browser, Some(host)).await;
+            assert_eq!(got, want, "{browser} {host}");
+        }
+    }
+
     /// 第 5 行：没有网站规则就用应用的分类。
     #[tokio::test]
     async fn app_category_when_no_site_rule() {
