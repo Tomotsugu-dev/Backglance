@@ -52,6 +52,8 @@ FIXED = {'$.captureIntervalSeconds': 30, '$.screenshotOnSwitch': True, '$.minimi
 SAVED = ('$.screenshotEnabled', '$.memoryOcrResident', *FIXED)
 # The window and tray icon were called hindsight before the rename
 MAIN_TITLES = ('Backglance', 'hindsight')
+# The OCR model in use, in <data folder>/ai/ocr/
+OCR_MODEL = 'pp-ocrv6-small'
 
 WORDS = ('the quick brown fox jumps over the lazy dog while a small team reviews the weekly plan '
          'budget numbers look fine but the release date may move by two days so we write notes '
@@ -100,6 +102,8 @@ class Bench:
     PLUGIN_LEVELS = ('none', 'focus', 'focus_island')
     # The platform's own CSV columns, after the shared ones
     EXTRA_FIELDS = ()
+    # The OCR runtime library in <data folder>/ai/runtime/
+    OCR_RUNTIME = ''
 
     def __init__(self, data):
         self.data = data
@@ -350,6 +354,10 @@ class Bench:
         if FOCUS not in self.read_plugins()[0] and any(p != 'none' for _, p in self.plan):
             sys.exit('Focus is not installed. Install it, or leave out its settings with BENCH_ONLY.')
         if any(SWITCHES[s][1] for s, _ in self.plan):
+            ai = os.path.join(self.data, 'ai')
+            if not (os.path.exists(os.path.join(ai, 'runtime', self.OCR_RUNTIME))
+                    and os.path.isdir(os.path.join(ai, 'ocr', OCR_MODEL))):
+                sys.exit('The OCR components are not downloaded. Turn on OCR in the app once, then start again.')
             waiting = self.pending()
             if waiting > BACKLOG_LIMIT:
                 sys.exit(f'{waiting} screenshots wait for OCR. Recognize them in the app first, then start again.')

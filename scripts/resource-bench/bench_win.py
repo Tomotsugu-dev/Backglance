@@ -290,6 +290,7 @@ def _quit_from_tray():
 
 class WinBench(Bench):
     EXTRA_FIELDS = ('commit',)
+    OCR_RUNTIME = 'onnxruntime.dll'
 
     def __init__(self):
         super().__init__(DATA)
