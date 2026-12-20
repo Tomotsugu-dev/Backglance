@@ -110,12 +110,12 @@ fn frontmost_matches_pid(expected_pid: u32) -> bool {
 
 /// Reads the current page URL from a focused Firefox / Gecko window via macOS Accessibility.
 ///
-/// When Accessibility permission is not granted, shows the system prompt once and returns `None`.
-/// Also returns `None` when the foreground process changed or no URL is found within the
+/// Triggers a one-time Accessibility permission alert and returns `None` when permission is
+/// missing. Also returns `None` when the foreground process changed or no URL is found within the
 /// traversal budget.
 pub(super) fn read_url(window: &WindowInfo) -> Option<String> {
     if !crate::permissions::is_accessibility_granted() {
-        crate::permissions::request_accessibility_once();
+        crate::permissions::request_accessibility_once(&window.app_name);
         return None;
     }
     if window.pid == 0 || window.pid > i32::MAX as u32 {

@@ -62,12 +62,10 @@ extern "C" {
     fn AXIsProcessTrustedWithOptions(options: &objc2_core_foundation::CFDictionary) -> u8;
 }
 
-/// Name of the marker file that records the Accessibility request. It is written to
-/// `<data_root>/.accessibility_requested`, so the prompt is not shown again after a restart.
+/// Marker filename written to `<data_root>/.accessibility_requested` to avoid re-prompting across restarts.
 const ACCESSIBILITY_MARKER_FILE: &str = ".accessibility_requested";
 
-/// Set once the prompt was shown in this process. It stops a second prompt when two calls run at
-/// the same time or when the marker file cannot be written.
+/// In-process guard preventing duplicate prompts under concurrency or when writing the marker file fails.
 static ACCESSIBILITY_ASKED: AtomicBool = AtomicBool::new(false);
 
 /// Checks whether macOS Accessibility permission is granted without displaying any prompt.
@@ -77,19 +75,19 @@ pub fn is_accessibility_granted() -> bool {
 }
 
 /// See [`super::request_accessibility_once`].
-pub fn request_accessibility_once() {
+pub fn request_accessibility_once(browser: &str) {
     ask_once(
         is_accessibility_granted(),
         &accessibility_marker_path(),
         &ACCESSIBILITY_ASKED,
-        show_accessibility_prompt,
+        || show_accessibility_alert(browser.to_string()),
     );
 }
 
 /// See [`super::open_accessibility_settings`].
 ///
-/// When the user opens the settings, the marker does not stop the prompt: if permission is not
-/// granted, it shows the prompt and writes the marker.
+/// Explicitly opening Settings bypasses the requested marker: if not yet granted, it prompts and
+/// writes the marker.
 pub fn open_accessibility_settings() -> crate::error::Result<()> {
     if !is_accessibility_granted() {
         ACCESSIBILITY_ASKED.store(true, Ordering::Relaxed);
@@ -109,8 +107,7 @@ fn accessibility_marker_path() -> PathBuf {
     crate::bootstrap::data_root().join(ACCESSIBILITY_MARKER_FILE)
 }
 
-/// Shows the macOS Accessibility prompt and adds Backglance to the list in System Settings.
-/// Returns without waiting for the user.
+/// Triggers the macOS Accessibility prompt asynchronously and registers Backglance in System Settings.
 fn show_accessibility_prompt() {
     use objc2_core_foundation::{CFBoolean, CFDictionary, CFString};
 
@@ -123,24 +120,23 @@ fn show_accessibility_prompt() {
     }
 }
 
-/// Calls `prompt` once when permission is not granted and was never requested, and writes the
-/// `marker` file.
+/// Invokes `prompt` at most once when permission is not granted and has not been requested,
+/// persisting `marker`.
 ///
-/// `asked` limits it to one call in this process, also when the marker file cannot be written.
-/// `marker` stops it from running again after a restart.
+/// `asked` enforces once-per-process (including when `marker` cannot be written); `marker`
+/// deduplicates across restarts.
 fn ask_once(granted: bool, marker: &Path, asked: &AtomicBool, prompt: impl FnOnce()) {
     if granted || asked.swap(true, Ordering::Relaxed) || marker.exists() {
         return;
     }
-    // Write the marker before the prompt, so the request is recorded even if the process exits or
-    // this runs again while the prompt is open.
+    // Persist the marker before prompting so exiting or re-entering while the prompt is open cannot drop it.
     if let Err(e) = write_marker(marker) {
         log::warn!("could not write {}: {e}", marker.display());
     }
     prompt();
 }
 
-/// Writes a permission request marker file, creating its parent folder if needed.
+/// Writes a permission marker file, creating parent directories if needed.
 fn write_marker(marker: &Path) -> std::io::Result<()> {
     if let Some(parent) = marker.parent() {
         std::fs::create_dir_all(parent)?;
@@ -162,14 +158,101 @@ struct AlertText {
 /// Expects one of the six language codes returned by [`crate::platform::system_language`];
 /// unrecognized codes fall back to English.
 fn accessibility_alert_text(lang: &str, browser: &str) -> AlertText {
-    // TODO: implemented in the next commit.
-    let _ = (lang, browser);
+    let (title, message, open, later) = match lang {
+        "zh" => (
+            format!("Backglance 还读不到 {browser} 的网址"),
+            format!("要记录在 {browser} 里访问的网站，请在系统设置里添加 Backglance。"),
+            "打开系统设置",
+            "稍后",
+        ),
+        "tw" => (
+            format!("Backglance 還讀不到 {browser} 的網址"),
+            format!("若要記錄在 {browser} 中造訪的網站，請在系統設定中加入 Backglance。"),
+            "打開系統設定",
+            "稍後",
+        ),
+        "ja" => (
+            format!("Backglance はまだ {browser} のサイトを読み取れません"),
+            format!(
+                "{browser} で開いたサイトを記録するには、システム設定で Backglance を追加してください。"
+            ),
+            "システム設定を開く",
+            "後で",
+        ),
+        "pt" => (
+            format!("O Backglance ainda não consegue ler os sites do {browser}"),
+            format!(
+                "Para registrar os sites do {browser}, adicione o Backglance nos Ajustes do Sistema."
+            ),
+            "Abrir Ajustes do Sistema",
+            "Mais tarde",
+        ),
+        "es" => (
+            format!("Backglance aún no puede leer los sitios de {browser}"),
+            format!("Para registrar los sitios de {browser}, añade Backglance en Ajustes del Sistema."),
+            "Abrir Ajustes del Sistema",
+            "Más tarde",
+        ),
+        _ => (
+            format!("Backglance can't read {browser} sites yet"),
+            format!("To record {browser} sites, add Backglance in System Settings."),
+            "Open System Settings",
+            "Later",
+        ),
+    };
     AlertText {
-        title: String::new(),
-        message: String::new(),
-        open: "",
-        later: "",
+        title,
+        message,
+        open,
+        later,
     }
+}
+
+/// Displays the Accessibility permission alert on a background thread and returns immediately.
+///
+/// Opens Accessibility settings via [`open_accessibility_settings`] if the user confirms.
+fn show_accessibility_alert(browser: String) {
+    std::thread::spawn(move || {
+        let text = accessibility_alert_text(crate::platform::system_language(), &browser);
+        if user_chose_open(&text) {
+            if let Err(e) = open_accessibility_settings() {
+                log::warn!("{e}");
+            }
+        }
+    });
+}
+
+/// Displays a native macOS alert blocking until the user responds, returning `true` if they chose
+/// the primary "Open System Settings" button.
+fn user_chose_open(text: &AlertText) -> bool {
+    use objc2_core_foundation::{
+        kCFUserNotificationDefaultResponse, kCFUserNotificationNoteAlertLevel, CFOptionFlags,
+        CFString, CFUserNotification,
+    };
+
+    let title = CFString::from_str(&text.title);
+    let message = CFString::from_str(&text.message);
+    let open = CFString::from_static_str(text.open);
+    let later = CFString::from_static_str(text.later);
+    let mut response: CFOptionFlags = 0;
+    // SAFETY: every argument outlives the call, and `response` is a valid pointer.
+    let result = unsafe {
+        CFUserNotification::display_alert(
+            0.0,
+            kCFUserNotificationNoteAlertLevel,
+            None,
+            None,
+            None,
+            Some(&title),
+            Some(&message),
+            Some(&open),
+            Some(&later),
+            None,
+            &mut response,
+        )
+    };
+    // The lowest two bits of `response` encode which button the user pressed.
+    result == 0 && response & 0x3 == kCFUserNotificationDefaultResponse
 }
 
 #[cfg(test)]
@@ -177,7 +260,7 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    /// 测试用临时目录，析构时自动清理。
+    /// Temporary directory cleaned up automatically on drop.
     struct TempDir(PathBuf);
 
     impl TempDir {
@@ -248,7 +331,7 @@ mod tests {
     #[test]
     fn 标记写不进去_本次运行只弹一次() {
         let dir = TempDir::new();
-        // 父路径为普通文件，模拟无法创建目录导致标记文件写入失败的场景
+        // Place a regular file at the parent path so directory creation fails and the marker cannot be written.
         let not_a_dir = dir.0.join("not-a-dir");
         std::fs::write(&not_a_dir, b"").unwrap();
         let marker = not_a_dir.join(ACCESSIBILITY_MARKER_FILE);
