@@ -29,7 +29,9 @@ export function PrivacyDialog({ state, onConfirm, onCancel }: PrivacyDialogProps
     const empty = count.kind === "done" && count.count.activities === 0;
     const many = state.many ? "Many" : "";
     lines = [
-      t(state.site ? `${K}.siteEffect${many}` : `${K}.appEffect${many}`),
+      state.browserName !== undefined
+        ? t(`${K}.siteEffectInBrowser${many}`, { browser: state.browserName })
+        : t(state.site ? `${K}.siteEffect${many}` : `${K}.appEffect${many}`),
       count.kind === "loading"
         ? t(`${K}.counting`)
         : count.kind === "failed"

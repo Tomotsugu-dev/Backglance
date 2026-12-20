@@ -1105,6 +1105,8 @@
         "siteEffect": "Backglance stops recording this website and its subdomains.",
         "appEffectMany": "Backglance stops recording them.",
         "siteEffectMany": "Backglance stops recording these websites and their subdomains.",
+        "siteEffectInBrowser": "Backglance stops recording this website and its subdomains in {{browser}}. Other browsers are not affected.",
+        "siteEffectInBrowserMany": "Backglance stops recording these websites and their subdomains in {{browser}}. Other browsers are not affected.",
         "counting": "Counting what will be deleted…",
         "countFailed": "Could not count what will be deleted: {{error}}",
         "noData": "Nothing is recorded for it on this device yet.",
@@ -1194,7 +1196,9 @@
     "sites": {
       "intro": "Give each domain in your browser its own category.",
       "infoTipAria": "How website categories work",
-      "infoTipBody": "A domain without a category follows its browser's category. A subdomain without a category follows its parent domain's category.",
+      "infoTipBody": "A domain without a category follows its browser's category. A subdomain without a category follows its parent domain's category. Pick a browser to give it its own settings. They come before the general settings, but a website that is private in the general settings is private in every browser.",
+      "browsersAria": "Browser",
+      "allBrowsers": "All browsers (general)",
       "searchPlaceholder": "Search websites",
       "header": {
         "site": "Website",
@@ -1205,6 +1209,12 @@
         "category": "Category"
       },
       "follows": "Follows {{host}}",
+      "followsGeneral": "Follows the general settings",
+      "followsGeneralHost": "Follows {{host}} in the general settings",
+      "lockedPrivate": "Private in the general settings, so private in every browser",
+      "browserRule": "{{browser}}: {{category}}",
+      "nameInBrowser": "{{name}} ({{browser}})",
+      "emptyInBrowser": "No website time recorded in this browser yet.",
       "expand": "Show subdomains",
       "collapse": "Hide subdomains",
       "subdomains_one": "{{count}} subdomain",

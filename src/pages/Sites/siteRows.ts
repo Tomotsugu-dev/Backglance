@@ -1,4 +1,5 @@
 import type { SiteRow } from "../../api/hindsight";
+import { PRIVATE_CATEGORY_ID } from "../../utils/privateCategory";
 
 /** Where a website's category comes from: its own rule, a parent domain's rule, or no rule. */
 export type SiteRuleSource = "own" | "parent" | "none";
@@ -29,6 +30,27 @@ export function purgeHosts(rows: SiteRow[]): string[] {
   return rows
     .filter((row) => !rows.some((other) => deletedWith(row, other.host)))
     .map((row) => row.host);
+}
+
+/**
+ * The hosts whose data goes away when the websites `picked` become private, for the confirm
+ * dialog. In one browser (`inBrowser`), a rule also covers the subdomains that only have a rule
+ * in the settings for all browsers: the browser's own rules win over those.
+ */
+export function privateHosts(rows: SiteRow[], picked: string[], inBrowser: boolean): string[] {
+  const covered = rows.filter((row) =>
+    picked.some((host) => {
+      if (row.host === host) return true;
+      if (!row.host.endsWith(`.${host}`)) return false;
+      return (inBrowser && row.fromAllBrowsers) || deletedWith(row, host);
+    }),
+  );
+  return purgeHosts(covered);
+}
+
+/** In one browser, a website that is private for all browsers cannot be changed. */
+export function isLocked(row: SiteRow): boolean {
+  return row.fromAllBrowsers && row.categoryId === PRIVATE_CATEGORY_ID;
 }
 
 /** A website and the subdomains listed under it. */

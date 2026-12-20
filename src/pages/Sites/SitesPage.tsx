@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { ArrowRight, ChevronDown, ChevronRight, Globe, Info, Search } from "lucide-react";
 import youtubeIcon from "../../assets/site-icons/youtube.svg";
-import { api, type SiteRow } from "../../api/hindsight";
+import { api, type BrowserRule, type SiteBrowser, type SiteRow } from "../../api/hindsight";
 import { ROUTES } from "../../config/nav";
 import { logError } from "../../lib/logger";
 import { useCategories } from "../../state/categories";
@@ -31,9 +31,12 @@ import { AssignDropdown } from "../Categories/parts";
 import { BatchBar, SelectModeButton } from "../Categories/BatchBar";
 import categoriesStyles from "../Categories/Categories.module.css";
 import filterBarStyles from "../Apps/AppsFilterBar.module.css";
+import { ALL_BROWSERS, BrowserTabs } from "./BrowserTabs";
 import {
   filterGroups,
   groupSites,
+  isLocked,
+  privateHosts,
   purgeHosts,
   ruleSource,
   sortGroups,
@@ -80,7 +83,8 @@ function SiteIconPreview() {
 
 /**
  * Website classification tab (ADR-0013): assign a website to a category so that its
- * time in a browser counts toward that category instead of the browser's.
+ * time in a browser counts toward that category instead of the browser's. The settings are for
+ * all browsers, or for the one picked in the tabs (ADR-0025).
  */
 export default function SitesPage() {
   const { t } = useTranslation();
@@ -97,18 +101,39 @@ export default function SitesPage() {
   const [savingIcons, setSavingIcons] = useState(false);
   const [iconSaveFailed, setIconSaveFailed] = useState(false);
 
+  const [browser, setBrowser] = useState(ALL_BROWSERS);
+  const [browsers, setBrowsers] = useState<SiteBrowser[]>([]);
+  // Only the last load counts: one for the browser picked before may come back late
+  const loadId = useRef(0);
+
   const reload = useCallback(async () => {
+    const id = ++loadId.current;
     try {
-      setRows(await api.listSites());
+      const [nextRows, nextBrowsers] = await Promise.all([
+        api.listSites(browser),
+        api.listSiteBrowsers(),
+      ]);
+      if (loadId.current !== id) return;
+      setRows(nextRows);
+      setBrowsers(nextBrowsers);
     } catch (e) {
+      if (loadId.current !== id) return;
       logError("sites.list", e);
       setRows([]);
     }
-  }, []);
+  }, [browser]);
 
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  const inBrowser = browser !== ALL_BROWSERS;
+  const browserName = browsers.find((b) => b.id === browser)?.name ?? browser;
+  /** With one browser and no settings of its own, there is nothing to pick */
+  const showTabs =
+    inBrowser || browsers.length > 1 || (rows ?? []).some((row) => row.browserRules.length > 0);
+  const siteTarget = (host: string) => ({ kind: "site" as const, host, browserGroupId: browser });
+  const setRule = (host: string, categoryId: string) => api.setSiteRule(host, categoryId, browser);
 
   const privacy = usePrivacyDialog(reload);
 
@@ -135,9 +160,32 @@ export default function SitesPage() {
   /** The remove dialog: null when closed, else the picked websites */
   const [removing, setRemoving] = useState<{ rows: SiteRow[]; name: string } | null>(null);
 
-  const pickedRows = () => shownRows.filter((row) => selection.isPicked(row.host));
+  const pickBrowser = (next: string) => {
+    if (next === browser) return;
+    selection.stop();
+    setRows(null);
+    setBrowser(next);
+  };
+
+  const pickedRows = () =>
+    shownRows.filter((row) => selection.isPicked(row.host) && !isLocked(row));
+  /** The name for a dialog. In one browser, it says which one. */
+  const dialogName = (name: string) =>
+    inBrowser ? t("categories.sites.nameInBrowser", { name, browser: browserName }) : name;
   const pickedName = (picked: SiteRow[]) =>
-    picked.length === 1 ? picked[0].host : t("categories.batch.sites", { count: picked.length });
+    dialogName(
+      picked.length === 1 ? picked[0].host : t("categories.batch.sites", { count: picked.length }),
+    );
+  /** Asks before the websites become private. */
+  const confirmPrivate = (name: string, hosts: string[], save: () => Promise<void>) =>
+    privacy.confirm({
+      name,
+      site: true,
+      many: hosts.length > 1,
+      browserName: inBrowser ? browserName : undefined,
+      targets: privateHosts(rows ?? [], hosts, inBrowser).map(siteTarget),
+      save,
+    });
 
   /** Runs `op` for each website, one after another. A failure is logged and the rest go on. */
   const forEachSite = async (
@@ -157,26 +205,22 @@ export default function SitesPage() {
 
   const onBatchAssign = (categoryId: string) => {
     const picked = pickedRows();
+    if (picked.length === 0) return;
     const hosts = picked.map((row) => row.host);
     if (categoryId === PRIVATE_CATEGORY_ID) {
-      privacy.confirm({
-        name: pickedName(picked),
-        site: true,
-        many: picked.length > 1,
-        targets: purgeHosts(picked).map((host) => ({ kind: "site", host })),
-        save: async () => {
-          await saveEach(hosts, (host) => api.setSiteRule(host, PRIVATE_CATEGORY_ID));
-          selection.stop();
-        },
+      confirmPrivate(pickedName(picked), hosts, async () => {
+        await saveEach(hosts, (host) => setRule(host, PRIVATE_CATEGORY_ID));
+        selection.stop();
       });
       return;
     }
     selection.stop();
-    void forEachSite("sites.batchAssign", hosts, (host) => api.setSiteRule(host, categoryId));
+    void forEachSite("sites.batchAssign", hosts, (host) => setRule(host, categoryId));
   };
 
   const onBatchRemove = () => {
     const picked = pickedRows();
+    if (picked.length === 0) return;
     setRemoving({ rows: picked, name: pickedName(picked) });
   };
 
@@ -236,19 +280,14 @@ export default function SitesPage() {
   // A rule on a parent domain changes its subdomains too, so reload the whole list.
   const onPick = async (host: string, categoryId: string | null) => {
     if (categoryId === PRIVATE_CATEGORY_ID) {
-      privacy.confirm({
-        name: host,
-        site: true,
-        targets: [{ kind: "site", host }],
-        save: () => api.setSiteRule(host, PRIVATE_CATEGORY_ID),
-      });
+      confirmPrivate(dialogName(host), [host], () => setRule(host, PRIVATE_CATEGORY_ID));
       return;
     }
     try {
       if (categoryId === null) {
-        await api.removeSiteRule(host);
+        await api.removeSiteRule(host, browser);
       } else {
-        await api.setSiteRule(host, categoryId);
+        await setRule(host, categoryId);
       }
     } catch (e) {
       // 删掉子域名自己的规则以后，它可能跟着上级变成隐私：规则已经删了，只是数据没删完
@@ -259,6 +298,23 @@ export default function SitesPage() {
     await reload();
   };
 
+  /** Where the category of a row comes from, when it is not the website's own rule */
+  const ruleNote = (row: SiteRow): string | null => {
+    const { follows: host, fromAllBrowsers } = row;
+    if (isLocked(row)) return t("categories.sites.lockedPrivate");
+    if (fromAllBrowsers) {
+      return host === null
+        ? t("categories.sites.followsGeneral")
+        : t("categories.sites.followsGeneralHost", { host });
+    }
+    return host === null ? null : t("categories.sites.follows", { host });
+  };
+  const browserRuleNote = (rule: BrowserRule) =>
+    t("categories.sites.browserRule", {
+      browser: rule.name,
+      category: categories.find((c) => c.id === rule.categoryId)?.name ?? rule.categoryId,
+    });
+
   // `lead` is the open/close button of a group, or an empty slot that keeps columns aligned.
   const siteRow = (
     row: SiteRow,
@@ -267,9 +323,11 @@ export default function SitesPage() {
     note: string | null,
     child: boolean,
   ) => {
-    const source = ruleSource(row);
-    const sub =
-      note ?? (source === "parent" ? t("categories.sites.follows", { host: row.follows }) : null);
+    const own = ruleSource(row) === "own" && !row.fromAllBrowsers;
+    const locked = isLocked(row);
+    const sub = [note, ruleNote(row), ...row.browserRules.map(browserRuleNote)]
+      .filter(Boolean)
+      .join(" · ");
     const picked = selection.isPicked(row.host);
     return (
       // The checkbox is the keyboard way to pick a row; a click elsewhere on it is a shortcut.
@@ -302,7 +360,11 @@ export default function SitesPage() {
             <span className={styles.host} title={row.host}>
               {row.host}
             </span>
-            {sub && <span className={styles.follows}>{sub}</span>}
+            {sub && (
+              <span className={styles.follows} title={sub}>
+                {sub}
+              </span>
+            )}
           </div>
         </div>
         <span className={styles.num}>{formatDuration(row.minutes30d)}</span>
@@ -313,9 +375,9 @@ export default function SitesPage() {
             currentCategoryId={row.categoryId}
             // Only a website's own rule can be removed; an inherited category
             // is changed by giving the website its own rule.
-            allowClear={source === "own"}
+            allowClear={own}
             clearLabel={t("categories.sites.removeRule")}
-            readOnly={selection.active}
+            readOnly={selection.active || locked}
             onPick={(categoryId) => onPick(row.host, categoryId)}
           />
         </div>
@@ -401,6 +463,8 @@ export default function SitesPage() {
         </div>
       </header>
 
+      {showTabs && <BrowserTabs browsers={browsers} value={browser} onChange={pickBrowser} />}
+
       <div className={filterBarStyles.bar}>
         <TextInput
           className={filterBarStyles.search}
@@ -455,6 +519,8 @@ export default function SitesPage() {
       <section className={categoriesStyles.card}>
         {rows === null || visibleGroups === null ? (
           <div className={styles.status}>{t("categories.sites.loading")}</div>
+        ) : rows.length === 0 && inBrowser ? (
+          <div className={styles.status}>{t("categories.sites.emptyInBrowser")}</div>
         ) : rows.length === 0 ? (
           <div className={styles.status}>
             {t("categories.sites.empty")}{" "}
@@ -518,14 +584,14 @@ export default function SitesPage() {
       <RemoveAppDialog
         open={removing !== null}
         title={t("apps.remove.title", { name: removing?.name ?? "" })}
-        targets={purgeHosts(removing?.rows ?? []).map((host) => ({ kind: "site", host }))}
+        targets={purgeHosts(removing?.rows ?? []).map(siteTarget)}
         texts="sites"
         onDelete={() => {
           if (!removing) return;
           setRemoving(null);
           selection.stop();
           void forEachSite("sites.delete", purgeHosts(removing.rows), (host) =>
-            api.purgeSiteData(host),
+            api.purgeSiteData(host, browser),
           );
         }}
         onMakePrivate={() => {
@@ -535,7 +601,7 @@ export default function SitesPage() {
           const hosts = removing.rows.map((row) => row.host);
           privacy.run({
             name: removing.name,
-            save: () => saveEach(hosts, (host) => api.setSiteRule(host, PRIVATE_CATEGORY_ID)),
+            save: () => saveEach(hosts, (host) => setRule(host, PRIVATE_CATEGORY_ID)),
           });
         }}
         onExclude={() => {
@@ -543,9 +609,7 @@ export default function SitesPage() {
           setRemoving(null);
           selection.stop();
           const hosts = removing.rows.map((row) => row.host);
-          void forEachSite("sites.exclude", hosts, (host) =>
-            api.setSiteRule(host, EXCLUDED_CATEGORY_ID),
-          );
+          void forEachSite("sites.exclude", hosts, (host) => setRule(host, EXCLUDED_CATEGORY_ID));
         }}
         onCancel={() => setRemoving(null)}
       />

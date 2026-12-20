@@ -1103,6 +1103,8 @@
         "siteEffect": "以后不再记录这个网站和它的子域名。",
         "appEffectMany": "以后不再记录它们。",
         "siteEffectMany": "以后不再记录这些网站和它们的子域名。",
+        "siteEffectInBrowser": "以后在 {{browser}} 里不再记录这个网站和它的子域名，别的浏览器不受影响。",
+        "siteEffectInBrowserMany": "以后在 {{browser}} 里不再记录这些网站和它们的子域名，别的浏览器不受影响。",
         "counting": "正在统计要删多少…",
         "countFailed": "没能统计出要删多少：{{error}}",
         "noData": "本机还没有它的记录。",
@@ -1192,7 +1194,9 @@
     "sites": {
       "intro": "给浏览器中的每个域名单独指定分类。",
       "infoTipAria": "网站归类说明",
-      "infoTipBody": "未设置的域名默认沿用浏览器所属的分类，未设置的子域名默认沿用母域名的分类。",
+      "infoTipBody": "未设置的域名默认沿用浏览器所属的分类，未设置的子域名默认沿用母域名的分类。选一个浏览器，可以给它单独设置。它的设置优先于通用设置；通用设置里是隐私的网站，在每个浏览器里都是隐私。",
+      "browsersAria": "浏览器",
+      "allBrowsers": "所有浏览器（通用设置）",
       "searchPlaceholder": "搜索网站",
       "header": {
         "site": "网站",
@@ -1202,6 +1206,12 @@
         "category": "分类"
       },
       "follows": "沿用 {{host}}",
+      "followsGeneral": "沿用通用设置",
+      "followsGeneralHost": "沿用通用设置里的 {{host}}",
+      "lockedPrivate": "通用设置里是隐私，每个浏览器都不记录",
+      "browserRule": "{{browser}}：{{category}}",
+      "nameInBrowser": "{{name}}（{{browser}}）",
+      "emptyInBrowser": "这个浏览器还没有网站记录。",
       "expand": "展开子域名",
       "collapse": "收起子域名",
       "subdomains_other": "{{count}} 个子域名",

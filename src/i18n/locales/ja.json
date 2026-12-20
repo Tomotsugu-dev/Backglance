@@ -1103,6 +1103,8 @@
         "siteEffect": "今後このサイトとそのサブドメインは記録しません。",
         "appEffectMany": "今後はこれらを記録しません。",
         "siteEffectMany": "今後これらのサイトとそのサブドメインは記録しません。",
+        "siteEffectInBrowser": "今後 {{browser}} ではこのサイトとそのサブドメインを記録しません。ほかのブラウザには影響しません。",
+        "siteEffectInBrowserMany": "今後 {{browser}} ではこれらのサイトとそのサブドメインを記録しません。ほかのブラウザには影響しません。",
         "counting": "削除する量を数えています…",
         "countFailed": "削除する量を数えられませんでした：{{error}}",
         "noData": "このデバイスにはまだ記録がありません。",
@@ -1192,7 +1194,9 @@
     "sites": {
       "intro": "ブラウザ内の各ドメインに個別の分類を割り当てます。",
       "infoTipAria": "サイト分類について",
-      "infoTipBody": "分類を設定していないドメインはブラウザの分類に従い、分類を設定していないサブドメインは親ドメインの分類に従います。",
+      "infoTipBody": "分類を設定していないドメインはブラウザの分類に従い、分類を設定していないサブドメインは親ドメインの分類に従います。ブラウザを選ぶと、そのブラウザだけの設定ができます。ブラウザの設定は共通設定より優先されますが、共通設定でプライベートのサイトは、どのブラウザでもプライベートになります。",
+      "browsersAria": "ブラウザ",
+      "allBrowsers": "すべてのブラウザ（共通設定）",
       "searchPlaceholder": "サイトを検索",
       "header": {
         "site": "サイト",
@@ -1202,6 +1206,12 @@
         "category": "分類"
       },
       "follows": "{{host}} に従う",
+      "followsGeneral": "共通設定に従う",
+      "followsGeneralHost": "共通設定の {{host}} に従う",
+      "lockedPrivate": "共通設定でプライベートのため、どのブラウザでも記録しません",
+      "browserRule": "{{browser}}：{{category}}",
+      "nameInBrowser": "{{name}}（{{browser}}）",
+      "emptyInBrowser": "このブラウザではまだサイトの時間が記録されていません。",
       "expand": "サブドメインを表示",
       "collapse": "サブドメインを隠す",
       "subdomains_other": "サブドメイン {{count}} 件",
