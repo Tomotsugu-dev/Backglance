@@ -38,6 +38,8 @@ DB = glob.glob(DATA + r'\hindsight.*.sqlite')[0]
 MEMDB = glob.glob(DATA + r'\hindsight-memory.*.sqlite')[0]
 SHOTS = DATA + r'\screenshots'
 DOCS = os.path.join(HERE, 'docs')
+# The window and tray icon were called hindsight before the rename
+MAIN_TITLES = ('Backglance', 'hindsight')
 
 S = float(os.environ.get('BENCH_SCALE', '1'))
 BASELINE, WARMUP, MEASURE, SETTLE = 300 * S, 120 * S, 300 * S, 30 * S
@@ -319,7 +321,7 @@ def write_settings(shots, ocr):
 
 
 def main_window(pid):
-    return next((h for h, p, _, t in top_windows() if p == pid and t == 'hindsight'), None)
+    return next((h for h, p, _, t in top_windows() if p == pid and t in MAIN_TITLES), None)
 
 
 QUIT_WORDS = ('退出', '結束', 'Quit', 'Exit', '終了', 'Salir', 'Sair')
@@ -344,7 +346,8 @@ def _quit_from_tray():
     for _ in range(3):
         # On the taskbar, or among the hidden icons if their flyout is open.
         icon = next((i for root in (bar, overflow) if root.Exists(0.5)
-                     for i in [root.ButtonControl(searchDepth=8, RegexName='^Hindsight')] if i.Exists(0.5)), None)
+                     for i in [root.ButtonControl(searchDepth=8, RegexName='^(Backglance|Hindsight)')]
+                     if i.Exists(0.5)), None)
         if icon:
             break
         # The first tray button opens (or closes) the hidden-icons flyout.
