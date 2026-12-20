@@ -3,9 +3,9 @@
 //! - Screen Recording: without it, xcap cannot read the window titles of other processes
 //!   ([CGWindowListCopyWindowInfo] returns an empty kCGWindowName without an error). Focused
 //!   window capture, the core feature, then stops working.
-//! - Accessibility: needed to read the URL of Firefox-based browsers. Capture only checks it
-//!   silently and never shows a prompt. It is requested only when the user clicks the button in
-//!   Settings.
+//! - Accessibility: needed to read the URL of Firefox-based browsers. When it is missing, the
+//!   system prompt is shown once. After that, it is requested again only when the user clicks the
+//!   button in Settings.
 //!
 //! The API is the same on every platform: on Windows and Linux it does nothing, and on macOS it
 //! calls the system APIs.
@@ -63,8 +63,18 @@ pub fn is_accessibility_granted() -> bool {
     imp::is_accessibility_granted()
 }
 
-/// Opens macOS Accessibility settings (and prompts/registers Backglance once if not yet granted).
-/// No-op on other platforms.
+/// Opens the macOS Accessibility settings. If permission is not granted yet, first shows the
+/// system prompt and writes the marker that records the request.
+///
+/// Does nothing on other platforms.
 pub fn open_accessibility_settings() -> crate::error::Result<()> {
     imp::open_accessibility_settings()
+}
+
+/// Shows the system prompt once when macOS Accessibility permission is not granted.
+///
+/// Does nothing if this Mac was asked before, including in an earlier run.
+#[cfg(target_os = "macos")]
+pub fn request_accessibility_once() {
+    imp::request_accessibility_once()
 }

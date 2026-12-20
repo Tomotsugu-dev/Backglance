@@ -7,7 +7,7 @@
 //!   `AXIsProcessTrustedWithOptions` (registers the app and optionally prompts).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::ScreenRecordingState;
 
@@ -45,10 +45,7 @@ pub fn ensure_screen_recording() -> ScreenRecordingState {
     // First launch: prompt synchronously until the user responds.
     // SAFETY: CoreGraphics C API with no preconditions or pointer arguments.
     let granted = unsafe { CGRequestScreenCaptureAccess() };
-    if let Some(parent) = marker.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(&marker, b"1");
+    let _ = write_marker(&marker);
 
     if granted {
         ScreenRecordingState::Granted
@@ -69,25 +66,35 @@ extern "C" {
 /// `<data_root>/.accessibility_requested`, so the prompt is not shown again after a restart.
 const ACCESSIBILITY_MARKER_FILE: &str = ".accessibility_requested";
 
+/// Set once the prompt was shown in this process. It stops a second prompt when two calls run at
+/// the same time or when the marker file cannot be written.
+static ACCESSIBILITY_ASKED: AtomicBool = AtomicBool::new(false);
+
 /// Checks whether macOS Accessibility permission is granted without displaying any prompt.
 pub fn is_accessibility_granted() -> bool {
     // SAFETY: AXIsProcessTrusted is a thread-safe ApplicationServices C API with no pointer args.
     unsafe { AXIsProcessTrusted() != 0 }
 }
 
-/// Registers Backglance in macOS Accessibility settings (when not yet granted) and opens the
-/// Privacy & Security -> Accessibility pane.
-pub fn open_accessibility_settings() -> crate::error::Result<()> {
-    use objc2_core_foundation::{CFBoolean, CFDictionary, CFString};
+/// See [`super::request_accessibility_once`].
+pub fn request_accessibility_once() {
+    ask_once(
+        is_accessibility_granted(),
+        &accessibility_marker_path(),
+        &ACCESSIBILITY_ASKED,
+        show_accessibility_prompt,
+    );
+}
 
+/// See [`super::open_accessibility_settings`].
+///
+/// When the user opens the settings, the marker does not stop the prompt: if permission is not
+/// granted, it shows the prompt and writes the marker.
+pub fn open_accessibility_settings() -> crate::error::Result<()> {
     if !is_accessibility_granted() {
-        let key = CFString::from_static_str("AXTrustedCheckOptionPrompt");
-        let options =
-            CFDictionary::<CFString, CFBoolean>::from_slices(&[&key], &[CFBoolean::new(true)]);
-        // SAFETY: `options` is a valid CFDictionary for the whole call.
-        unsafe {
-            let _ = AXIsProcessTrustedWithOptions(options.as_opaque());
-        }
+        ACCESSIBILITY_ASKED.store(true, Ordering::Relaxed);
+        let _ = write_marker(&accessibility_marker_path());
+        show_accessibility_prompt();
     }
 
     open::that("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
@@ -98,14 +105,47 @@ pub fn open_accessibility_settings() -> crate::error::Result<()> {
         })
 }
 
+fn accessibility_marker_path() -> PathBuf {
+    crate::bootstrap::data_root().join(ACCESSIBILITY_MARKER_FILE)
+}
+
+/// Shows the macOS Accessibility prompt and adds Backglance to the list in System Settings.
+/// Returns without waiting for the user.
+fn show_accessibility_prompt() {
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CFString};
+
+    let key = CFString::from_static_str("AXTrustedCheckOptionPrompt");
+    let options =
+        CFDictionary::<CFString, CFBoolean>::from_slices(&[&key], &[CFBoolean::new(true)]);
+    // SAFETY: `options` is a valid CFDictionary for the whole call.
+    unsafe {
+        let _ = AXIsProcessTrustedWithOptions(options.as_opaque());
+    }
+}
+
 /// Calls `prompt` once when permission is not granted and was never requested, and writes the
 /// `marker` file.
 ///
 /// `asked` limits it to one call in this process, also when the marker file cannot be written.
 /// `marker` stops it from running again after a restart.
 fn ask_once(granted: bool, marker: &Path, asked: &AtomicBool, prompt: impl FnOnce()) {
-    // TODO: implemented in the next commit.
-    let _ = (granted, marker, asked, prompt);
+    if granted || asked.swap(true, Ordering::Relaxed) || marker.exists() {
+        return;
+    }
+    // Write the marker before the prompt, so the request is recorded even if the process exits or
+    // this runs again while the prompt is open.
+    if let Err(e) = write_marker(marker) {
+        log::warn!("could not write {}: {e}", marker.display());
+    }
+    prompt();
+}
+
+/// Writes a permission request marker file, creating its parent folder if needed.
+fn write_marker(marker: &Path) -> std::io::Result<()> {
+    if let Some(parent) = marker.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(marker, b"1")
 }
 
 #[cfg(test)]
