@@ -148,6 +148,30 @@ fn write_marker(marker: &Path) -> std::io::Result<()> {
     std::fs::write(marker, b"1")
 }
 
+/// Localized copy for the Accessibility permission alert dialog.
+#[derive(Debug, PartialEq, Eq)]
+struct AlertText {
+    title: String,
+    message: String,
+    open: &'static str,
+    later: &'static str,
+}
+
+/// Returns localized Accessibility alert copy for `lang` and `browser`.
+///
+/// Expects one of the six language codes returned by [`crate::platform::system_language`];
+/// unrecognized codes fall back to English.
+fn accessibility_alert_text(lang: &str, browser: &str) -> AlertText {
+    // TODO: implemented in the next commit.
+    let _ = (lang, browser);
+    AlertText {
+        title: String::new(),
+        message: String::new(),
+        open: "",
+        later: "",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +259,75 @@ mod tests {
         }
         assert_eq!(prompts.get(), 1);
         assert!(!marker.exists());
+    }
+
+    // Each of the six supported languages interpolates the browser name into title and body;
+    // unrecognized language codes fall back to English.
+    #[test]
+    fn accessibility_alert_text_per_language() {
+        let english = (
+            "Backglance can't read Zen sites yet",
+            "To record Zen sites, add Backglance in System Settings.",
+            "Open System Settings",
+            "Later",
+        );
+        let cases = [
+            ("en", english),
+            (
+                "zh",
+                (
+                    "Backglance 还读不到 Zen 的网址",
+                    "要记录在 Zen 里访问的网站，请在系统设置里添加 Backglance。",
+                    "打开系统设置",
+                    "稍后",
+                ),
+            ),
+            (
+                "tw",
+                (
+                    "Backglance 還讀不到 Zen 的網址",
+                    "若要記錄在 Zen 中造訪的網站，請在系統設定中加入 Backglance。",
+                    "打開系統設定",
+                    "稍後",
+                ),
+            ),
+            (
+                "ja",
+                (
+                    "Backglance はまだ Zen のサイトを読み取れません",
+                    "Zen で開いたサイトを記録するには、システム設定で Backglance を追加してください。",
+                    "システム設定を開く",
+                    "後で",
+                ),
+            ),
+            (
+                "pt",
+                (
+                    "O Backglance ainda não consegue ler os sites do Zen",
+                    "Para registrar os sites do Zen, adicione o Backglance nos Ajustes do Sistema.",
+                    "Abrir Ajustes do Sistema",
+                    "Mais tarde",
+                ),
+            ),
+            (
+                "es",
+                (
+                    "Backglance aún no puede leer los sitios de Zen",
+                    "Para registrar los sitios de Zen, añade Backglance en Ajustes del Sistema.",
+                    "Abrir Ajustes del Sistema",
+                    "Más tarde",
+                ),
+            ),
+            ("fr", english),
+        ];
+        for (lang, (title, message, open, later)) in cases {
+            let expected = AlertText {
+                title: title.to_string(),
+                message: message.to_string(),
+                open,
+                later,
+            };
+            assert_eq!(accessibility_alert_text(lang, "Zen"), expected, "{lang}");
+        }
     }
 }
