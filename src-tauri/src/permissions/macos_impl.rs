@@ -161,20 +161,27 @@ fn accessibility_alert_text(lang: &str, browser: &str) -> AlertText {
     let (title, message, open, later) = match lang {
         "zh" => (
             format!("Backglance 还读不到 {browser} 的网址"),
-            format!("要记录在 {browser} 里访问的网站，请在系统设置里添加 Backglance。"),
+            format!(
+                "在「系统设置」里点 + 添加 Backglance，即可记录 {browser} 访问的网站；\
+                 如系统提示选择应用，请选择 {browser}。"
+            ),
             "打开系统设置",
             "稍后",
         ),
         "tw" => (
             format!("Backglance 還讀不到 {browser} 的網址"),
-            format!("若要記錄在 {browser} 中造訪的網站，請在系統設定中加入 Backglance。"),
+            format!(
+                "在「系統設定」中點 + 加入 Backglance，即可記錄 {browser} 造訪的網站；\
+                 如系統提示選擇應用程式，請選擇 {browser}。"
+            ),
             "打開系統設定",
             "稍後",
         ),
         "ja" => (
             format!("Backglance はまだ {browser} のサイトを読み取れません"),
             format!(
-                "{browser} で開いたサイトを記録するには、システム設定で Backglance を追加してください。"
+                "「システム設定」で + をクリックして Backglance を追加すると、{browser} で開いたサイトを\
+                 記録できます。アプリの選択を求められたら、{browser} を選んでください。"
             ),
             "システム設定を開く",
             "後で",
@@ -182,20 +189,28 @@ fn accessibility_alert_text(lang: &str, browser: &str) -> AlertText {
         "pt" => (
             format!("O Backglance ainda não consegue ler os sites do {browser}"),
             format!(
-                "Para registrar os sites do {browser}, adicione o Backglance nos Ajustes do Sistema."
+                "Clique em + nos Ajustes do Sistema para adicionar o Backglance e registrar os \
+                 sites acessados no {browser}. Se for solicitado que você selecione aplicativos, \
+                 escolha o {browser}."
             ),
             "Abrir Ajustes do Sistema",
             "Mais tarde",
         ),
         "es" => (
             format!("Backglance aún no puede leer los sitios de {browser}"),
-            format!("Para registrar los sitios de {browser}, añade Backglance en Ajustes del Sistema."),
+            format!(
+                "Haz clic en + en Ajustes del Sistema para añadir Backglance y registrar los \
+                 sitios que visitas en {browser}. Si se te pide seleccionar aplicaciones, elige {browser}."
+            ),
             "Abrir Ajustes del Sistema",
             "Más tarde",
         ),
         _ => (
             format!("Backglance can't read {browser} sites yet"),
-            format!("To record {browser} sites, add Backglance in System Settings."),
+            format!(
+                "Click + in System Settings to add Backglance and record websites in {browser}. \
+                 If prompted to select apps, choose {browser}."
+            ),
             "Open System Settings",
             "Later",
         ),
@@ -350,7 +365,8 @@ mod tests {
     fn accessibility_alert_text_per_language() {
         let english = (
             "Backglance can't read Zen sites yet",
-            "To record Zen sites, add Backglance in System Settings.",
+            "Click + in System Settings to add Backglance and record websites in Zen. \
+             If prompted to select apps, choose Zen.",
             "Open System Settings",
             "Later",
         );
@@ -360,7 +376,8 @@ mod tests {
                 "zh",
                 (
                     "Backglance 还读不到 Zen 的网址",
-                    "要记录在 Zen 里访问的网站，请在系统设置里添加 Backglance。",
+                    "在「系统设置」里点 + 添加 Backglance，即可记录 Zen 访问的网站；\
+                     如系统提示选择应用，请选择 Zen。",
                     "打开系统设置",
                     "稍后",
                 ),
@@ -369,7 +386,8 @@ mod tests {
                 "tw",
                 (
                     "Backglance 還讀不到 Zen 的網址",
-                    "若要記錄在 Zen 中造訪的網站，請在系統設定中加入 Backglance。",
+                    "在「系統設定」中點 + 加入 Backglance，即可記錄 Zen 造訪的網站；\
+                     如系統提示選擇應用程式，請選擇 Zen。",
                     "打開系統設定",
                     "稍後",
                 ),
@@ -378,7 +396,8 @@ mod tests {
                 "ja",
                 (
                     "Backglance はまだ Zen のサイトを読み取れません",
-                    "Zen で開いたサイトを記録するには、システム設定で Backglance を追加してください。",
+                    "「システム設定」で + をクリックして Backglance を追加すると、Zen で開いたサイトを\
+                     記録できます。アプリの選択を求められたら、Zen を選んでください。",
                     "システム設定を開く",
                     "後で",
                 ),
@@ -387,7 +406,9 @@ mod tests {
                 "pt",
                 (
                     "O Backglance ainda não consegue ler os sites do Zen",
-                    "Para registrar os sites do Zen, adicione o Backglance nos Ajustes do Sistema.",
+                    "Clique em + nos Ajustes do Sistema para adicionar o Backglance e registrar os \
+                     sites acessados no Zen. Se for solicitado que você selecione aplicativos, \
+                     escolha o Zen.",
                     "Abrir Ajustes do Sistema",
                     "Mais tarde",
                 ),
@@ -396,7 +417,8 @@ mod tests {
                 "es",
                 (
                     "Backglance aún no puede leer los sitios de Zen",
-                    "Para registrar los sitios de Zen, añade Backglance en Ajustes del Sistema.",
+                    "Haz clic en + en Ajustes del Sistema para añadir Backglance y registrar los \
+                     sitios que visitas en Zen. Si se te pide seleccionar aplicaciones, elige Zen.",
                     "Abrir Ajustes del Sistema",
                     "Más tarde",
                 ),
