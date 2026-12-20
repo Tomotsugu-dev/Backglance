@@ -31,3 +31,4 @@ Each ADR records one decision: the problem, what we chose, and why. Start a new 
 | [0022](0022-layout-version.md) | Keep older versions out of the databases with a layout version | 🟢 | ✅ | [中文](zh/0022-layout-version.md) |
 | [0023](0023-encrypt-sync-files.md) | End-to-end encryption of sync files, decided by each device | 🟡 | ✅ | [中文](zh/0023-encrypt-sync-files.md) |
 | [0024](0024-sync-version.md) | Sync version: a device that is behind stops syncing and asks for an update | 🟡 | ✅ | [中文](zh/0024-sync-version.md) |
+| [0025](0025-site-rules-per-browser.md) | Per-browser website rules: browser overrides take precedence over global rules | 🟢 | ✅ | [中文](zh/0025-site-rules-per-browser.md) |
