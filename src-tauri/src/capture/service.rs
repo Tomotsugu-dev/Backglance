@@ -696,10 +696,13 @@ async fn tick(inner: &Inner) -> Result<()> {
         // 继承来的 URL 按 None 处理（fail-closed）：它只证明"焦点大概率没变"，
         // 不能证明"当前页面安全"。
         let privacy_url = if url_inherited { None } else { url.as_deref() };
-        // Nothing is recorded for apps and websites in the `private` category, and plugins get
-        // "away". The domain for this check is read whether or not "record website domains" is
-        // on. It is used only here and never written to the database.
-        let host = stats_host(privacy_url, is_browser, true);
+        // Must run before the privacy check: both app and per-browser site privacy rules live on
+        // app groups (e.g. a synced rule on "Google Chrome" applies to "chrome.exe" via alias
+        // grouping). Fail closed (`?`) if group creation fails so nothing is recorded unverified.
+        app_groups::ensure_group(&inner.pool, &info.app_name).await?;
+        // Skip recording private apps/sites and report "away" to plugins. Extract the host even
+        // when "record website domains" is off—it is used only for this check and never persisted.
+        let host = extract_site_host(privacy_url, is_browser, true);
         if categories::is_private(&inner.pool, &info.app_name, host.as_deref()).await? {
             inner.focus_tx.lock().await.away(now);
             return Ok(());
@@ -761,7 +764,7 @@ async fn tick(inner: &Inner) -> Result<()> {
             None
         } else {
             let enabled = *inner.record_browser_host.lock().await;
-            stats_host(privacy_url, is_browser, enabled)
+            extract_site_host(privacy_url, is_browser, enabled)
         };
         inner.focus_tx.lock().await.window(FocusedWindow {
             at: now,
@@ -773,10 +776,6 @@ async fn tick(inner: &Inner) -> Result<()> {
             focus: new_focus.clone(),
         });
         let id = activities::insert_new(&inner.pool, &info, now, shot, excluded, url_host).await?;
-        // 保证这个 process_name 有对应的 app_group / member（首次见到的应用建单成员组）
-        if let Err(e) = app_groups::ensure_group(&inner.pool, &info.app_name).await {
-            log::warn!("ensure_group 失败 ({}): {e}", info.app_name);
-        }
         // A path only changes with the app, so record it once per new activity,
         // not every tick.
         if let Some(path) = info.app_path.as_ref().filter(|p| !p.is_empty()) {
@@ -972,10 +971,13 @@ fn idle_seal_end(
     media_end.map_or(input_end, |t| t.max(input_end))
 }
 
-/// 活动行该落哪个网站域名：仅浏览器 + 开关开时取 [`browser_url::host_for_stats`]，
-/// 其余一律 None。隐私关键词命中与"继承的 URL 视为未知"两道闸在调用方
-/// （与截图共用同一个 skip 判定、同一个 privacy_url），这里不重复实现。
-fn stats_host(url: Option<&str>, is_browser: bool, enabled: bool) -> Option<String> {
+/// Extracts the normalized website host from `url` via [`browser_url::host_for_stats`].
+///
+/// - `url`: candidate URL to parse (callers should pass `None` if privacy rules withhold it).
+/// - `is_browser`: whether the foreground app is a browser; returns `None` if `false`.
+/// - `enabled`: whether host extraction is active for this call (e.g. the website-recording
+///   setting when persisting, or `true` for private-site checks); returns `None` if `false`.
+fn extract_site_host(url: Option<&str>, is_browser: bool, enabled: bool) -> Option<String> {
     let u = url?;
     if !is_browser || !enabled {
         return None;
@@ -1269,18 +1271,18 @@ mod tests {
     /// 域名落盘的闸：非浏览器 / 开关关 / 内部页 / 无 URL（未抓到或继承，调用方
     /// 传 None）→ None；正常网页取规范化域名。隐私关键词那道闸在调用方的 skip 判定里。
     #[test]
-    fn stats_host_gates() {
+    fn extract_site_host_gates() {
         let u = Some("https://www.GitHub.com/Tomotsugu-dev/Hindsight");
-        assert_eq!(stats_host(u, true, true), Some("github.com".into()));
-        assert_eq!(stats_host(u, false, true), None, "非浏览器不记");
-        assert_eq!(stats_host(u, true, false), None, "开关关不记");
+        assert_eq!(extract_site_host(u, true, true), Some("github.com".into()));
+        assert_eq!(extract_site_host(u, false, true), None, "非浏览器不记");
+        assert_eq!(extract_site_host(u, true, false), None, "开关关不记");
         assert_eq!(
-            stats_host(Some("chrome://settings"), true, true),
+            extract_site_host(Some("chrome://settings"), true, true),
             None,
             "内部页不是网站"
         );
         assert_eq!(
-            stats_host(None, true, true),
+            extract_site_host(None, true, true),
             None,
             "继承/未抓到的 URL 由调用方传 None"
         );
@@ -1707,6 +1709,44 @@ mod tests {
         tick(&service.inner).await.unwrap();
 
         assert_eq!(recorded(&pool).await, []);
+    }
+
+    /// 这台设备第一次记录这个进程名，它所在的应用组已经是隐私的：第一段就要认出来。
+    #[tokio::test]
+    async fn first_capture_of_a_private_app_under_another_name_is_not_recorded() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        assign_app(&pool, "Google Chrome", "private").await.unwrap();
+        let (service, focus, _rx) = fake_service(&pool);
+
+        focus.show("chrome.exe", None);
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(recorded(&pool).await, []);
+    }
+
+    /// 建组失败时判断不了是不是隐私，所以不记录。
+    #[tokio::test]
+    async fn nothing_is_recorded_when_the_group_cannot_be_created() {
+        use crate::storage::SqliteResultExt;
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        assign_app(&pool, "Google Chrome", "private").await.unwrap();
+        pool.0
+            .call(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER no_new_members BEFORE INSERT ON app_group_members
+                     BEGIN SELECT RAISE(ABORT, 'no new members'); END;",
+                )
+                .db()
+            })
+            .await
+            .unwrap();
+        let (service, focus, _rx) = fake_service(&pool);
+
+        focus.show("chrome.exe", None);
+        let result = tick(&service.inner).await;
+
+        assert_eq!(recorded(&pool).await, []);
+        assert!(result.is_err());
     }
 
     /// 读不到网址时只看应用：浏览器不是隐私的，就照常记录。

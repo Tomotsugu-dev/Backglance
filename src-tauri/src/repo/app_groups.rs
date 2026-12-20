@@ -634,29 +634,27 @@ pub async fn group_id_for(pool: &DbPool, process_name: &str) -> Result<Option<St
     Ok(id)
 }
 
-/// Called on every capture tick: guarantees the process name has a live group
-/// and member row. If it already does, returns at once, so almost every call is
-/// one lookup and no writes.
+/// Ensures `process_name` has an active membership in an app group (no-op for empty or `"Unknown"`).
 ///
-/// Otherwise creates them: the group id is the canonical name from the alias
-/// table (or the process name itself), the category comes from the built-in
-/// rules, and both rows are queued for sync. A tombstoned member row (the app
-/// was deleted) is revived here, which is why a deleted app reappears when it
-/// is captured again. An existing group keeps its name and category.
+/// Categories live on app groups, so single-process apps still belong to a group:
+/// - Already has an active member row: returns immediately after one lookup without writing.
+/// - Missing or tombstoned: creates or revives the member in its target group—using the canonical
+///   alias group when listed (e.g. `chrome.exe` → `Google Chrome`), otherwise `process_name`—and
+///   queues the changes for sync.
+///
+/// Creates the group with its built-in category if absent, or revives a tombstoned group; an
+/// existing live group keeps its current display name and category.
 pub async fn ensure_group(pool: &DbPool, process_name: &str) -> Result<()> {
     let p: String = process_name.to_string();
     if p.is_empty() || p == "Unknown" {
         return Ok(());
     }
     let now = utc_now_rfc3339();
-    // Alias table: if this process name belongs to a known app, the group id is
-    // its canonical name rather than the process name, so every name of that
-    // app lands in the same group.
+    // Map cross-OS process aliases to one canonical group ID (e.g. `chrome.exe` -> `Google Chrome`).
     let canonical = super::cross_os_aliases::lookup_canonical(&p);
     let group_id = canonical.map(String::from).unwrap_or_else(|| p.clone());
     let display_name = canonical.unwrap_or(&p).to_string();
-    // Built-in category looked up by the canonical name, so an alias inherits
-    // its app's category; only used when the group is created here.
+    // Built-in default category, applied only if the group is newly inserted below.
     let builtin_cat = super::builtin_categories::match_builtin_category(canonical.unwrap_or(&p));
 
     pool.0
@@ -671,8 +669,6 @@ pub async fn ensure_group(pool: &DbPool, process_name: &str) -> Result<()> {
                 .optional()
                 .db()?
                 .unwrap_or(false);
-            // Fast path: the process already has a live member row, which is where
-            // almost every capture tick ends.
             if exists {
                 return Ok(());
             }
