@@ -174,7 +174,7 @@ fn accessibility_alert_text(lang: &str, browser: &str) -> AlertText {
                 "在「系統設定」中點 + 加入 Backglance，即可記錄 {browser} 造訪的網站；\
                  如系統提示選擇應用程式，請選擇 {browser}。"
             ),
-            "打開系統設定",
+            "開啟系統設定",
             "稍後",
         ),
         "ja" => (
@@ -388,7 +388,7 @@ mod tests {
                     "Backglance 還讀不到 Zen 的網址",
                     "在「系統設定」中點 + 加入 Backglance，即可記錄 Zen 造訪的網站；\
                      如系統提示選擇應用程式，請選擇 Zen。",
-                    "打開系統設定",
+                    "開啟系統設定",
                     "稍後",
                 ),
             ),
