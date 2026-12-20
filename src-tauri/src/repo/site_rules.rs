@@ -7,11 +7,12 @@
 //! Entry points:
 //! - Query: [`list`], [`list_for_browser`], [`list_browsers`], [`category_of`]
 //! - Mutate: [`set`], [`set_for_browser`], [`remove`], [`remove_for_browser`]
+//! - App-group migration: [`copy_browser_rules`], [`move_browser_rules`]
 
 use std::collections::HashMap;
 
 use chrono::{Duration, NaiveDate};
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, Transaction};
 use serde::Serialize;
 
 use crate::error::{Error, Result};
@@ -382,6 +383,66 @@ pub async fn remove_for_browser(pool: &DbPool, host: &str, browser_group_id: &st
             tx.commit().db()
         })
         .await?;
+    Ok(())
+}
+
+/// Copies active per-browser website rules from app group `from` to app group `to`, queueing a
+/// sync outbox entry if any rows changed.
+///
+/// - Conflict policy: existing live rules on `(host, to, device)` are preserved untouched;
+///   soft-deleted rules are revived with `from`'s category.
+/// - Takes an existing transaction `tx` so rule updates commit atomically with app-group changes.
+pub(crate) fn copy_browser_rules(
+    tx: &Transaction<'_>,
+    from: &str,
+    to: &str,
+    now: &str,
+) -> rusqlite::Result<()> {
+    // Only insert missing rules or revive tombstoned ones so existing custom rules on `to` survive.
+    let copied = tx.execute(
+        "INSERT INTO site_rules(host, browser, device, category_id, updated_at)
+         SELECT host, ?2, device, category_id, ?3 FROM site_rules
+          WHERE browser = ?1 AND deleted_at IS NULL
+         ON CONFLICT(host, browser, device) DO UPDATE
+            SET category_id = excluded.category_id,
+                updated_at = excluded.updated_at,
+                deleted_at = NULL
+          WHERE site_rules.deleted_at IS NOT NULL",
+        [from, to, now],
+    )?;
+    if copied > 0 {
+        enqueue(tx, OutboxOp::Upsert, OutboxEntity::SiteRule, "*", "{}")?;
+    }
+    Ok(())
+}
+
+/// Migrates per-browser website rules from app group `from` to `to` after merging browser groups
+/// (manual merge or cross-OS alias pairing).
+///
+/// 1. Copies rules via [`copy_browser_rules`] (preserving live rules already on `to`).
+/// 2. Soft-deletes `from`'s old rules (and queues sync) only if `from` has no remaining active
+///    members; if other members remain (e.g. another platform's process), `from`'s rules stay.
+///
+/// Must be called inside the same transaction `tx` *after* moving the member out of `from` so
+/// emptiness of `from` is evaluated accurately.
+pub(crate) fn move_browser_rules(
+    tx: &Transaction<'_>,
+    from: &str,
+    to: &str,
+    now: &str,
+) -> rusqlite::Result<()> {
+    copy_browser_rules(tx, from, to, now)?;
+    // Soft-delete source rules only once `from` has no active members left.
+    let removed = tx.execute(
+        "UPDATE site_rules SET deleted_at = ?2, updated_at = ?2
+          WHERE browser = ?1 AND deleted_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM app_group_members
+                             WHERE group_id = ?1 AND deleted_at IS NULL)",
+        [from, now],
+    )?;
+    if removed > 0 {
+        enqueue(tx, OutboxOp::Upsert, OutboxEntity::SiteRule, "*", "{}")?;
+    }
     Ok(())
 }
 

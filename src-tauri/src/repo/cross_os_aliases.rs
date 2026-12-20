@@ -20,6 +20,7 @@ use std::sync::OnceLock;
 use crate::error::Result;
 use crate::repo::categories::PRIVATE_CATEGORY_ID;
 use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
+use crate::repo::site_rules::move_browser_rules;
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 
 const ALIASES_JSON: &str = include_str!("../../data/cross_os_app_aliases.json");
@@ -127,9 +128,9 @@ pub async fn pair_existing(pool: &DbPool) -> Result<u64> {
 
 /// Moves one process from its solo group into its canonical group, returning `true` if moved.
 ///
-/// Performs three writes in one transaction, all queued for sync: creates or revives the
-/// canonical group, reassigns the member, and tombstones the old solo group if it is empty.
-/// A live canonical group keeps its name and category.
+/// Performs these writes in one transaction, all queued for sync: creates or revives the
+/// canonical group, reassigns the member, moves its website rules along, and tombstones the
+/// old solo group if it is empty. A live canonical group keeps its name and category.
 ///
 /// Re-checks inside the transaction that the member is still in a solo group that is not
 /// Private, so a change made in between, or a repeated call, is never overwritten.
@@ -209,6 +210,7 @@ async fn pair_one(pool: &DbPool, process_name: &str, canonical: &str) -> Result<
                 &serde_json::json!({ "processName": pn }).to_string(),
             )
             .db()?;
+            move_browser_rules(&tx, &pn, &canon, &updated_at).db()?;
 
             // Step 3: tombstone the member's old solo group if nothing else is left in
             // it; if other members remain (the user dragged them in), it stays.
@@ -424,6 +426,29 @@ mod tests {
             category_of(&pool, "Code.exe").await.as_deref(),
             Some("code")
         );
+    }
+
+    /// 启动时自动配对也带走浏览器规则：在单独的组里设过的隐私网站，配对以后还是隐私。
+    #[tokio::test]
+    async fn pair_existing_moves_browser_rules() {
+        let pool = fresh_test_pool().await;
+        seed_group(&pool, "chrome.exe", Some("browse")).await;
+        seed_member(&pool, "chrome.exe", "chrome.exe").await;
+        crate::repo::site_rules::set_for_browser(&pool, "bank.example", "chrome.exe", "private")
+            .await
+            .unwrap();
+
+        assert_eq!(pair_existing(&pool).await.unwrap(), 1);
+
+        assert_eq!(
+            group_id_of_member(&pool, "chrome.exe").await.as_deref(),
+            Some("Google Chrome")
+        );
+        let private =
+            crate::repo::categories::is_private(&pool, "chrome.exe", Some("bank.example"))
+                .await
+                .unwrap();
+        assert!(private);
     }
 
     async fn seed_group(pool: &DbPool, id: &str, category: Option<&str>) {
