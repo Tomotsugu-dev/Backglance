@@ -1019,7 +1019,7 @@ async fn should_skip_for_privacy(
     if is_browser && url.is_none() && !url_kw.is_empty() {
         return true;
     }
-    screenshot::policy::should_skip_screenshot(&info.app_name, &info.title, url, &url_kw, &app_kw)
+    screenshot::policy::is_privacy_keyword_hit(&info.app_name, &info.title, url, &url_kw, &app_kw)
 }
 
 /// 截图后的隐私复核：按"现在"的窗口标题（浏览器再抓一次 URL）重跑同一套隐私规则。
