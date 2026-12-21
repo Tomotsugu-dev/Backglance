@@ -12,6 +12,8 @@ import { displayAppName } from "../../utils/displayName";
 import { AssignDropdown } from "./parts";
 import { BatchBar } from "./BatchBar";
 import { Checkbox } from "../../components/Checkbox/Checkbox";
+import { ConfirmDialog } from "../../components/ConfirmDialog/ConfirmDialog";
+import { hasPrivateBrowserRules } from "../Sites/siteRows";
 import {
   RemoveAppDialog,
   type RemoveTexts,
@@ -143,6 +145,47 @@ export function PairingSection({
   const privacy = usePrivacyDialog(() => Promise.all([reload(), refreshCategories()]));
   const { showPurgeFailed } = privacy;
 
+  const merge = useCallback(
+    (processName: string, targetGroupId: string) =>
+      api
+        .mergeAppGroup(processName, targetGroupId)
+        // 合并已经存好，只是隐私数据没删完：照样刷新
+        .catch((e) => {
+          const reason = purgeFailedReason(e);
+          if (reason === null) throw e;
+          showPurgeFailed(reason);
+        })
+        .then(() => Promise.all([reload(), refreshCategories()]))
+        .catch((e) => logError("pairing.merge", e)),
+    [refreshCategories, showPurgeFailed, reload],
+  );
+  /** A merge that waits for the user, because it changes which websites are private */
+  const [mergeAsk, setMergeAsk] = useState<{ processName: string; targetGroupId: string } | null>(
+    null,
+  );
+  const mergeTarget = mergeAsk
+    ? (groups?.find((g) => g.id === mergeAsk.targetGroupId)?.displayName ?? mergeAsk.targetGroupId)
+    : "";
+  /** Merges at once, or asks first when one of the two browsers made a website private on its own */
+  const mergeOrAsk = useCallback(
+    async (processName: string, sourceGroupId: string, targetGroupId: string) => {
+      let ask = true;
+      try {
+        const sites = await api.listSites("");
+        ask = hasPrivateBrowserRules(sites, [sourceGroupId, targetGroupId]);
+      } catch (e) {
+        // Without the websites, it is not known what changes: ask
+        logError("pairing.mergeCheck", e);
+      }
+      if (!ask) {
+        await merge(processName, targetGroupId);
+        return;
+      }
+      setMergeAsk({ processName, targetGroupId });
+    },
+    [merge],
+  );
+
   // self 设备先排前面，其它按名字稳定排序
   const sortedDevices = useMemo<Device[]>(() => {
     const arr = [...devices];
@@ -186,16 +229,7 @@ export function PairingSection({
       setHover(null);
       if (!cur || !target) return;
       if (target.kind === "group" && target.groupId !== cur.sourceGroupId) {
-        void api
-          .mergeAppGroup(cur.processName, target.groupId)
-          // 合并已经存好，只是隐私数据没删完：照样刷新
-          .catch((e) => {
-            const reason = purgeFailedReason(e);
-            if (reason === null) throw e;
-            showPurgeFailed(reason);
-          })
-          .then(() => Promise.all([reload(), refreshCategories()]))
-          .catch((e) => logError("pairing.merge", e));
+        void mergeOrAsk(cur.processName, cur.sourceGroupId, target.groupId);
       } else if (target.kind === "newGroup") {
         // Back to the group named after the app, made again if it is gone
         void api
@@ -210,7 +244,7 @@ export function PairingSection({
       document.removeEventListener("mousemove", onMove);
       document.removeEventListener("mouseup", onUp);
     };
-  }, [dragProcess, refreshCategories, showPurgeFailed, reload, updateHit]);
+  }, [dragProcess, mergeOrAsk, refreshCategories, reload, updateHit]);
 
   useDragAutoScroll({
     active: dragProcess !== null,
@@ -626,6 +660,22 @@ export function PairingSection({
           );
         }}
         onCancel={() => setRemoving(null)}
+      />
+      <ConfirmDialog
+        open={mergeAsk !== null}
+        title={t("categories.pairing.mergePrivate.title", {
+          name: displayAppName(mergeAsk?.processName ?? ""),
+          target: mergeTarget,
+        })}
+        message={t("categories.pairing.mergePrivate.body", { target: mergeTarget })}
+        confirmLabel={t("categories.pairing.mergePrivate.confirm")}
+        variant="danger"
+        onConfirm={() => {
+          if (!mergeAsk) return;
+          setMergeAsk(null);
+          void merge(mergeAsk.processName, mergeAsk.targetGroupId);
+        }}
+        onCancel={() => setMergeAsk(null)}
       />
       <PrivacyDialog {...privacy.dialogProps} />
     </div>

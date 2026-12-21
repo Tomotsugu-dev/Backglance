@@ -44,6 +44,7 @@ import type {
   SegmentSummaryRow,
   Settings,
   SettingsPatch,
+  SiteBrowser,
   SiteRow,
   SiteIconPaths,
   SiteIconDownloadRound,
@@ -248,6 +249,31 @@ const demoSiteRules = new Map<string, string>([
   ["notion.so", "office"],
   ["outlook.live.com", "office"],
 ]);
+/**
+ * The browsers of the demo, with their part of each website's time. The ids are those of their app
+ * groups in the fixtures, as in the app.
+ */
+const DEMO_BROWSERS: { id: string; name: string; iconProcess: string; share: number }[] = [
+  { id: "g-chrome", name: "Google Chrome", iconProcess: "chrome.exe", share: 0.75 },
+  { id: "g-firefox", name: "Firefox", iconProcess: "firefox.exe", share: 0.25 },
+];
+/** Rules of single browsers: browser → host → category. */
+const demoBrowserRules: Record<string, Map<string, string>> = {
+  "g-chrome": new Map(),
+  "g-firefox": new Map([["youtube.com", "office"]]),
+};
+/** The demo's rules of one browser; "" is the settings for all browsers. */
+const demoRulesOf = (browser: string): Map<string, string> =>
+  browser === "" ? demoSiteRules : (demoBrowserRules[browser] ??= new Map());
+/** The nearest domain with a rule: the host itself first, then each parent domain. */
+function demoRuleHost(rules: Map<string, string>, host: string): string | null {
+  const labels = host.split(".");
+  for (let i = 0; i < labels.length - 1; i++) {
+    const candidate = labels.slice(i).join(".");
+    if (rules.has(candidate)) return candidate;
+  }
+  return null;
+}
 const DEMO_SITE_ICON_URLS: SiteIconPaths = {
   "github.com": LOCAL_ICON("sites/github"),
   "gist.github.com": LOCAL_ICON("sites/github"),
@@ -698,23 +724,32 @@ export const api = {
   },
 
   // ─── Website rules ────────────────────────
-  listSites: async (): Promise<SiteRow[]> => {
-    const hosts = new Set([...Object.keys(demoSiteMinutes), ...demoSiteRules.keys()]);
+  listSites: async (browser: string): Promise<SiteRow[]> => {
+    const own = demoRulesOf(browser);
+    const share = DEMO_BROWSERS.find((b) => b.id === browser)?.share ?? 1;
+    const hosts = new Set([...Object.keys(demoSiteMinutes), ...own.keys()]);
     const rows = [...hosts].map((host): SiteRow => {
       const [minutes30d, minutesTotal] = demoSiteMinutes[host] ?? [0, 0];
-      // Longest matching domain: the host itself first, then each parent domain.
-      const labels = host.split(".");
-      let ruleHost: string | null = null;
-      for (let i = 0; i < labels.length - 1 && ruleHost === null; i++) {
-        const candidate = labels.slice(i).join(".");
-        if (demoSiteRules.has(candidate)) ruleHost = candidate;
-      }
+      // The browser's own rules win, unless the website is private for all browsers.
+      const generalHost = demoRuleHost(demoSiteRules, host);
+      const isPrivate = generalHost !== null && demoSiteRules.get(generalHost) === "private";
+      const ownHost = isPrivate && browser !== "" ? null : demoRuleHost(own, host);
+      const ruleHost = ownHost ?? generalHost;
+      const rules = ownHost === null ? demoSiteRules : own;
       return {
         host,
-        minutes30d,
-        minutesTotal,
-        categoryId: ruleHost ? (demoSiteRules.get(ruleHost) ?? null) : null,
+        minutes30d: Math.round(minutes30d * share),
+        minutesTotal: Math.round(minutesTotal * share),
+        categoryId: ruleHost ? (rules.get(ruleHost) ?? null) : null,
         follows: ruleHost && ruleHost !== host ? ruleHost : null,
+        fromAllBrowsers: browser !== "" && ownHost === null && ruleHost !== null,
+        browserRules:
+          browser !== ""
+            ? []
+            : DEMO_BROWSERS.flatMap(({ id, name }) => {
+                const categoryId = demoRulesOf(id).get(host);
+                return categoryId ? [{ browserGroupId: id, name, categoryId }] : [];
+              }),
       };
     });
     return rows.sort(
@@ -724,14 +759,25 @@ export const api = {
         a.host.localeCompare(b.host),
     );
   },
-  setSiteRule: async (host: string, categoryId: string): Promise<void> => {
-    demoSiteRules.set(host, categoryId);
+  listSiteBrowsers: async (): Promise<SiteBrowser[]> => {
+    const minutes = Object.values(demoSiteMinutes).reduce((sum, [recent]) => sum + recent, 0);
+    return DEMO_BROWSERS.map(({ id, name, iconProcess, share }) => ({
+      id,
+      name,
+      iconProcess,
+      minutes30d: Math.round(minutes * share),
+    }));
   },
-  removeSiteRule: async (host: string): Promise<void> => {
-    demoSiteRules.delete(host);
+  setSiteRule: async (host: string, categoryId: string, browser: string): Promise<void> => {
+    demoRulesOf(browser).set(host, categoryId);
   },
-  // Deletes the time of the website and of its subdomains without their own rule.
-  purgeSiteData: async (host: string): Promise<void> => {
+  removeSiteRule: async (host: string, browser: string): Promise<void> => {
+    demoRulesOf(browser).delete(host);
+  },
+  // Deletes the time of the website and of its subdomains without their own rule. The demo keeps
+  // one time per website, so it only deletes for all browsers.
+  purgeSiteData: async (host: string, browser: string): Promise<void> => {
+    if (browser !== "") return;
     for (const h of Object.keys(demoSiteMinutes)) {
       const sub = h.endsWith(`.${host}`) && !demoSiteRules.has(h);
       if (h === host || sub) delete demoSiteMinutes[h];

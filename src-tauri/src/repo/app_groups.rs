@@ -29,6 +29,7 @@ use serde::Serialize;
 
 use crate::error::{Error, Result};
 use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
+use crate::repo::site_rules::{copy_browser_rules, move_browser_rules};
 use crate::repo::sql::FROM_MEMBER_GROUP;
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 
@@ -303,9 +304,10 @@ pub(crate) async fn active_member_names(pool: &DbPool, group_id: &str) -> Result
 }
 
 /// Backend of the pairing page's drag: make `source_process_name` a member of
-/// `target_group_id`. Only the member row's `group_id` changes; activities are
-/// untouched, and the source's old solo group stays as a live empty group
-/// (`unmerge` puts the process back).
+/// `target_group_id`. The member row's `group_id` changes, and the website rules
+/// of the old group go along ([`move_browser_rules`]). Activities are untouched,
+/// and the source's old solo group stays as a live empty group (`unmerge` puts
+/// the process back).
 /// Target missing or deleted → `InvalidInput`; already a member → no-op
 /// (idempotent); member row missing or tombstoned → created / revived. The
 /// change is queued for sync.
@@ -370,6 +372,11 @@ pub async fn merge(pool: &DbPool, source_process_name: &str, target_group_id: &s
             )
             .db()?;
 
+            // Carry over per-browser website rules from the previous group.
+            if let Some(cur) = &cur_group_id {
+                move_browser_rules(&tx, cur, &tgt, &updated_at).db()?;
+            }
+
             tx.commit().db()?;
 
             Ok(Ok(()))
@@ -381,9 +388,9 @@ pub async fn merge(pool: &DbPool, source_process_name: &str, target_group_id: &s
 /// Removes `process_name` from its current app group and restores it to its
 /// own single-member group (`id = process_name`).
 ///
-/// The restored group inherits the category of the group it came from and is
-/// revived if it was soft-deleted. Does nothing if the process has no active
-/// membership.
+/// The restored group inherits the category and the website rules of the group it
+/// came from, and is revived if it was soft-deleted. Does nothing if the process
+/// has no active membership.
 ///
 /// A group’s anchor member (`process_name == group_id`) cannot be unmerged:
 /// it already represents that group’s original single-member identity. Unmerge
@@ -420,6 +427,7 @@ pub async fn unmerge(pool: &DbPool, process_name: &str) -> Result<()> {
 
             let tx = conn.transaction().db()?;
             restore_solo_group(&tx, &p, cur_cat.as_deref(), &updated_at)?;
+            copy_browser_rules(&tx, &cur_group, &p, &updated_at).db()?;
             tx.commit().db()?;
             Ok(Ok(()))
         })
@@ -634,29 +642,27 @@ pub async fn group_id_for(pool: &DbPool, process_name: &str) -> Result<Option<St
     Ok(id)
 }
 
-/// Called on every capture tick: guarantees the process name has a live group
-/// and member row. If it already does, returns at once, so almost every call is
-/// one lookup and no writes.
+/// Ensures `process_name` has an active membership in an app group (no-op for empty or `"Unknown"`).
 ///
-/// Otherwise creates them: the group id is the canonical name from the alias
-/// table (or the process name itself), the category comes from the built-in
-/// rules, and both rows are queued for sync. A tombstoned member row (the app
-/// was deleted) is revived here, which is why a deleted app reappears when it
-/// is captured again. An existing group keeps its name and category.
+/// Categories live on app groups, so single-process apps still belong to a group:
+/// - Already has an active member row: returns immediately after one lookup without writing.
+/// - Missing or tombstoned: creates or revives the member in its target group—using the canonical
+///   alias group when listed (e.g. `chrome.exe` → `Google Chrome`), otherwise `process_name`—and
+///   queues the changes for sync.
+///
+/// Creates the group with its built-in category if absent, or revives a tombstoned group; an
+/// existing live group keeps its current display name and category.
 pub async fn ensure_group(pool: &DbPool, process_name: &str) -> Result<()> {
     let p: String = process_name.to_string();
     if p.is_empty() || p == "Unknown" {
         return Ok(());
     }
     let now = utc_now_rfc3339();
-    // Alias table: if this process name belongs to a known app, the group id is
-    // its canonical name rather than the process name, so every name of that
-    // app lands in the same group.
+    // Map cross-OS process aliases to one canonical group ID (e.g. `chrome.exe` -> `Google Chrome`).
     let canonical = super::cross_os_aliases::lookup_canonical(&p);
     let group_id = canonical.map(String::from).unwrap_or_else(|| p.clone());
     let display_name = canonical.unwrap_or(&p).to_string();
-    // Built-in category looked up by the canonical name, so an alias inherits
-    // its app's category; only used when the group is created here.
+    // Built-in default category, applied only if the group is newly inserted below.
     let builtin_cat = super::builtin_categories::match_builtin_category(canonical.unwrap_or(&p));
 
     pool.0
@@ -671,8 +677,6 @@ pub async fn ensure_group(pool: &DbPool, process_name: &str) -> Result<()> {
                 .optional()
                 .db()?
                 .unwrap_or(false);
-            // Fast path: the process already has a live member row, which is where
-            // almost every capture tick ends.
             if exists {
                 return Ok(());
             }
@@ -1065,6 +1069,126 @@ mod tests {
             outbox_total(&pool).await,
             before,
             "未知 process_name 的 unmerge 应是 no-op"
+        );
+    }
+
+    /// 还在用的浏览器规则，写成「网站 浏览器 分类」。
+    async fn browser_rules(pool: &DbPool) -> Vec<String> {
+        pool.0
+            .call(|conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT host || ' ' || browser || ' ' || category_id FROM site_rules
+                          WHERE browser <> '' AND deleted_at IS NULL ORDER BY 1",
+                    )
+                    .db()?;
+                let rows = stmt
+                    .query_map([], |r| r.get(0))
+                    .db()?
+                    .collect::<rusqlite::Result<Vec<String>>>()
+                    .db()?;
+                Ok(rows)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn rule_outbox_count(pool: &DbPool) -> i64 {
+        pool.0
+            .call(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM sync_outbox WHERE entity = 'site_rule'",
+                    [],
+                    |r| r.get(0),
+                )
+                .db()
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn set_browser_rules(pool: &DbPool, rules: &[(&str, &str, &str)]) {
+        for (host, browser, category) in rules {
+            crate::repo::site_rules::set_for_browser(pool, host, browser, category)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// 合并：原来那个浏览器的规则搬到目标组，同一网站两边都有时用目标组的；
+    /// 目标组删掉过的规则不算有。搬动要同步，重复合并不再写。
+    #[tokio::test]
+    async fn merge_moves_browser_rules_and_keeps_the_targets() {
+        let pool = fresh_test_pool().await;
+        for app in ["MyBrowser", "Firefox"] {
+            ensure_group(&pool, app).await.unwrap();
+        }
+        set_browser_rules(
+            &pool,
+            &[
+                ("bank.example", "MyBrowser", "private"),
+                ("google.com", "MyBrowser", "video"),
+                ("google.com", "Firefox", "code"),
+                ("github.com", "MyBrowser", "code"),
+                ("github.com", "Firefox", "talk"),
+            ],
+        )
+        .await;
+        crate::repo::site_rules::remove_for_browser(&pool, "github.com", "Firefox")
+            .await
+            .unwrap();
+        let before = rule_outbox_count(&pool).await;
+
+        merge(&pool, "MyBrowser", "Firefox").await.unwrap();
+
+        assert_eq!(
+            browser_rules(&pool).await,
+            [
+                "bank.example Firefox private",
+                "github.com Firefox code",
+                "google.com Firefox code",
+            ]
+        );
+        let after = rule_outbox_count(&pool).await;
+        assert!(after > before, "搬动要同步");
+        merge(&pool, "MyBrowser", "Firefox").await.unwrap();
+        assert_eq!(rule_outbox_count(&pool).await, after);
+    }
+
+    /// 原来的组还有别的成员：规则复制到目标组，原来的组自己的留着。
+    #[tokio::test]
+    async fn merge_keeps_the_rules_of_a_group_that_still_has_members() {
+        let pool = fresh_test_pool().await;
+        for app in ["chrome.exe", "Google Chrome", "Firefox"] {
+            ensure_group(&pool, app).await.unwrap();
+        }
+        set_browser_rules(&pool, &[("google.com", "Google Chrome", "video")]).await;
+
+        merge(&pool, "chrome.exe", "Firefox").await.unwrap();
+
+        assert_eq!(
+            browser_rules(&pool).await,
+            ["google.com Firefox video", "google.com Google Chrome video"]
+        );
+    }
+
+    /// 拆分：拆出来的浏览器复制一份规则，原来的组自己的留着。
+    #[tokio::test]
+    async fn unmerge_copies_browser_rules() {
+        let pool = fresh_test_pool().await;
+        for app in ["chrome.exe", "Google Chrome"] {
+            ensure_group(&pool, app).await.unwrap();
+        }
+        set_browser_rules(&pool, &[("bank.example", "Google Chrome", "private")]).await;
+
+        unmerge(&pool, "chrome.exe").await.unwrap();
+
+        assert_eq!(
+            browser_rules(&pool).await,
+            [
+                "bank.example Google Chrome private",
+                "bank.example chrome.exe private",
+            ]
         );
     }
 

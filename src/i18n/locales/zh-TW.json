@@ -1103,6 +1103,8 @@
         "siteEffect": "以後不再記錄這個網站和它的子網域。",
         "appEffectMany": "以後不再記錄它們。",
         "siteEffectMany": "以後不再記錄這些網站和它們的子網域。",
+        "siteEffectInBrowser": "以後在 {{browser}} 裡不再記錄這個網站和它的子網域，別的瀏覽器不受影響。",
+        "siteEffectInBrowserMany": "以後在 {{browser}} 裡不再記錄這些網站和它們的子網域，別的瀏覽器不受影響。",
         "counting": "正在統計要刪多少…",
         "countFailed": "沒能統計出要刪多少：{{error}}",
         "noData": "本機還沒有它的記錄。",
@@ -1148,6 +1150,11 @@
       "confirm": "刪除"
     },
     "pairing": {
+      "mergePrivate": {
+        "title": "將 {{name}} 合併到 {{target}}？",
+        "body": "合併後會共用網站隱私規則，衝突時以 {{target}} 為準。部分網站的已有記錄可能被永久刪除，部分網站的隱私設定也可能被取消。",
+        "confirm": "合併"
+      },
       "sectionTitle": "應用程式分類，多裝置設定",
       "infoTipAria": "詳細說明",
       "infoTipBody": "同一個應用程式在不同系統上的程序名可能不一樣（macOS 上叫 “Code”，Windows 上叫 “Visual Studio Code”），如果不配對，時長會被算成兩個獨立應用程式、分類也得在每臺裝置上單獨繫結。配對後，名字、分類、圖示、時長全部統一。",
@@ -1192,7 +1199,9 @@
     "sites": {
       "intro": "為瀏覽器中的每個網域單獨指定分類。",
       "infoTipAria": "網站歸類說明",
-      "infoTipBody": "未設定的網域預設沿用瀏覽器所屬的分類，未設定的子網域預設沿用上層網域的分類。",
+      "infoTipBody": "未設定的網域預設沿用瀏覽器所屬的分類，未設定的子網域預設沿用上層網域的分類。選一個瀏覽器，可以為它單獨設定。它的設定優先於通用設定；通用設定裡是隱私的網站，在每個瀏覽器裡都是隱私。",
+      "browsersAria": "瀏覽器",
+      "allBrowsers": "通用設定",
       "searchPlaceholder": "搜尋網站",
       "header": {
         "site": "網站",
@@ -1202,6 +1211,12 @@
         "category": "分類"
       },
       "follows": "沿用 {{host}}",
+      "followsGeneral": "沿用通用設定",
+      "followsGeneralHost": "沿用通用設定裡的 {{host}}",
+      "lockedPrivate": "通用設定裡是隱私，每個瀏覽器都不記錄",
+      "browserRule": "{{browser}}：{{category}}",
+      "nameInBrowser": "{{name}}（{{browser}}）",
+      "emptyInBrowser": "這個瀏覽器還沒有網站記錄。",
       "expand": "展開子網域",
       "collapse": "收合子網域",
       "subdomains_other": "{{count}} 個子網域",

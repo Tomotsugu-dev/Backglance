@@ -1105,6 +1105,8 @@
         "siteEffect": "Backglance deja de registrar este sitio y sus subdominios.",
         "appEffectMany": "Backglance deja de registrarlas.",
         "siteEffectMany": "Backglance deja de registrar estos sitios y sus subdominios.",
+        "siteEffectInBrowser": "Backglance deja de registrar este sitio y sus subdominios en {{browser}}. No afecta a los demás navegadores.",
+        "siteEffectInBrowserMany": "Backglance deja de registrar estos sitios y sus subdominios en {{browser}}. No afecta a los demás navegadores.",
         "counting": "Contando lo que se eliminará…",
         "countFailed": "No se pudo contar lo que se eliminará: {{error}}",
         "noData": "Todavía no hay nada registrado en este dispositivo.",
@@ -1150,6 +1152,11 @@
       "confirm": "Eliminar"
     },
     "pairing": {
+      "mergePrivate": {
+        "title": "¿Combinar {{name}} en {{target}}?",
+        "body": "Al combinarlos, compartirán las reglas de privacidad de sitios y, en caso de conflicto, prevalecerán las de {{target}}. Los registros existentes de algunos sitios podrían eliminarse permanentemente y otros podrían dejar de ser privados.",
+        "confirm": "Combinar"
+      },
       "sectionTitle": "Emparejamiento de aplicaciones entre dispositivos",
       "infoTipAria": "Detalles",
       "infoTipBody": "Una misma aplicación puede tener nombres de proceso distintos en sistemas distintos («Code» en macOS, «Visual Studio Code» en Windows). Sin emparejarlas, el tiempo se cuenta como dos aplicaciones separadas y hay que asignar la categoría en cada dispositivo. Una vez emparejadas, el nombre, la categoría, el icono y el tiempo quedan unificados.",
@@ -1194,7 +1201,9 @@
     "sites": {
       "intro": "Da a cada dominio del navegador su propia categoría.",
       "infoTipAria": "Cómo funcionan las categorías de sitios",
-      "infoTipBody": "Un dominio sin categoría sigue la categoría del navegador. Un subdominio sin categoría sigue la categoría de su dominio principal.",
+      "infoTipBody": "Un dominio sin categoría sigue la categoría del navegador. Un subdominio sin categoría sigue la categoría de su dominio principal. Elige un navegador para darle sus propios ajustes. Tienen prioridad sobre los ajustes generales, pero un sitio privado en los ajustes generales es privado en todos los navegadores.",
+      "browsersAria": "Navegador",
+      "allBrowsers": "General",
       "searchPlaceholder": "Buscar sitios",
       "header": {
         "site": "Sitio",
@@ -1205,6 +1214,12 @@
         "category": "Categoría"
       },
       "follows": "Sigue a {{host}}",
+      "followsGeneral": "Sigue los ajustes generales",
+      "followsGeneralHost": "Sigue a {{host}} en los ajustes generales",
+      "lockedPrivate": "Privado en los ajustes generales, y por eso en todos los navegadores",
+      "browserRule": "{{browser}}: {{category}}",
+      "nameInBrowser": "{{name}} ({{browser}})",
+      "emptyInBrowser": "Todavía no hay tiempo registrado en sitios con este navegador.",
       "expand": "Mostrar subdominios",
       "collapse": "Ocultar subdominios",
       "subdomains_one": "{{count}} subdominio",

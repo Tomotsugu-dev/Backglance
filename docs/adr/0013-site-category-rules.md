@@ -2,7 +2,7 @@
 
 - **Date**: 2026-10-07
 - **Status**: **Accepted**
-- **Related**: issue #31 · [ADR-0005](0005-push-rewrites-whole-files.md) · [ADR-0006](0006-per-dataset-pull-cursors.md)
+- **Related**: issue #31 · [ADR-0005](0005-push-rewrites-whole-files.md) · [ADR-0006](0006-per-dataset-pull-cursors.md) · decision 2 is extended by [ADR-0025](0025-site-rules-per-browser.md)
 
 Browser activity is categorized by application, so different websites cannot be classified by purpose. This proposal stores website rules separately, applies them when querying statistics, and follows the existing sync approach.
 

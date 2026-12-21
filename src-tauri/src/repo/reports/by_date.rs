@@ -755,6 +755,27 @@ mod tests {
         assert_eq!(by_category, vec![("browse", 1500), ("video", 900)]);
     }
 
+    /// 统计也按浏览器分开算：只给 Firefox 设的规则，只挪 Firefox 的时间。
+    #[tokio::test]
+    async fn browser_rule_moves_only_that_browsers_time() {
+        let pool = fresh_test_pool().await;
+        let day = Local::now().date_naive();
+        let today = day.format("%Y-%m-%d").to_string();
+        for (app, secs) in [("Safari", 600), ("Firefox", 300)] {
+            seed_solo_group(&pool, app, "browse").await;
+            insert_visit(&pool, &today, app, Some("bilibili.com"), secs).await;
+        }
+
+        crate::repo::site_rules::set_for_browser(&pool, "bilibili.com", "Firefox", "video")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            category_secs(&pool, day).await,
+            secs(&[("browse", 600), ("video", 300)])
+        );
+    }
+
     /// 分类是查询时现找的（ADR-0016）：改网站规则以后统计跟着变，daily_usage 一行都不用动。
     #[tokio::test]
     async fn site_rule_change_leaves_daily_usage_unchanged() {
@@ -839,27 +860,6 @@ mod tests {
                     "INSERT INTO site_rules(host, category_id, updated_at)
                        VALUES ('bilibili.com', 'game', '2026-10-07T00:00:00Z');
                      UPDATE categories SET deleted_at = '2026-10-07T00:00:00Z' WHERE id = 'game';",
-                )
-                .db()?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-
-        assert_eq!(category_secs(&pool, day).await, secs(&[("browse", 2400)]));
-    }
-
-    /// 只限某个浏览器的规则，统计时不套用。
-    #[tokio::test]
-    async fn browser_specific_rule_is_not_applied() {
-        let pool = fresh_test_pool().await;
-        let day = seed_chrome_day(&pool, "browse").await;
-        pool.0
-            .call(|conn| {
-                conn.execute(
-                    "INSERT INTO site_rules(host, browser, category_id, updated_at)
-                     VALUES ('bilibili.com', 'Chrome', 'video', '2026-10-07T00:00:00Z')",
-                    [],
                 )
                 .db()?;
                 Ok(())

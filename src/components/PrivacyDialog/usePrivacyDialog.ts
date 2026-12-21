@@ -25,6 +25,8 @@ export interface PrivacyDialogState {
   site: boolean;
   /** Several apps or websites are set at once */
   many?: boolean;
+  /** The name of the browser, when a website becomes private in that browser only */
+  browserName?: string;
   /** 保存设置的命令，后端存好以后接着删数据。null：只能重试删除 */
   save: (() => Promise<void>) | null;
   step: PrivacyStep;
@@ -35,6 +37,7 @@ export interface PrivacyRequest {
   name: string;
   site: boolean;
   many?: boolean;
+  browserName?: string;
   /** What gets deleted, to count how much */
   targets: PurgeTarget[];
   save: () => Promise<void>;

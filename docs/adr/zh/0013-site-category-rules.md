@@ -2,7 +2,7 @@
 
 - **日期**：2026-10-07
 - **状态**：已接受
-- **相关**：issue #31 · [ADR-0005](../0005-push-rewrites-whole-files.md) · [ADR-0006](../0006-per-dataset-pull-cursors.md)
+- **相关**：issue #31 · [ADR-0005](../0005-push-rewrites-whole-files.md) · [ADR-0006](../0006-per-dataset-pull-cursors.md) · 决定 2 由 [ADR-0025](0025-site-rules-per-browser.md) 扩展
 
 浏览器按应用分类，无法区分不同网站的用途。本提案独立保存网站规则，在统计查询时使用，并沿用现有同步方式。
 
