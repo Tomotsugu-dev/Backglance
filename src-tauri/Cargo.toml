@@ -121,7 +121,7 @@ screencapturekit = { version = "2.1", features = ["macos_14_0"] }
 # CoreFoundation types used to read the URL of Firefox-based browsers and to request the
 # Accessibility permission. Other objc2 dependencies already use this crate, so it adds nothing to
 # compile.
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFDate", "CFDictionary", "CFNumber", "CFString", "CFURL", "CFUserNotification"] }
 
 # Unix（Linux + macOS）：子进程保护用 setpgid + （Linux）prctl PDEATHSIG
 [target.'cfg(unix)'.dependencies]
