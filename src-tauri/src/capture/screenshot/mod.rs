@@ -14,20 +14,29 @@ use image::{codecs::jpeg::JpegEncoder, ExtendedColorType, ImageEncoder, RgbImage
 
 use crate::error::{Error, Result};
 
+// Test builds use `fake` in place of the platform screenshots. Nothing calls the platform modules
+// then, so dead_code is allowed for them.
+#[cfg(test)]
+mod fake;
 #[cfg(target_os = "linux")]
+#[cfg_attr(test, allow(dead_code))]
 mod linux;
 #[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))]
 mod macos;
 mod pixels;
 pub mod policy;
 #[cfg(target_os = "windows")]
+#[cfg_attr(test, allow(dead_code))]
 mod windows;
 
-#[cfg(target_os = "linux")]
+#[cfg(test)]
+use fake as imp;
+#[cfg(all(target_os = "linux", not(test)))]
 use linux as imp;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 use macos as imp;
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", not(test)))]
 use windows as imp;
 
 /// Images whose width or height is below this threshold are skipped (the macOS OCR engine rejects

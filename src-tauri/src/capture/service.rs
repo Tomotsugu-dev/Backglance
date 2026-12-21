@@ -1783,6 +1783,101 @@ mod tests {
         assert_eq!(recorded(&pool).await, [("Firefox".to_string(), None)]);
     }
 
+    // ───────────── 截图后复查：拍照那一刻窗口可能已经换了 ─────────────
+
+    /// 打开截图，存进一个新的临时文件夹，返回这个文件夹。
+    async fn screenshots_on(service: &CaptureService) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hindsight-capture-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        service
+            .set_screenshot_config(true, dir.to_string_lossy().into_owned(), 1280, 800, 80)
+            .await;
+        dir
+    }
+
+    /// 截图文件夹里有几张图。截图按日期放在子文件夹里。
+    fn screenshots_in(dir: &std::path::Path) -> usize {
+        let Ok(days) = std::fs::read_dir(dir) else {
+            return 0;
+        };
+        days.flatten()
+            .map(|day| std::fs::read_dir(day.path()).map_or(0, Iterator::count))
+            .sum()
+    }
+
+    /// 每一行活动记下的截图路径，按先后排。
+    async fn recorded_screenshots(pool: &DbPool) -> Vec<Option<String>> {
+        use crate::storage::SqliteResultExt;
+        pool.0
+            .call(|conn| {
+                let mut stmt = conn
+                    .prepare("SELECT screenshot_path FROM activities ORDER BY id")
+                    .db()?;
+                let rows = stmt
+                    .query_map([], |r| r.get(0))
+                    .db()?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .db()?;
+                Ok(rows)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// 拍照前后是同一个页面：截图留下，记在这一段上。
+    #[tokio::test]
+    async fn screenshot_is_kept_when_the_page_stays() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        let (service, focus, _rx) = fake_service(&pool);
+        let dir = screenshots_on(&service).await;
+
+        focus.show("Firefox", Some("https://github.com/"));
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(screenshots_in(&dir), 1);
+        assert!(matches!(
+            recorded_screenshots(&pool).await.as_slice(),
+            [Some(_)]
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 只有别的浏览器设了隐私网站：读不到网址也照常截图。
+    #[tokio::test]
+    async fn unreadable_page_is_shot_when_only_another_browser_has_private_sites() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        app_groups::ensure_group(&pool, "Google Chrome")
+            .await
+            .unwrap();
+        crate::repo::site_rules::set_for_browser(&pool, "bank.example", "Google Chrome", "private")
+            .await
+            .unwrap();
+        let (service, focus, _rx) = fake_service(&pool);
+        let dir = screenshots_on(&service).await;
+
+        focus.show("Firefox", None);
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(screenshots_in(&dir), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 没设隐私网站，也没设关键词：读不到网址也照常截图。
+    #[tokio::test]
+    async fn unreadable_page_is_shot_without_private_sites_or_keywords() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        let (service, focus, _rx) = fake_service(&pool);
+        let dir = screenshots_on(&service).await;
+
+        focus.show("Firefox", None);
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(screenshots_in(&dir), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // ───────────── 截图间隔：记录每 30 秒封口，截图另外计时 ─────────────
 
     /// 把正在记录的那一段的开始往前拨 `secs` 秒。
