@@ -4104,6 +4104,40 @@ async fn the_reupload_progress_does_not_come_back() {
     }
 }
 
+/// 设备页上的重传进度：（传完的，总数）。没有重传时是 `None`。
+async fn reupload_progress(dev: &TestDevice) -> Option<(u64, u64)> {
+    let progress = dev.engine.status().await.encryption.reupload?;
+    Some((progress.done, progress.total))
+}
+
+/// 每传完一个文件，进度就走一格，不等整批传完。
+#[tokio::test]
+async fn the_reupload_progress_moves_file_by_file() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    a.engine
+        .enable_encryption("reupload-progress-passphrase".into())
+        .await
+        .unwrap();
+
+    // 版本文件，加 3 个重传的文件
+    drive.allow_upserts(4);
+    let engine = Arc::clone(&a.engine);
+    let sync = tokio::spawn(async move { engine.sync_now().await });
+    wait_until("云上有 4 个文件", async || {
+        drive.list_appdata_files("").await.unwrap().len() == 4
+    })
+    .await;
+    wait_until("进度走到 3/7", async || {
+        reupload_progress(&a).await == Some((3, 7))
+    })
+    .await;
+
+    drive.allow_upserts(100);
+    sync.await.unwrap().unwrap();
+    assert_eq!(reupload_progress(&a).await, None);
+}
+
 // ─────────────── 本机独立端到端加密集成测试（ADR-0023） ───────────────
 
 use super::encryption::generate_passphrase;

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 
 use crate::error::{Error, Result};
 use crate::sync::cloud::FileMeta;
@@ -31,6 +31,8 @@ pub struct InMemoryDriveStore {
     fail_next_upserts: AtomicU64,
     /// 测试注入：这些文件名下一次 `download` 返回 500，失败一次就从表里删掉。
     fail_next_downloads: Mutex<Vec<String>>,
+    /// 测试注入：`upsert_by_name` 还能放行几次，用完就停在那里等。默认不限。
+    upsert_permits: Semaphore,
 }
 
 #[cfg(test)]
@@ -42,6 +44,7 @@ impl InMemoryDriveStore {
             clock: Mutex::new(0),
             fail_next_upserts: AtomicU64::new(0),
             fail_next_downloads: Mutex::new(Vec::new()),
+            upsert_permits: Semaphore::new(Semaphore::MAX_PERMITS),
         }
     }
 
@@ -55,6 +58,12 @@ impl InMemoryDriveStore {
     #[allow(dead_code)]
     pub fn fail_next_upserts(&self, n: u64) {
         self.fail_next_upserts.store(n, Ordering::SeqCst);
+    }
+
+    /// 注入：只再放行 `n` 次 [`Self::upsert_by_name`]，后面的停在半路，直到再次调用这个函数。
+    pub fn allow_upserts(&self, n: usize) {
+        self.upsert_permits.forget_permits(usize::MAX);
+        self.upsert_permits.add_permits(n);
     }
 
     async fn next_modified_time(&self) -> String {
@@ -119,6 +128,7 @@ impl InMemoryDriveStore {
     }
 
     pub async fn upsert_by_name(&self, name: &str, content: &[u8]) -> Result<String> {
+        self.upsert_permits.acquire().await.unwrap().forget();
         // 失败注入：配额 > 0 时原子扣减一次并返回 500。checked_sub 在 0 时返回
         // None → try_update Err → 不注入，走正常路径。
         if self
