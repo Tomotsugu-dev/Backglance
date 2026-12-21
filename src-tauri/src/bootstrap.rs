@@ -281,7 +281,7 @@ pub async fn init_capture_service(
         .await;
     svc.set_screenshot_config(
         // screenshot_enabled 独立开关——capture_enabled=true 控整 service 跑不跑，
-        // screenshot_enabled=false 时窗口活动照常落库，仅跳过 take_screenshot
+        // with screenshot_enabled=false, activity is still recorded, only without screenshots
         cfg.screenshot_enabled,
         cfg.screenshot_path.clone(),
         // 存档规格(screen-memory.md L2 定案):上限 2880、q85、Lanczos3。
