@@ -5,7 +5,8 @@
 //! browser app group; rules are device-agnostic.
 //!
 //! Entry points:
-//! - Query: [`list`], [`list_for_browser`], [`list_browsers`], [`category_of`]
+//! - Query: [`list`], [`list_for_browser`], [`list_browsers`], [`category_of`],
+//!   [`has_private_sites`]
 //! - Mutate: [`set`], [`set_for_browser`], [`remove`], [`remove_for_browser`]
 //! - App-group migration: [`copy_browser_rules`], [`move_browser_rules`]
 
@@ -16,6 +17,7 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde::Serialize;
 
 use crate::error::{Error, Result};
+use crate::repo::categories::PRIVATE_CATEGORY_ID;
 use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
 use crate::repo::sql::matching_rule_host_sql;
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
@@ -466,6 +468,32 @@ pub async fn category_of(pool: &DbPool, host: &str) -> Result<Option<String>> {
         })
         .await?;
     Ok(category)
+}
+
+/// Whether any website is private in the browser `process_name`, by a global rule or by a rule of
+/// its app group.
+pub async fn has_private_sites(pool: &DbPool, process_name: &str) -> Result<bool> {
+    let process_name = process_name.to_string();
+    let found = pool
+        .0
+        .call(move |conn| {
+            conn.prepare_cached(
+                "SELECT EXISTS(
+                     SELECT 1 FROM site_rules r
+                      WHERE r.category_id = ?2 AND r.device = '' AND r.deleted_at IS NULL
+                        AND (r.browser = ?3
+                             OR r.browser IN (SELECT group_id FROM app_group_members
+                                               WHERE process_name = ?1 AND deleted_at IS NULL)))",
+            )
+            .db()?
+            .query_row(
+                rusqlite::params![process_name, PRIVATE_CATEGORY_ID, ALL_BROWSERS],
+                |r| r.get(0),
+            )
+            .db()
+        })
+        .await?;
+    Ok(found)
 }
 
 /// Sessions store domains in lowercase (`browser_url::host_for_stats`), so rules do too,
