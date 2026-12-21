@@ -14,7 +14,7 @@ use serde::Serialize;
 use super::super::Inner;
 use super::key::{self, SyncKey, MIN_PASSPHRASE_CHARS};
 use crate::error::{Error, Result};
-use crate::repo::outbox::enqueue_every_file;
+use crate::repo::outbox::{count_reupload, enqueue_every_file, mark_all_as_reupload};
 use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::cloud::{self, CloudBackend};
 use crate::sync::local_key::{aes_decrypt, aes_encrypt, derive_master_key};
@@ -144,48 +144,34 @@ pub(crate) async fn disable(inner: &Arc<Inner>) -> Result<()> {
     Ok(())
 }
 
-// ─────────────── 状态查询与重传进度收尾 ───────────────
+// ─────────────── Status ───────────────
 
 /// 生成设备页展示的 [`EncryptionStatus`]（只读本机表，不加 `flush_gate`）。
-pub(crate) async fn status(
-    pool: &DbPool,
-    unsent: u64,
-    has_unreadable_ciphertext: bool,
-) -> EncryptionStatus {
+pub(crate) async fn status(pool: &DbPool, has_unreadable_ciphertext: bool) -> EncryptionStatus {
     let Ok(row) = load_raw(pool).await else {
         return EncryptionStatus::default();
     };
+    let left = count_reupload(pool).await.unwrap_or(0);
     let enabled = row.key_enc.is_some();
     let key_unreadable = row
         .key_enc
         .as_deref()
         .is_some_and(|blob| decrypt_sync_key(blob).is_err());
-    let reupload = row.reupload_total.filter(|_| unsent > 0).map(|total| {
-        let done = total.saturating_sub(unsent).min(total);
-        ReuploadProgress { done, total }
-    });
+    // `reupload_total` stays after the re-upload ends, so the number of rows left
+    // decides whether a re-upload is running.
+    let reupload = row
+        .reupload_total
+        .filter(|_| left > 0)
+        .map(|total| ReuploadProgress {
+            done: total.saturating_sub(left),
+            total,
+        });
     EncryptionStatus {
         enabled,
         reupload,
         has_unreadable_ciphertext,
         key_unreadable,
     }
-}
-
-/// outbox 全部清零后清空 `reupload_total`，避免后续普通同步误显示重传进度条。
-pub(crate) async fn clear_reupload_if_done(pool: &DbPool) -> Result<()> {
-    pool.0
-        .call(|conn| {
-            conn.execute(
-                "UPDATE sync_encryption SET reupload_total = NULL
-                  WHERE id = 1 AND reupload_total IS NOT NULL",
-                [],
-            )
-            .db()?;
-            Ok(())
-        })
-        .await?;
-    Ok(())
 }
 
 // ─────────────── 底层 SQLite 读写与本机密钥加解密 ───────────────
@@ -243,8 +229,8 @@ fn enqueue_and_count(tx: &rusqlite::Transaction, self_id: &str) -> rusqlite::Res
         return Ok(None);
     }
     enqueue_every_file(tx, self_id)?;
-    let total: i64 = tx.query_row("SELECT COUNT(*) FROM sync_outbox", [], |r| r.get(0))?;
-    Ok((total > 0).then_some(total))
+    let total = mark_all_as_reupload(tx)?;
+    Ok(Some(total as i64))
 }
 
 fn upsert_row(

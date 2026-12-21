@@ -12,8 +12,6 @@ mod key;
 pub use coordinator::EncryptionStatus;
 pub use key::generate_passphrase;
 
-pub(super) use coordinator::{
-    active_key, clear_reupload_if_done, disable, enable, prepare_round, status,
-};
+pub(super) use coordinator::{active_key, disable, enable, prepare_round, status};
 pub(super) use envelope::{open_file, seal_if_needed, OpenResult};
 pub(super) use key::SyncKey;
