@@ -451,6 +451,81 @@ mod tests {
         assert!(private);
     }
 
+    // 用户在「归类应用」里把 chrome.exe 从 Google Chrome 组拆出来以后，启动配对不能再把它合回去。
+    // 拆出来的组跟从没配对过的默认组要分得开（TODO：重启会撤销用户的拆分）。
+
+    /// 把 chrome.exe 和 Google Chrome 放进同一组，再像用户那样把 chrome.exe 拆出来。
+    async fn seed_chrome_split_by_user(pool: &DbPool) {
+        seed_group(pool, "Google Chrome", Some("browse")).await;
+        seed_member(pool, "Google Chrome", "Google Chrome").await;
+        seed_member(pool, "chrome.exe", "Google Chrome").await;
+        crate::repo::app_groups::unmerge(pool, "chrome.exe")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pair_existing_keeps_a_split_made_by_the_user() {
+        let pool = fresh_test_pool().await;
+        seed_chrome_split_by_user(&pool).await;
+        let split = group_id_of_member(&pool, "chrome.exe").await.unwrap();
+        assert_ne!(split, "Google Chrome", "拆分本身要成功");
+
+        assert_eq!(pair_existing(&pool).await.unwrap(), 0);
+
+        assert_eq!(
+            group_id_of_member(&pool, "chrome.exe").await.as_deref(),
+            Some(split.as_str())
+        );
+        assert_eq!(
+            group_id_of_member(&pool, "Google Chrome").await.as_deref(),
+            Some("Google Chrome")
+        );
+    }
+
+    /// 拆出来的组单独设了隐私网站，Google Chrome 组对同一网站有普通规则：
+    /// 重启以后 chrome.exe 上这个网站还得是隐私。
+    #[tokio::test]
+    async fn pair_existing_keeps_private_sites_of_a_split() {
+        let pool = fresh_test_pool().await;
+        seed_chrome_split_by_user(&pool).await;
+        let split = group_id_of_member(&pool, "chrome.exe").await.unwrap();
+        crate::repo::site_rules::set_for_browser(&pool, "bank.example", &split, "private")
+            .await
+            .unwrap();
+        crate::repo::site_rules::set_for_browser(&pool, "bank.example", "Google Chrome", "code")
+            .await
+            .unwrap();
+
+        pair_existing(&pool).await.unwrap();
+
+        let private =
+            crate::repo::categories::is_private(&pool, "chrome.exe", Some("bank.example"))
+                .await
+                .unwrap();
+        assert!(private, "chrome.exe 上的隐私网站不能因为重启失效");
+    }
+
+    /// 拆出来的组单独设了隐私网站，Google Chrome 组对这个网站没有规则：
+    /// 重启以后隐私不能扩大到 Google Chrome 组（扩大以后清理会删掉 Mac 上的历史）。
+    #[tokio::test]
+    async fn pair_existing_does_not_spread_private_sites_of_a_split() {
+        let pool = fresh_test_pool().await;
+        seed_chrome_split_by_user(&pool).await;
+        let split = group_id_of_member(&pool, "chrome.exe").await.unwrap();
+        crate::repo::site_rules::set_for_browser(&pool, "bank.example", &split, "private")
+            .await
+            .unwrap();
+
+        pair_existing(&pool).await.unwrap();
+
+        let private =
+            crate::repo::categories::is_private(&pool, "Google Chrome", Some("bank.example"))
+                .await
+                .unwrap();
+        assert!(!private, "隐私不能扩大到用户没设过的 Google Chrome");
+    }
+
     async fn seed_group(pool: &DbPool, id: &str, category: Option<&str>) {
         let id = id.to_string();
         let category = category.map(str::to_string);

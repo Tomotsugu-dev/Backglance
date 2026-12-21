@@ -385,18 +385,19 @@ pub async fn merge(pool: &DbPool, source_process_name: &str, target_group_id: &s
     outcome.map_err(Error::InvalidInput)
 }
 
-/// Removes `process_name` from its current app group and restores it to its
-/// own single-member group (`id = process_name`).
+/// Removes `process_name` from its current app group and moves it into its own
+/// single-member group (ID from [`split_group_id`]).
 ///
-/// The restored group inherits the category and the website rules of the group it
+/// The restored group inherits the category and website rules of the group it
 /// came from, and is revived if it was soft-deleted. Does nothing if the process
 /// has no active membership.
 ///
-/// A group’s anchor member (`process_name == group_id`) cannot be unmerged:
-/// it already represents that group’s original single-member identity. Unmerge
-/// another member instead, or move the anchor member into a different group.
+/// A group's anchor member (`group_id == process_name` or [`split_group_id`])
+/// cannot be unmerged because it is already in its own group; unmerge the other
+/// members instead, or move it into another group.
 pub async fn unmerge(pool: &DbPool, process_name: &str) -> Result<()> {
     let p = process_name.to_string();
+    let split_id = split_group_id(process_name);
     let updated_at = utc_now_rfc3339();
 
     let result = pool
@@ -419,15 +420,15 @@ pub async fn unmerge(pool: &DbPool, process_name: &str) -> Result<()> {
             let Some((cur_group, cur_cat)) = cur else {
                 return Ok(Ok(()));
             };
-            if cur_group == p {
+            if cur_group == p || cur_group == split_id {
                 return Ok(Err(
                     "cannot unmerge the process the group is named after; unmerge the other members, or move it into another group",
                 ));
             }
 
             let tx = conn.transaction().db()?;
-            restore_solo_group(&tx, &p, cur_cat.as_deref(), &updated_at)?;
-            copy_browser_rules(&tx, &cur_group, &p, &updated_at).db()?;
+            restore_solo_group(&tx, &p, &split_id, cur_cat.as_deref(), &updated_at)?;
+            copy_browser_rules(&tx, &cur_group, &split_id, &updated_at).db()?;
             tx.commit().db()?;
             Ok(Ok(()))
         })
@@ -435,8 +436,26 @@ pub async fn unmerge(pool: &DbPool, process_name: &str) -> Result<()> {
     result.map_err(Error::InvalidInput)
 }
 
-/// Restores `process_name`'s standalone single-member group and repoints the
-/// member to it.
+/// Returns the single-member group ID that `process_name` moves into when split
+/// out of its current group.
+///
+/// - If the process is in the cross-OS alias table
+///   ([`lookup_canonical`](super::cross_os_aliases::lookup_canonical) returns `Some`),
+///   returns `"{process_name}#split"` to distinguish it from its default group ID
+///   (`process_name`). Startup [`pair_existing`](super::cross_os_aliases::pair_existing)
+///   only merges default groups, so this prevents manually split processes from
+///   being re-merged on restart.
+/// - Otherwise returns `process_name`, reusing the empty original group left
+///   behind on merge and avoiding duplicate groups with the same name.
+fn split_group_id(process_name: &str) -> String {
+    if super::cross_os_aliases::lookup_canonical(process_name).is_some() {
+        format!("{process_name}#split")
+    } else {
+        process_name.to_string()
+    }
+}
+
+/// Restores single-member group `group_id` and repoints `process_name` to it.
 ///
 /// If the group does not exist, creates it with `process_name` as its default
 /// display name. If it already exists, including as a soft-deleted row, keeps
@@ -444,11 +463,12 @@ pub async fn unmerge(pool: &DbPool, process_name: &str) -> Result<()> {
 /// deletion state.
 ///
 /// Both the group and member changes are queued for sync. Takes a transaction
-/// rather than a connection: the two rows and their two outbox entries have to
-/// land together or not at all, and the parameter type is what enforces it.
+/// rather than a connection so both rows and their outbox entries commit
+/// atomically.
 fn restore_solo_group(
     tx: &rusqlite::Transaction<'_>,
     process_name: &str,
+    group_id: &str,
     category_id: Option<&str>,
     updated_at: &str,
 ) -> rusqlite::Result<()> {
@@ -463,15 +483,15 @@ fn restore_solo_group(
            deleted_at   = NULL
          WHERE app_groups.deleted_at IS NOT NULL
             OR app_groups.category_id IS NOT excluded.category_id",
-        rusqlite::params![process_name, process_name, category_id, updated_at],
+        rusqlite::params![group_id, process_name, category_id, updated_at],
     )?;
     if n > 0 {
         enqueue(
             tx,
             OutboxOp::Upsert,
             OutboxEntity::AppGroup,
-            process_name,
-            &serde_json::json!({ "groupId": process_name }).to_string(),
+            group_id,
+            &serde_json::json!({ "groupId": group_id }).to_string(),
         )?;
     }
 
@@ -484,7 +504,7 @@ fn restore_solo_group(
            deleted_at = NULL
          WHERE app_group_members.deleted_at IS NOT NULL
             OR app_group_members.group_id IS NOT excluded.group_id",
-        rusqlite::params![process_name, process_name, updated_at],
+        rusqlite::params![process_name, group_id, updated_at],
     )?;
     if n > 0 {
         enqueue(
@@ -1005,13 +1025,14 @@ mod tests {
         pool.0
             .call(|conn| {
                 let now = "2026-05-15T10:00:00Z";
-                // vscode 组（分类 code）里有 3 个成员；其中 Code.exe 的单成员组
+                // vscode 组（分类 code）里有 3 个成员；其中 Code.exe 以前拆出来过的组
                 // 之前被软删过，且用户改过名（"我的编辑器"）、挂过旧分类 old-cat ——
                 // 复活时名字必须保住，分类必须换成现组的 code。
+                // Code.exe 在别名表里，拆出来的组 id 带 #split。
                 conn.execute(
                     "INSERT INTO app_groups(id, display_name, category_id, updated_at, deleted_at)
-                     VALUES('vscode',   'vscode',     'code',    ?1, NULL),
-                           ('Code.exe', '我的编辑器', 'old-cat', ?1, ?1)",
+                     VALUES('vscode',         'vscode',     'code',    ?1, NULL),
+                           ('Code.exe#split', '我的编辑器', 'old-cat', ?1, ?1)",
                     rusqlite::params![now],
                 )
                 .db()?;
@@ -1031,7 +1052,7 @@ mod tests {
         // 1) 复活软删组的路径
         unmerge(&pool, "Code.exe").await.unwrap();
 
-        let (name, cat, deleted) = group_state(&pool, "Code.exe").await.unwrap();
+        let (name, cat, deleted) = group_state(&pool, "Code.exe#split").await.unwrap();
         assert!(!deleted, "软删的单成员组应被复活");
         assert_eq!(name, "我的编辑器", "复活不应覆盖用户改过的 display_name");
         assert_eq!(
@@ -1041,7 +1062,7 @@ mod tests {
         );
         assert_eq!(
             active_group_of(&pool, "Code.exe").await.as_deref(),
-            Some("Code.exe"),
+            Some("Code.exe#split"),
             "成员应回到自己的单成员组"
         );
         let ob = outbox_summary(&pool).await;
@@ -1187,7 +1208,7 @@ mod tests {
             browser_rules(&pool).await,
             [
                 "bank.example Google Chrome private",
-                "bank.example chrome.exe private",
+                "bank.example chrome.exe#split private",
             ]
         );
     }
@@ -1555,6 +1576,27 @@ mod tests {
                 "拒绝后三个成员都应留在原组（尤其不能重演旧的「解散」行为）"
             );
         }
+        assert_eq!(outbox_total(&pool).await, before, "拒绝不该写任何 outbox");
+    }
+
+    /// 已经拆出来的进程再点拆分：它就是自己那个组的来源，同样拒绝，不再建新组。
+    #[tokio::test]
+    async fn unmerge_rejects_a_process_already_split_out() {
+        let pool = fresh_test_pool().await;
+        for app in ["Google Chrome", "chrome.exe"] {
+            ensure_group(&pool, app).await.unwrap();
+        }
+        unmerge(&pool, "chrome.exe").await.unwrap();
+        let split = active_group_of(&pool, "chrome.exe").await.unwrap();
+        let before = outbox_total(&pool).await;
+
+        let err = unmerge(&pool, "chrome.exe").await.unwrap_err();
+
+        assert!(matches!(err, Error::InvalidInput(_)), "实际: {err:?}");
+        assert_eq!(
+            active_group_of(&pool, "chrome.exe").await.as_deref(),
+            Some(split.as_str())
+        );
         assert_eq!(outbox_total(&pool).await, before, "拒绝不该写任何 outbox");
     }
 
