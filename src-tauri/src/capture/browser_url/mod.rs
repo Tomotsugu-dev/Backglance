@@ -36,6 +36,7 @@ use macos as imp;
 use windows as imp;
 
 pub use self::url::host_for_stats;
+pub(crate) use self::url::url_to_unicode;
 pub use browsers::is_browser_app;
 
 /// Returns the URL of the page shown in the focused browser window `window`, or None when it
