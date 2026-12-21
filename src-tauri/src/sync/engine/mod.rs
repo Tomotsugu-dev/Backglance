@@ -149,7 +149,6 @@ impl SyncEngine {
             .unwrap_or(0);
         s.encryption = encryption::status(
             &self.inner.pool,
-            s.pending + s.dead_letter,
             self.inner.unreadable_ciphertext.load(Ordering::Relaxed),
         )
         .await;

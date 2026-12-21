@@ -12,9 +12,7 @@ use super::push::PushRound;
 use super::status::record_round_failure;
 use super::Inner;
 use crate::error::Result;
-use crate::repo::outbox;
 use crate::repo::settings::{self, Settings};
-use crate::storage::DbPool;
 use crate::sync::cloud::CloudBackend;
 use crate::sync::file_name::Dataset;
 
@@ -63,16 +61,11 @@ impl<'a> Round<'a> {
 
     /// 推送一批，返回从 outbox 删掉的行数。
     pub(super) async fn push(&self) -> Result<usize> {
-        match PushRound::run(self.inner, &self.cloud, self.key.as_ref()).await {
-            Ok(removed) => {
-                clear_reupload_if_empty(&self.inner.pool).await;
-                Ok(removed)
-            }
-            Err(e) => {
-                record_round_failure(self.inner, "push", &e).await;
-                Err(e)
-            }
+        let pushed = PushRound::run(self.inner, &self.cloud, self.key.as_ref()).await;
+        if let Err(e) = &pushed {
+            record_round_failure(self.inner, "push", e).await;
         }
+        pushed
     }
 
     /// 拉取一次。
@@ -141,17 +134,6 @@ async fn run_background_round(inner: &Arc<Inner>, last_pull: &mut Option<DateTim
     if last_pull.is_none_or(|t| now - t >= pull_every) {
         let _ = round.pull().await;
         *last_pull = Some(now);
-    }
-}
-
-/// 若 outbox 与死信均已清零，清理 `On.reupload_total`，避免后续普通同步误显示重传进度条。
-async fn clear_reupload_if_empty(pool: &DbPool) {
-    let pending = outbox::count_pending(pool).await.unwrap_or(1);
-    let dead = outbox::count_dead_letter(pool).await.unwrap_or(1);
-    if pending == 0 && dead == 0 {
-        if let Err(e) = encryption::clear_reupload_if_done(pool).await {
-            log::warn!("sync encryption: clear reupload progress failed: {e}");
-        }
     }
 }
 
