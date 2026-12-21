@@ -176,6 +176,9 @@ export default function SitesPage() {
     dialogName(
       picked.length === 1 ? picked[0].host : t("categories.batch.sites", { count: picked.length }),
     );
+  /** What gets deleted when these websites become private. */
+  const privateTargets = (hosts: string[]) =>
+    privateHosts(rows ?? [], hosts, inBrowser).map(siteTarget);
   /** Asks before the websites become private. */
   const confirmPrivate = (name: string, hosts: string[], save: () => Promise<void>) =>
     privacy.confirm({
@@ -183,7 +186,7 @@ export default function SitesPage() {
       site: true,
       many: hosts.length > 1,
       browserName: inBrowser ? browserName : undefined,
-      targets: privateHosts(rows ?? [], hosts, inBrowser).map(siteTarget),
+      targets: privateTargets(hosts),
       save,
     });
 
@@ -586,6 +589,7 @@ export default function SitesPage() {
         open={removing !== null}
         title={t("apps.remove.title", { name: removing?.name ?? "" })}
         targets={purgeHosts(removing?.rows ?? []).map(siteTarget)}
+        privateTargets={privateTargets((removing?.rows ?? []).map((row) => row.host))}
         texts="sites"
         onDelete={() => {
           if (!removing) return;

@@ -22,8 +22,10 @@ const DELETE_DESC: Record<RemoveTexts, string> = {
 interface RemoveAppDialogProps {
   open: boolean;
   title: string;
-  /** What the delete options delete, to count how much */
+  /** What "Delete anyway" deletes, to count how much */
   targets: PurgeTarget[];
+  /** What "Make private" deletes, when it is not the same as `targets` */
+  privateTargets?: PurgeTarget[];
   texts: RemoveTexts;
   onDelete: () => void;
   onMakePrivate: () => void;
@@ -31,29 +33,8 @@ interface RemoveAppDialogProps {
   onCancel: () => void;
 }
 
-/**
- * 从应用列表移除应用或网站时的选择弹窗，可以一次移除几个。三条路后果不同，说明写在正文里，不推荐哪一条。
- * 说明和按钮都按从轻到重排：
- *   - 不计入统计：归入内置的 `hidden` 分类，照常记录，只是不算进统计；
- *   - 删除：删掉已有的数据，不可逆。这个程序下次运行时还会出现在列表里；
- *   - 设为隐私：删掉已有的数据，以后也不记录。不可逆。
- * 后两条都删数据，按钮和图标是红的；打开时焦点在「取消」上。
- *
- * **刻意不做「不再提示」**：记住「删除」意味着以后每次点行尾按钮都直接不可逆
- * 地删数据，省下的一次确认远不值这个风险。每次都问。
- */
-export function RemoveAppDialog({
-  open,
-  title,
-  targets,
-  texts,
-  onDelete,
-  onMakePrivate,
-  onExclude,
-  onCancel,
-}: RemoveAppDialogProps) {
-  const { t } = useTranslation();
-  // null：还在统计，或者统计出错
+/** How much `targets` delete, counted while the dialog is open. Null: still counting, or it failed */
+function useDataCount(open: boolean, targets: PurgeTarget[]): DataCount | null {
   const [count, setCount] = useState<DataCount | null>(null);
 
   // The caller passes a new array on each render, so count again only when its content changes
@@ -74,6 +55,36 @@ export function RemoveAppDialog({
     };
   }, [open, targetsKey]);
 
+  return count;
+}
+
+/**
+ * 从应用列表移除应用或网站时的选择弹窗，可以一次移除几个。三条路后果不同，说明写在正文里，不推荐哪一条。
+ * 说明和按钮都按从轻到重排：
+ *   - 不计入统计：归入内置的 `hidden` 分类，照常记录，只是不算进统计；
+ *   - 删除：删掉已有的数据，不可逆。这个程序下次运行时还会出现在列表里；
+ *   - 设为隐私：删掉已有的数据，以后也不记录。不可逆。
+ * 后两条都删数据，按钮和图标是红的；打开时焦点在「取消」上。
+ *
+ * **刻意不做「不再提示」**：记住「删除」意味着以后每次点行尾按钮都直接不可逆
+ * 地删数据，省下的一次确认远不值这个风险。每次都问。
+ */
+export function RemoveAppDialog({
+  open,
+  title,
+  targets,
+  privateTargets,
+  texts,
+  onDelete,
+  onMakePrivate,
+  onExclude,
+  onCancel,
+}: RemoveAppDialogProps) {
+  const { t } = useTranslation();
+  const deleteCount = useDataCount(open, targets);
+  const ownPrivateCount = useDataCount(open && privateTargets !== undefined, privateTargets ?? []);
+  const privateCount = privateTargets === undefined ? deleteCount : ownPrivateCount;
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -87,7 +98,6 @@ export function RemoveAppDialog({
   useFocusTrap(open, dialogRef);
 
   if (!open) return null;
-  const data = describeCount(t, count);
 
   return createPortal(
     <div className={styles.backdrop} onMouseDown={onCancel} role="presentation">
@@ -124,7 +134,11 @@ export function RemoveAppDialog({
             <div>
               <p className={styles.optionName}>{t("apps.remove.deleteName")}</p>
               <p className={styles.optionDesc}>
-                <Trans i18nKey={DELETE_DESC[texts]} values={{ data }} components={{ b: <b /> }} />
+                <Trans
+                  i18nKey={DELETE_DESC[texts]}
+                  values={{ data: describeCount(t, deleteCount) }}
+                  components={{ b: <b /> }}
+                />
               </p>
             </div>
           </li>
@@ -139,7 +153,7 @@ export function RemoveAppDialog({
               <p className={styles.optionDesc}>
                 <Trans
                   i18nKey="apps.remove.privateDesc"
-                  values={{ data }}
+                  values={{ data: describeCount(t, privateCount) }}
                   components={{ b: <b /> }}
                 />
               </p>
