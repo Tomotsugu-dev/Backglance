@@ -23,6 +23,27 @@ pub fn host_for_stats(url: &str) -> Option<String> {
     }
 }
 
+/// Decodes an encoded URL into a human-readable form: unescapes `%XX` percent-encoding and
+/// converts `xn--` Punycode hostnames to Unicode.
+///
+/// Invalid UTF-8 byte sequences are replaced with `U+FFFD` without aborting the rest of the URL.
+/// The returned string is meant for substring matching and is not guaranteed to remain a valid URL.
+pub(crate) fn url_to_unicode(url: &str) -> String {
+    // Decode to raw bytes before lossy UTF-8 conversion so one malformed escape does not fail the
+    // whole URL.
+    let bytes = urlencoding::decode_binary(url.as_bytes());
+    let unicode = String::from_utf8_lossy(&bytes).into_owned();
+    let host = url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_owned));
+    match host {
+        Some(host) if host.contains("xn--") => {
+            unicode.replacen(&host, &url::quirks::domain_to_unicode(&host), 1)
+        }
+        _ => unicode,
+    }
+}
+
 /// Normalizes raw text read from an address bar or document element into a URL with a scheme;
 /// returns `None` if it cannot be recognized as a URL.
 ///
