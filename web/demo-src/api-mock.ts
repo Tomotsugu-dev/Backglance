@@ -249,15 +249,18 @@ const demoSiteRules = new Map<string, string>([
   ["notion.so", "office"],
   ["outlook.live.com", "office"],
 ]);
-/** The browsers of the demo, as app group ids, with their part of each website's time. */
+/**
+ * The browsers of the demo, with their part of each website's time. The ids are those of their app
+ * groups in the fixtures, as in the app.
+ */
 const DEMO_BROWSERS: { id: string; name: string; iconProcess: string; share: number }[] = [
-  { id: "Google Chrome", name: "Google Chrome", iconProcess: "chrome.exe", share: 0.75 },
-  { id: "Firefox", name: "Firefox", iconProcess: "firefox.exe", share: 0.25 },
+  { id: "g-chrome", name: "Google Chrome", iconProcess: "chrome.exe", share: 0.75 },
+  { id: "g-firefox", name: "Firefox", iconProcess: "firefox.exe", share: 0.25 },
 ];
 /** Rules of single browsers: browser → host → category. */
 const demoBrowserRules: Record<string, Map<string, string>> = {
-  "Google Chrome": new Map(),
-  Firefox: new Map([["youtube.com", "office"]]),
+  "g-chrome": new Map(),
+  "g-firefox": new Map([["youtube.com", "office"]]),
 };
 /** The demo's rules of one browser; "" is the settings for all browsers. */
 const demoRulesOf = (browser: string): Map<string, string> =>
