@@ -1203,7 +1203,7 @@
       "infoTipAria": "Como funcionam as categorias de sites",
       "infoTipBody": "Um domínio sem categoria segue a categoria do navegador. Um subdomínio sem categoria segue a categoria do domínio pai. Escolha um navegador para dar a ele configurações próprias. Elas têm prioridade sobre as configurações gerais, mas um site privado nas configurações gerais é privado em todos os navegadores.",
       "browsersAria": "Navegador",
-      "allBrowsers": "Configurações gerais",
+      "allBrowsers": "Geral",
       "searchPlaceholder": "Pesquisar sites",
       "header": {
         "site": "Site",
