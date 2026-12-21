@@ -1,6 +1,6 @@
 // 把 docs/features/<lang>/*.md 渲染成静态 HTML，输出到 web/docs/。
 // 搜索索引由随后的 pagefind 生成（见 package.json 的 build:docs）。
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import GithubSlugger from "github-slugger";
@@ -142,7 +142,7 @@ function rewriteLinks(html, slug) {
     .replace(/<img /g, '<img loading="lazy" ');
 }
 
-function renderPage({ lang, key, title, body, toc, pages, isIndex, keysOf }) {
+function renderPage({ lang, key, title, body, toc, pages, isIndex, isExtra, keysOf }) {
   const ui = UI[lang.slug];
   const url = (k) => `/docs/${lang.slug}/${k ? `${k}/` : ""}`;
   // 当前页下面挂它的小节；只有一个小节时不挂
@@ -151,7 +151,15 @@ function renderPage({ lang, key, title, body, toc, pages, isIndex, keysOf }) {
         .map((h) => `<li class="toc-h${h.level}"><a href="#${escapeHtml(h.id)}">${escapeHtml(h.text)}</a></li>`)
         .join("\n          ")}\n        </ul>`
     : "";
-  const side = [{ key: "", title: pages.index }, ...pages.list]
+  const navItems = [{ key: "", title: pages.index }, ...pages.list];
+  if (isExtra) {
+    // 未列在 README 目录里的附加页：仅浏览该页时临时显示在左栏，方便查看页内目录
+    const parentIdx = navItems.findLastIndex((p) => p.key && key.startsWith(`${p.key}-`));
+    const entry = { key, title };
+    if (parentIdx >= 0) navItems.splice(parentIdx + 1, 0, entry);
+    else navItems.push(entry);
+  }
+  const side = navItems
     .map((p) =>
       p.key === key
         ? `<a href="${url(p.key)}" aria-current="page">${escapeHtml(p.title)}</a>${tocList}`
@@ -228,7 +236,7 @@ function renderPage({ lang, key, title, body, toc, pages, isIndex, keysOf }) {
       </nav>
     </aside>
     <main class="doc-main">
-      <article class="doc-body"${isIndex ? "" : " data-pagefind-body"}>
+      <article class="doc-body"${isIndex || isExtra ? "" : " data-pagefind-body"}>
 ${body}
       </article>
     </main>
@@ -296,7 +304,7 @@ ${body}
     (function () {
       var pages = document.querySelector(".doc-pages");
       var here = pages.querySelector("a[aria-current]");
-      if (pages.scrollWidth > pages.clientWidth) {
+      if (here && pages.scrollWidth > pages.clientWidth) {
         pages.scrollLeft = here.offsetLeft - (pages.clientWidth - here.offsetWidth) / 2;
       }
     })();
@@ -347,23 +355,32 @@ function build() {
     const read = (name) => readFileSync(path.join(dir, `${name}.md`), "utf8");
     const readme = read("README");
     const keys = pageOrder(readme);
-    const sources = Object.fromEntries(keys.map((k) => [k, read(k)]));
+    const navSet = new Set(keys);
+    // 未列在 README 目录里的附加页（如历史归档页）：照常生成 HTML，但不占左栏导航，也不进搜索索引
+    const extraKeys = readdirSync(dir)
+      .filter((f) => f.endsWith(".md") && f !== "README.md")
+      .map((f) => f.slice(0, -3))
+      .filter((k) => !navSet.has(k))
+      .sort();
+    const allKeys = [...keys, ...extraKeys];
+    const sources = Object.fromEntries(allKeys.map((k) => [k, read(k)]));
+    const titles = Object.fromEntries(allKeys.map((k) => [k, pageTitle(md, sources[k], false)]));
     const pages = {
       index: pageTitle(md, readme, true),
-      list: keys.map((k) => ({ key: k, title: pageTitle(md, sources[k], false) })),
+      list: keys.map((k) => ({ key: k, title: titles[k] })),
     };
-    return { lang, dir, readme, keys, sources, pages };
+    return { lang, dir, readme, keys, extraKeys, allKeys, sources, titles, pages };
   });
-  const keysOf = new Map(sites.map((s) => [s.lang.slug, new Set(s.keys)]));
+  const keysOf = new Map(sites.map((s) => [s.lang.slug, new Set(s.allKeys)]));
 
   const written = []; // { file, slug, html }
-  for (const { lang, dir, readme, keys, sources, pages } of sites) {
-    const emit = (key, source, isIndex) => {
-      const title = isIndex ? pages.index : pages.list.find((p) => p.key === key).title;
+  for (const { lang, dir, readme, keys, extraKeys, sources, titles, pages } of sites) {
+    const emit = (key, source, isIndex, isExtra = false) => {
+      const title = isIndex ? pages.index : titles[key];
       const tokens = md.parse(source, {});
       markInlineToc(tokens);
       const body = rewriteLinks(md.renderer.render(tokens, md.options, {}), lang.slug);
-      const html = renderPage({ lang, key, title, body, toc: headings(tokens), pages, isIndex, keysOf });
+      const html = renderPage({ lang, key, title, body, toc: headings(tokens), pages, isIndex, isExtra, keysOf });
       const file = path.join(OUT, lang.slug, key, "index.html");
       mkdirSync(path.dirname(file), { recursive: true });
       writeFileSync(file, html);
@@ -371,6 +388,7 @@ function build() {
     };
     emit("", readme, true);
     keys.forEach((k) => emit(k, sources[k], false));
+    extraKeys.forEach((k) => emit(k, sources[k], false, true));
     cpSync(path.join(dir, "imgs"), path.join(OUT, lang.slug, "imgs"), { recursive: true });
   }
   checkLinks(written);

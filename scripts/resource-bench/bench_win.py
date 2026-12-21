@@ -3,8 +3,8 @@
 measures and how.
 
 The script quits the app through its tray menu. The fake user switches between Notepad, an
-Explorer folder and Calculator. Do not use the computer during the run; two rounds of the ten
-settings take about 4.5 hours.
+Explorer folder and Calculator. Do not use the computer during the run; two rounds of the five
+settings take about 1.75 hours.
 
     uv run --with psutil --with pywin32 --with uiautomation python bench_win.py
 
@@ -266,9 +266,11 @@ def _quit_from_tray():
     bar = auto.PaneControl(ClassName='Shell_TrayWnd', searchDepth=1)
     overflow = auto.PaneControl(searchDepth=1, ClassName='TopLevelWindowForOverflowXamlIsland')
     for _ in range(3):
-        # On the taskbar, or among the hidden icons if their flyout is open.
+        # On the taskbar, or among the hidden icons if their flyout is open. The class leaves out
+        # the app's own taskbar button, which has the same name while the main window is open.
         icon = next((i for root in (bar, overflow) if root.Exists(0.5)
-                     for i in [root.ButtonControl(searchDepth=8, RegexName='^(Backglance|Hindsight)')]
+                     for i in [root.ButtonControl(searchDepth=8, ClassName='SystemTray.NormalButton',
+                                                  RegexName='^(Backglance|Hindsight)')]
                      if i.Exists(0.5)), None)
         if icon:
             break
