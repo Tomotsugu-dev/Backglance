@@ -27,11 +27,12 @@ export function pickPairingDrop(
 }
 
 /**
- * Whether the app can move into a group of its own. The app a group is named after is already
- * in its own group, and the backend refuses to move it there.
+ * Whether the app can move into a group of its own. The app a group is named after, or an app
+ * the user already split out (group id `<process>#split`), is already in its own group, and the
+ * backend refuses to move it there.
  */
 export function canMakeOwnGroup(processName: string, groupId: string): boolean {
-  return processName !== groupId;
+  return groupId !== processName && groupId !== `${processName}#split`;
 }
 
 /** Whether two drops point at the same place */
