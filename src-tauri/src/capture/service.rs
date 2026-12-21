@@ -1824,6 +1824,82 @@ mod tests {
         assert_eq!(recorded(&pool).await, []);
     }
 
+    /// 在应用页面对 `app` 所在的组点「删除」。
+    async fn delete_app(pool: &DbPool, app: &str) {
+        use crate::repo::purge::{purge, PurgeTarget};
+        let group_id = app_groups::group_id_for(pool, app).await.unwrap().unwrap();
+        let no_screenshots = std::env::temp_dir().join("hs-delete-app-no-screenshots");
+        purge(
+            pool,
+            None,
+            &no_screenshots,
+            crate::repo::test_util::TEST_SELF_ID,
+            &PurgeTarget::AppGroup { group_id },
+        )
+        .await
+        .unwrap();
+    }
+
+    /// 合并进隐私组的应用：删除这个组以后再运行，还是不记录。
+    #[tokio::test]
+    async fn app_merged_into_a_private_group_is_not_recorded_after_delete() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        for app in ["Signal", "Signal Beta"] {
+            app_groups::ensure_group(&pool, app).await.unwrap();
+        }
+        app_groups::merge(&pool, "Signal Beta", "Signal")
+            .await
+            .unwrap();
+        assign_app(&pool, "Signal", "private").await.unwrap();
+        delete_app(&pool, "Signal").await;
+        let (service, focus, _rx) = fake_service(&pool);
+
+        focus.show("Signal Beta", None);
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(recorded(&pool).await, []);
+    }
+
+    /// 合并进来的浏览器：删除这个组以后再运行，给这个组设的隐私网站还是不记录。
+    #[tokio::test]
+    async fn merged_browser_keeps_its_private_sites_after_delete() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        for app in ["Firefox", "Firefox Nightly"] {
+            app_groups::ensure_group(&pool, app).await.unwrap();
+        }
+        app_groups::merge(&pool, "Firefox Nightly", "Firefox")
+            .await
+            .unwrap();
+        crate::repo::site_rules::set_for_browser(&pool, "bank.example", "Firefox", "private")
+            .await
+            .unwrap();
+        delete_app(&pool, "Firefox").await;
+        let (service, focus, _rx) = fake_service(&pool);
+
+        focus.show("Firefox Nightly", Some("https://bank.example/"));
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(recorded(&pool).await, []);
+    }
+
+    /// 从默认组拆出来、单独设成隐私的应用：删除以后再运行，不能回到默认组被记录。
+    #[tokio::test]
+    async fn private_app_split_from_its_default_group_is_not_recorded_after_delete() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        for app in ["Google Chrome", "chrome.exe"] {
+            app_groups::ensure_group(&pool, app).await.unwrap();
+        }
+        app_groups::unmerge(&pool, "chrome.exe").await.unwrap();
+        assign_app(&pool, "chrome.exe", "private").await.unwrap();
+        delete_app(&pool, "chrome.exe").await;
+        let (service, focus, _rx) = fake_service(&pool);
+
+        focus.show("chrome.exe", None);
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(recorded(&pool).await, []);
+    }
+
     /// 建组失败时判断不了是不是隐私，所以不记录。
     #[tokio::test]
     async fn nothing_is_recorded_when_the_group_cannot_be_created() {

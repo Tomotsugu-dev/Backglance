@@ -28,6 +28,7 @@ use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 use crate::error::{Error, Result};
+use crate::repo::categories::PRIVATE_CATEGORY_ID;
 use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
 use crate::repo::site_rules::{copy_browser_rules, move_browser_rules};
 use crate::repo::sql::FROM_MEMBER_GROUP;
@@ -197,11 +198,11 @@ pub async fn list_groups(pool: &DbPool) -> Result<Vec<AppGroup>> {
 /// devices. The tombstones still hold `display_name` and `category_id`.
 ///
 /// Only [`crate::repo::purge::purge`] calls this, as its last step after the app's
-/// activities, screenshots and OCR text were physically removed. Capturing the
-/// same process name again revives it through [`ensure_group`]'s `ON CONFLICT`
-/// as its own (or canonical) group: the category stored on that row comes back,
-/// a manual merge into another group does not — hence the remove dialog's
-/// "may reappear" warning.
+/// activities, screenshots and OCR text were physically removed.
+///
+/// This clears history, not settings: when the app is captured again, [`ensure_group`] uses the
+/// rows left here to put it back in its old group. Its category, per-browser website rules,
+/// manual merges and splits are all kept.
 ///
 /// Idempotent: a repeat call matches zero rows and enqueues nothing. Members,
 /// group and their outbox rows commit in one transaction.
@@ -662,16 +663,21 @@ pub async fn group_id_for(pool: &DbPool, process_name: &str) -> Result<Option<St
     Ok(id)
 }
 
-/// Ensures `process_name` has an active membership in an app group (no-op for empty or `"Unknown"`).
+/// Ensures `process_name` belongs to an active app group (no-op for empty or `"Unknown"`).
 ///
-/// Categories live on app groups, so single-process apps still belong to a group:
-/// - Already has an active member row: returns immediately after one lookup without writing.
-/// - Missing or tombstoned: creates or revives the member in its target group—using the canonical
-///   alias group when listed (e.g. `chrome.exe` → `Google Chrome`), otherwise `process_name`—and
-///   queues the changes for sync.
+/// Categories live on app groups, so every process needs a group first:
+/// - **Already in a group**: returns immediately without writing.
+/// - **First seen**: goes into its default group. This is the shared group from the cross-OS
+///   alias table when listed (e.g. `chrome.exe` → `Google Chrome`), otherwise a group of its own
+///   named `process_name`.
+/// - **Seen again after its data was deleted (soft-deleted)**: goes back to the group it was in
+///   before, which keeps merges, splits, privacy and website rules. The only exception is an app
+///   that was in a group of its own (not merged, not split) and not Private: it goes into its
+///   default group. This way, a process newly added to the alias table is paired at once, and a
+///   Private app is never moved into an alias group that is not Private.
 ///
-/// Creates the group with its built-in category if absent, or revives a tombstoned group; an
-/// existing live group keeps its current display name and category.
+/// When it writes, it creates a missing group with its built-in category, or revives a
+/// soft-deleted group with its name and category unchanged, and queues the changes for sync.
 pub async fn ensure_group(pool: &DbPool, process_name: &str) -> Result<()> {
     let p: String = process_name.to_string();
     if p.is_empty() || p == "Unknown" {
@@ -680,7 +686,7 @@ pub async fn ensure_group(pool: &DbPool, process_name: &str) -> Result<()> {
     let now = utc_now_rfc3339();
     // Map cross-OS process aliases to one canonical group ID (e.g. `chrome.exe` -> `Google Chrome`).
     let canonical = super::cross_os_aliases::lookup_canonical(&p);
-    let group_id = canonical.map(String::from).unwrap_or_else(|| p.clone());
+    let default_group = canonical.map(String::from).unwrap_or_else(|| p.clone());
     let display_name = canonical.unwrap_or(&p).to_string();
     // Built-in default category, applied only if the group is newly inserted below.
     let builtin_cat = super::builtin_categories::match_builtin_category(canonical.unwrap_or(&p));
@@ -701,6 +707,32 @@ pub async fn ensure_group(pool: &DbPool, process_name: &str) -> Result<()> {
                 return Ok(());
             }
             let tx = conn.transaction().db()?;
+            // Active members returned above, so a row found here was soft-deleted when the app's
+            // data was deleted. Read the group it was in, and whether that group is Private.
+            let before_delete: Option<(String, bool)> = tx
+                .query_row(
+                    "SELECT g.id, g.category_id IS ?2
+                       FROM app_group_members m
+                       JOIN app_groups g ON g.id = m.group_id
+                      WHERE m.process_name = ?1",
+                    rusqlite::params![p, PRIVATE_CATEGORY_ID],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .db()?;
+            let group_id = match before_delete {
+                // The group ID differs from the process name: the app was merged into another
+                // group, paired with its alias group, or split out by hand (`#split`). It goes
+                // back there, so its grouping and website rules are kept.
+                Some((group, _)) if group != p => group,
+                // The app was in a group of its own, set as Private: it also goes back. If the
+                // process was added to the alias table later, the alias group may not be Private,
+                // and the app would be recorded again.
+                Some((group, true)) => group,
+                // First seen, or in a group of its own that was not Private: the default group
+                // (the alias group when listed, otherwise its own).
+                _ => default_group,
+            };
             // If the group exists, only revive a tombstone; leave name and category
             // alone, the user may have changed them.
             // A rule's category that no longer exists is stored as NULL, so the
@@ -1668,6 +1700,58 @@ mod tests {
             cat.as_deref(),
             Some("browse"),
             "内置分类按 canonical 名查，别名也能拿到"
+        );
+    }
+
+    /// 别名表还没收录 `chrome.exe` 时留下的数据：它自己一组，分类是 `category`，已经删除。
+    async fn seed_deleted_solo_chrome(pool: &DbPool, category: &'static str) {
+        pool.0
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO app_groups(id, display_name, category_id, updated_at)
+                     VALUES('chrome.exe', 'chrome.exe', ?1, '2026-05-15T10:00:00Z')",
+                    [category],
+                )
+                .db()?;
+                conn.execute(
+                    "INSERT INTO app_group_members(process_name, group_id, updated_at)
+                     VALUES('chrome.exe', 'chrome.exe', '2026-05-15T10:00:00Z')",
+                    [],
+                )
+                .db()?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        purge_with_members(pool, "chrome.exe").await.unwrap();
+    }
+
+    /// 单独一组、设成隐私的应用，后来才被别名表收录：删除后再出现，回到自己的隐私组，
+    /// 不进别名组。和启动时的配对一致：配对也不动隐私的应用。
+    #[tokio::test]
+    async fn ensure_group_returns_a_private_solo_app_to_its_own_group() {
+        let pool = fresh_test_pool().await;
+        seed_deleted_solo_chrome(&pool, "private").await;
+
+        ensure_group(&pool, "chrome.exe").await.unwrap();
+
+        assert_eq!(
+            active_group_of(&pool, "chrome.exe").await.as_deref(),
+            Some("chrome.exe")
+        );
+    }
+
+    /// 同上，但不是隐私的：直接进别名组，不用等下次启动配对。
+    #[tokio::test]
+    async fn ensure_group_pairs_a_deleted_solo_app_with_its_alias_group() {
+        let pool = fresh_test_pool().await;
+        seed_deleted_solo_chrome(&pool, "browse").await;
+
+        ensure_group(&pool, "chrome.exe").await.unwrap();
+
+        assert_eq!(
+            active_group_of(&pool, "chrome.exe").await.as_deref(),
+            Some("Google Chrome")
         );
     }
 }
