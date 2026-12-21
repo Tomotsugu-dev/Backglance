@@ -3,6 +3,7 @@ import type { SiteRow } from "../../api/hindsight";
 import {
   filterGroups,
   groupSites,
+  hasPrivateBrowserRules,
   isLocked,
   privateHosts,
   purgeHosts,
@@ -303,5 +304,28 @@ describe("purgeHosts", () => {
       "google.com",
       "notgoogle.com",
     ]);
+  });
+});
+
+describe("hasPrivateBrowserRules", () => {
+  const rule = (browserGroupId: string, categoryId: string) => ({
+    browserGroupId,
+    name: browserGroupId,
+    categoryId,
+  });
+  const rows = [
+    row("bank.example", { categoryId: "code", browserRules: [rule("Nightly", "private")] }),
+    row("github.com", { browserRules: [rule("Firefox", "code")] }),
+  ];
+
+  it("finds a website one of the browsers made private", () => {
+    expect(hasPrivateBrowserRules(rows, ["Nightly", "Firefox"])).toBe(true);
+    expect(hasPrivateBrowserRules(rows, ["Firefox", "Nightly"])).toBe(true);
+  });
+
+  it("ignores other rules, those of other browsers, and private ones for all browsers", () => {
+    const general = [row("bank.example", { categoryId: "private" })];
+    expect(hasPrivateBrowserRules(rows, ["Firefox", "Safari"])).toBe(false);
+    expect(hasPrivateBrowserRules(general, ["Firefox", "Nightly"])).toBe(false);
   });
 });

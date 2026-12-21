@@ -1150,6 +1150,11 @@
       "confirm": "刪除"
     },
     "pairing": {
+      "mergePrivate": {
+        "title": "將 {{name}} 合併到 {{target}}？",
+        "body": "合併後會共用網站隱私規則，衝突時以 {{target}} 為準。部分網站的已有記錄可能被永久刪除，部分網站的隱私設定也可能被取消。",
+        "confirm": "合併"
+      },
       "sectionTitle": "應用程式分類，多裝置設定",
       "infoTipAria": "詳細說明",
       "infoTipBody": "同一個應用程式在不同系統上的程序名可能不一樣（macOS 上叫 “Code”，Windows 上叫 “Visual Studio Code”），如果不配對，時長會被算成兩個獨立應用程式、分類也得在每臺裝置上單獨繫結。配對後，名字、分類、圖示、時長全部統一。",

@@ -1152,6 +1152,11 @@
       "confirm": "Excluir"
     },
     "pairing": {
+      "mergePrivate": {
+        "title": "Mesclar {{name}} em {{target}}?",
+        "body": "Após mesclar, as regras de privacidade de sites serão compartilhadas, prevalecendo as de {{target}} em caso de conflito. Registros existentes de alguns sites podem ser excluídos permanentemente, e outros podem deixar de ser privados.",
+        "confirm": "Mesclar"
+      },
       "sectionTitle": "Emparelhamento de aplicativos entre dispositivos",
       "infoTipAria": "Detalhes",
       "infoTipBody": "O mesmo aplicativo pode ter nomes de processo diferentes em sistemas diferentes (\"Code\" no macOS, \"Visual Studio Code\" no Windows). Sem o emparelhamento, o tempo é contado como dois aplicativos separados e a categoria precisa ser definida em cada dispositivo. Uma vez emparelhados, o nome, a categoria, o ícone e o tempo são unificados.",

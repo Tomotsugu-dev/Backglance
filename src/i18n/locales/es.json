@@ -1152,6 +1152,11 @@
       "confirm": "Eliminar"
     },
     "pairing": {
+      "mergePrivate": {
+        "title": "¿Combinar {{name}} en {{target}}?",
+        "body": "Al combinarlos, compartirán las reglas de privacidad de sitios y, en caso de conflicto, prevalecerán las de {{target}}. Los registros existentes de algunos sitios podrían eliminarse permanentemente y otros podrían dejar de ser privados.",
+        "confirm": "Combinar"
+      },
       "sectionTitle": "Emparejamiento de aplicaciones entre dispositivos",
       "infoTipAria": "Detalles",
       "infoTipBody": "Una misma aplicación puede tener nombres de proceso distintos en sistemas distintos («Code» en macOS, «Visual Studio Code» en Windows). Sin emparejarlas, el tiempo se cuenta como dos aplicaciones separadas y hay que asignar la categoría en cada dispositivo. Una vez emparejadas, el nombre, la categoría, el icono y el tiempo quedan unificados.",

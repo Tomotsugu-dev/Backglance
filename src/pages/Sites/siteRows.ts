@@ -48,6 +48,19 @@ export function privateHosts(rows: SiteRow[], picked: string[], inBrowser: boole
   return purgeHosts(covered);
 }
 
+/**
+ * Whether one of these browsers (app group ids) made a website private on its own. Merging such a
+ * browser into another one changes which websites are private in both, so the user is asked first.
+ */
+export function hasPrivateBrowserRules(rows: SiteRow[], browserGroupIds: string[]): boolean {
+  return rows.some((row) =>
+    row.browserRules.some(
+      (rule) =>
+        rule.categoryId === PRIVATE_CATEGORY_ID && browserGroupIds.includes(rule.browserGroupId),
+    ),
+  );
+}
+
 /** In one browser, a website that is private for all browsers cannot be changed. */
 export function isLocked(row: SiteRow): boolean {
   return row.fromAllBrowsers && row.categoryId === PRIVATE_CATEGORY_ID;

@@ -1150,6 +1150,11 @@
       "confirm": "删除"
     },
     "pairing": {
+      "mergePrivate": {
+        "title": "将 {{name}} 合并到 {{target}}？",
+        "body": "合并后会共用网站隐私规则，冲突时以 {{target}} 为准。部分网站的已有记录可能被永久删除，部分网站的隐私设置也可能被取消。",
+        "confirm": "合并"
+      },
       "sectionTitle": "应用分类，多设备设置",
       "infoTipAria": "详细说明",
       "infoTipBody": "同一个应用在不同系统上的进程名可能不一样（macOS 上叫 “Code”，Windows 上叫 “Visual Studio Code”），如果不配对，时长会被算成两个独立应用、分类也得在每台设备上单独绑定。配对后，名字、分类、图标、时长全部统一。",

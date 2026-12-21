@@ -1152,6 +1152,11 @@
       "confirm": "Delete"
     },
     "pairing": {
+      "mergePrivate": {
+        "title": "Merge {{name}} into {{target}}?",
+        "body": "Website privacy rules will be shared after merging, with {{target}} taking precedence on conflicts. Existing records for some websites may be permanently deleted, and others may no longer be private.",
+        "confirm": "Merge"
+      },
       "sectionTitle": "App pairing across devices",
       "infoTipAria": "Details",
       "infoTipBody": "The same app may have different process names on different systems (\"Code\" on macOS, \"Visual Studio Code\" on Windows). Without pairing, time is counted as two separate apps and the category has to be set on each device. Once paired, the name, category, icon, and time are unified.",
