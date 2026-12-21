@@ -1201,7 +1201,7 @@
       "infoTipAria": "网站归类说明",
       "infoTipBody": "未设置的域名默认沿用浏览器所属的分类，未设置的子域名默认沿用母域名的分类。选一个浏览器，可以给它单独设置。它的设置优先于通用设置；通用设置里是隐私的网站，在每个浏览器里都是隐私。",
       "browsersAria": "浏览器",
-      "allBrowsers": "所有浏览器（通用设置）",
+      "allBrowsers": "通用设置",
       "searchPlaceholder": "搜索网站",
       "header": {
         "site": "网站",

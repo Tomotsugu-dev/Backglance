@@ -1201,7 +1201,7 @@
       "infoTipAria": "網站歸類說明",
       "infoTipBody": "未設定的網域預設沿用瀏覽器所屬的分類，未設定的子網域預設沿用上層網域的分類。選一個瀏覽器，可以為它單獨設定。它的設定優先於通用設定；通用設定裡是隱私的網站，在每個瀏覽器裡都是隱私。",
       "browsersAria": "瀏覽器",
-      "allBrowsers": "所有瀏覽器（通用設定）",
+      "allBrowsers": "通用設定",
       "searchPlaceholder": "搜尋網站",
       "header": {
         "site": "網站",

@@ -1203,7 +1203,7 @@
       "infoTipAria": "How website categories work",
       "infoTipBody": "A domain without a category follows its browser's category. A subdomain without a category follows its parent domain's category. Pick a browser to give it its own settings. They come before the general settings, but a website that is private in the general settings is private in every browser.",
       "browsersAria": "Browser",
-      "allBrowsers": "All browsers (general)",
+      "allBrowsers": "General settings",
       "searchPlaceholder": "Search websites",
       "header": {
         "site": "Website",
