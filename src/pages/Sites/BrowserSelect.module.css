@@ -1,7 +1,5 @@
-/* The same width for short and long names, so the search box does not move when the browser changes */
 .trigger {
   gap: calc(6px * var(--density));
-  min-width: calc(180px * var(--size-density, var(--density)));
   max-width: 240px;
 }
 
