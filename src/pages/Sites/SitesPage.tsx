@@ -31,7 +31,7 @@ import { AssignDropdown } from "../Categories/parts";
 import { BatchBar, SelectModeButton } from "../Categories/BatchBar";
 import categoriesStyles from "../Categories/Categories.module.css";
 import filterBarStyles from "../Apps/AppsFilterBar.module.css";
-import { ALL_BROWSERS, BrowserTabs } from "./BrowserTabs";
+import { ALL_BROWSERS, BrowserSelect } from "./BrowserSelect";
 import {
   filterGroups,
   groupSites,
@@ -84,7 +84,7 @@ function SiteIconPreview() {
 /**
  * Website classification tab (ADR-0013): assign a website to a category so that its
  * time in a browser counts toward that category instead of the browser's. The settings are for
- * all browsers, or for the one picked in the tabs (ADR-0025).
+ * all browsers, or for the one picked in the browser list (ADR-0025).
  */
 export default function SitesPage() {
   const { t } = useTranslation();
@@ -130,7 +130,7 @@ export default function SitesPage() {
   const inBrowser = browser !== ALL_BROWSERS;
   const browserName = browsers.find((b) => b.id === browser)?.name ?? browser;
   /** With one browser and no settings of its own, there is nothing to pick */
-  const showTabs =
+  const showBrowsers =
     inBrowser || browsers.length > 1 || (rows ?? []).some((row) => row.browserRules.length > 0);
   const siteTarget = (host: string) => ({ kind: "site" as const, host, browserGroupId: browser });
   const setRule = (host: string, categoryId: string) => api.setSiteRule(host, categoryId, browser);
@@ -463,9 +463,10 @@ export default function SitesPage() {
         </div>
       </header>
 
-      {showTabs && <BrowserTabs browsers={browsers} value={browser} onChange={pickBrowser} />}
-
       <div className={filterBarStyles.bar}>
+        {showBrowsers && (
+          <BrowserSelect browsers={browsers} value={browser} onChange={pickBrowser} />
+        )}
         <TextInput
           className={filterBarStyles.search}
           icon={Search}

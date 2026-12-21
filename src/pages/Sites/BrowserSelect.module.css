@@ -1,0 +1,20 @@
+/* The same width for short and long names, so the search box does not move when the browser changes */
+.trigger {
+  gap: calc(6px * var(--density));
+  min-width: calc(180px * var(--size-density, var(--density)));
+  max-width: 240px;
+}
+
+.item {
+  gap: calc(8px * var(--density));
+  white-space: nowrap;
+}
+
+.label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
