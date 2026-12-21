@@ -3,9 +3,11 @@
 After a baseline with the app quit, Bench measures each setting in turn. A setting is a pair:
 - screenshots and resident OCR: off, screenshots only, both, or OCR only;
 - a plugin level: none, Focus, or Focus with its island (on systems that have the island).
-OCR only is measured without plugins. Each setting starts the app fresh, then has a warm-up,
-a phase with the main window open and a phase with it closed. With everything off, it also
-measures the main window open but covered by other windows.
+By default it measures everything off, screenshots, screenshots with OCR, Focus, and Focus with
+its island; plugins are measured with screenshots and OCR off. BENCH_ONLY can choose other pairs.
+Each setting starts the app fresh, then has a warm-up, a phase with the main window open and a
+phase with it closed. With everything off, it also measures the main window open but covered by
+other windows.
 
 The app runs on the user's own data. Bench changes settings in the app's databases while the
 app is not running. It saves the original values to run/original_settings.json first and puts
@@ -17,13 +19,13 @@ scheduled AI summaries are off. A fake user switches between a text editor, a fi
 folder and a calculator, types into the editor and moves the mouse. Its windows stay on the
 left of the screen and the main window on the right, so the open main window is not covered.
 The editor's files start full of text, so each screenshot of the editor holds the same amount
-of text. One setting takes about 13 minutes. There are two rounds by default; the second round
+of text. One setting takes about 9 minutes. There are two rounds by default; the second round
 measures the settings in reverse order.
 
 Writes samples.csv (one row per process per sample) and phases.json to run/;
 `python analyze.py` then writes summary.json, aggregate.json and diffs.json there.
 Env: BENCH_SCALE=0.1 shortens every phase (smoke test). BENCH_ROUNDS sets the number of
-rounds (default 2). BENCH_ONLY=off/none,shots_ocr/focus measures only those settings.
+rounds (default 2). BENCH_ONLY=off/none,shots_ocr/focus measures those settings instead.
 BENCH_OUT sets the output folder (default run/).
 """
 import csv, glob, json, os, sqlite3, sys, time
@@ -35,7 +37,9 @@ OUT = os.environ.get('BENCH_OUT', os.path.join(HERE, 'run'))
 DOCS = os.path.join(HERE, 'docs')
 
 S = float(os.environ.get('BENCH_SCALE', '1'))
-BASELINE, WARMUP, MEASURE, SETTLE = 300 * S, 120 * S, 300 * S, 30 * S
+# The warm-up is longer than the 60 s before the first OCR pass. A phase holds three OCR passes.
+# The memory drops about 30 s after the window closes on Windows, and 60 to 90 s after on macOS.
+BASELINE, WARMUP, MEASURE, SETTLE = 120 * S, 90 * S, 180 * S, 90 * S
 WARMUP_MAX = 900 * S         # with OCR on, the warm-up goes on while screenshots wait for OCR
 BACKLOG_OK = 3               # this many waiting screenshots end the warm-up
 BACKLOG_LIMIT = 100          # more waiting screenshots than this stop the run before it starts
@@ -102,7 +106,7 @@ class Bench:
     PLUGIN_LEVELS = ('none', 'focus', 'focus_island')
     # The platform's own CSV columns, after the shared ones
     EXTRA_FIELDS = ()
-    # The OCR runtime library in <data folder>/ai/runtime/
+    # The OCR runtime library in <data folder>/ai/runtime/; empty where the system recognizes text
     OCR_RUNTIME = ''
 
     def __init__(self, data):
@@ -113,7 +117,8 @@ class Bench:
         self.original = os.path.join(OUT, 'original_settings.json')
         plan = [(s, p) for p in self.PLUGIN_LEVELS for s in SWITCHES if s != 'ocr' or p == 'none']
         only = os.environ.get('BENCH_ONLY')
-        self.plan = [x for x in plan if '/'.join(x) in only.split(',')] if only else plan
+        self.plan = ([x for x in plan if '/'.join(x) in only.split(',')] if only
+                     else [(s, p) for s, p in plan if s == 'off' or p == 'none' and s != 'ocr'])
         self.act = None
         self.phases = []
         self._shot_dir = None
@@ -355,8 +360,8 @@ class Bench:
             sys.exit('Focus is not installed. Install it, or leave out its settings with BENCH_ONLY.')
         if any(SWITCHES[s][1] for s, _ in self.plan):
             ai = os.path.join(self.data, 'ai')
-            if not (os.path.exists(os.path.join(ai, 'runtime', self.OCR_RUNTIME))
-                    and os.path.isdir(os.path.join(ai, 'ocr', OCR_MODEL))):
+            if self.OCR_RUNTIME and not (os.path.exists(os.path.join(ai, 'runtime', self.OCR_RUNTIME))
+                                         and os.path.isdir(os.path.join(ai, 'ocr', OCR_MODEL))):
                 sys.exit('The OCR components are not downloaded. Turn on OCR in the app once, then start again.')
             waiting = self.pending()
             if waiting > BACKLOG_LIMIT:

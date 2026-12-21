@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Summarize run/samples.csv: one block per phase, per role and in total.
 
-When phases.json says which setting and round each phase belongs to (bench_win.py and
-bench_linux.py write this), it also writes aggregate.json (each setting averaged over the rounds) and diffs.json
-(how much turning on one switch changes the totals).
+When phases.json says which setting and round each phase belongs to, it also writes
+aggregate.json (each setting averaged over the rounds) and diffs.json (how much turning on one
+switch changes the totals). Runs from before common.py do not say this.
 """
 import csv, json, os, sys
 from collections import defaultdict
@@ -35,12 +35,10 @@ def counter_total(rs, field, roles=None):
         last[p] = v
     return sum(last[p] - v0 for p, v0 in first.items())
 
-# bench_win.py writes a commit column and bench_linux.py a pss column; on those two systems every
-# non-system role is Hindsight's
+# bench_win.py writes a commit column and bench_linux.py a pss column
 WIN = 'commit' in rows[0]
 LINUX = 'pss' in rows[0]
-HS = ({r['role'] for r in rows if not r['role'].startswith('sys_')} if WIN or LINUX
-      else {'main', 'ocr_worker', 'webkit_WebContent', 'webkit_GPU', 'webkit_Networking'})
+HS = {r['role'] for r in rows if not r['role'].startswith('sys_')}
 # Any other role, such as the local AI engine, makes the phase's totals larger than the settings explain
 KNOWN = lambda role: role in ('main', 'ocr_worker') or role.startswith(('webview_', 'webkit_'))
 
@@ -80,9 +78,10 @@ for ph in phases:
         for a, b in zip(ts, ts[1:]):
             tick_cpu[b] += (s[b] - s[a]) / (b - a) * 100
     peaks = sorted(tick_cpu.values())
-    if WIN or LINUX:
+    if 'gpu_pct' in rows[0]:
         # gpu_pct is already a rate over the last 10 s: sum over processes per tick, then average.
-        # It is empty where the GPU driver does not report per process
+        # It is empty where the GPU driver does not report per process. Runs from before
+        # common.py have only the macOS gpu_ns counter
         tick_gpu = defaultdict(float)
         for r in hs:
             if r['gpu_pct'] != '':
