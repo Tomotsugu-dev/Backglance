@@ -19,7 +19,7 @@ scheduled AI summaries are off. A fake user switches between a text editor, a fi
 folder and a calculator, types into the editor and moves the mouse. Its windows stay on the
 left of the screen and the main window on the right, so the open main window is not covered.
 The editor's files start full of text, so each screenshot of the editor holds the same amount
-of text. One setting takes about 8 minutes. There are two rounds by default; the second round
+of text. One setting takes about 9 minutes. There are two rounds by default; the second round
 measures the settings in reverse order.
 
 Writes samples.csv (one row per process per sample) and phases.json to run/;
@@ -38,8 +38,8 @@ DOCS = os.path.join(HERE, 'docs')
 
 S = float(os.environ.get('BENCH_SCALE', '1'))
 # The warm-up is longer than the 60 s before the first OCR pass. A phase holds three OCR passes.
-# On Windows the memory drops about 30 s after the window closes, so the settle time is longer.
-BASELINE, WARMUP, MEASURE, SETTLE = 120 * S, 90 * S, 180 * S, 45 * S
+# The memory drops about 30 s after the window closes on Windows, and 60 to 90 s after on macOS.
+BASELINE, WARMUP, MEASURE, SETTLE = 120 * S, 90 * S, 180 * S, 90 * S
 WARMUP_MAX = 900 * S         # with OCR on, the warm-up goes on while screenshots wait for OCR
 BACKLOG_OK = 3               # this many waiting screenshots end the warm-up
 BACKLOG_LIMIT = 100          # more waiting screenshots than this stop the run before it starts
@@ -106,7 +106,7 @@ class Bench:
     PLUGIN_LEVELS = ('none', 'focus', 'focus_island')
     # The platform's own CSV columns, after the shared ones
     EXTRA_FIELDS = ()
-    # The OCR runtime library in <data folder>/ai/runtime/
+    # The OCR runtime library in <data folder>/ai/runtime/; empty where the system recognizes text
     OCR_RUNTIME = ''
 
     def __init__(self, data):
@@ -360,8 +360,8 @@ class Bench:
             sys.exit('Focus is not installed. Install it, or leave out its settings with BENCH_ONLY.')
         if any(SWITCHES[s][1] for s, _ in self.plan):
             ai = os.path.join(self.data, 'ai')
-            if not (os.path.exists(os.path.join(ai, 'runtime', self.OCR_RUNTIME))
-                    and os.path.isdir(os.path.join(ai, 'ocr', OCR_MODEL))):
+            if self.OCR_RUNTIME and not (os.path.exists(os.path.join(ai, 'runtime', self.OCR_RUNTIME))
+                                         and os.path.isdir(os.path.join(ai, 'ocr', OCR_MODEL))):
                 sys.exit('The OCR components are not downloaded. Turn on OCR in the app once, then start again.')
             waiting = self.pending()
             if waiting > BACKLOG_LIMIT:

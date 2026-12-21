@@ -1,8 +1,11 @@
 // Fake user activity for the benchmark: switch apps, type, move the mouse.
 //   activity <docs dir>
-// Runs until <docs dir>/STOP exists. Keys go only to TextEdit, and only while its
-// focused window is one of our hs-bench documents; they are sent to TextEdit's
-// pid, so they cannot land in another app. The mouse only moves, never clicks.
+// Reads one command per line from stdin and runs until stdin closes:
+//   rect <x> <y> <width> <height>   where each window it brings to the front goes
+//   cover 1 | cover 0               fill the screen with TextEdit and Finder instead, or stop that
+// Keys go only to TextEdit, and only while its focused window is one of our hs-bench
+// documents; they are sent to TextEdit's pid, so they cannot land in another app.
+// The mouse only moves, never clicks.
 import AppKit
 import ApplicationServices
 
@@ -10,7 +13,29 @@ let dir = CommandLine.arguments[1]
 let docA = dir + "/hs-bench-a.txt", docB = dir + "/hs-bench-b.txt", folder = dir + "/hs-bench-files"
 srand48(42)
 
-func stopped() -> Bool { FileManager.default.fileExists(atPath: dir + "/STOP") }
+/// What the benchmark asked for on stdin.
+final class Orders {
+    private let lock = NSLock()
+    private var rect: CGRect?, cover = false, ended = false
+
+    func read() {
+        while let line = readLine() {
+            let p = line.split(separator: " ").map(String.init)
+            let n = p.dropFirst().compactMap(Double.init)
+            lock.withLock {
+                if p.first == "rect", n.count == 4 { rect = CGRect(x: n[0], y: n[1], width: n[2], height: n[3]) }
+                if p.first == "cover", n.count == 1 { cover = n[0] == 1 }
+            }
+        }
+        lock.withLock { ended = true }
+    }
+    var stopped: Bool { lock.withLock { ended } }
+    /// Where the next window goes; nil leaves it where it is.
+    var target: CGRect? { lock.withLock { cover ? CGDisplayBounds(CGMainDisplayID()) : rect } }
+}
+let orders = Orders()
+Thread.detachNewThread { orders.read() }
+func stopped() -> Bool { orders.stopped }
 
 func run(_ args: [String]) {
     let p = Process()
@@ -20,13 +45,29 @@ func run(_ args: [String]) {
     p.waitUntilExit()
 }
 
+func attr(_ el: AXUIElement, _ name: String) -> AnyObject? {
+    var v: AnyObject?
+    return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v : nil
+}
+func title(_ w: AXUIElement) -> String { (attr(w, kAXTitleAttribute) as? String) ?? "" }
 func focusedTitle(_ pid: pid_t) -> String {
-    let app = AXUIElementCreateApplication(pid)
-    var w: AnyObject?
-    guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &w) == .success else { return "" }
-    var t: AnyObject?
-    AXUIElementCopyAttributeValue(w as! AXUIElement, kAXTitleAttribute as CFString, &t)
-    return (t as? String) ?? ""
+    attr(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute).map { title($0 as! AXUIElement) } ?? ""
+}
+/// The app's windows whose title starts with `prefix`.
+func windows(_ bundle: String, _ prefix: String) -> [AXUIElement] {
+    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first else { return [] }
+    let all = attr(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute) as? [AXUIElement]
+    return (all ?? []).filter { title($0).hasPrefix(prefix) }
+}
+
+/// Moves the app's windows whose title starts with `prefix` to the place the benchmark asked for.
+/// Calculator keeps its size.
+func place(_ bundle: String, _ prefix: String) {
+    guard var r = orders.target else { return }
+    for w in windows(bundle, prefix) {
+        AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &r.origin)!)
+        AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &r.size)!)
+    }
 }
 
 let screen = CGDisplayBounds(CGMainDisplayID())
@@ -81,14 +122,27 @@ func type(_ secs: Double) {
     }
 }
 
+let textEdit = "com.apple.TextEdit", finder = "com.apple.finder", calculator = "com.apple.calculator"
+
+/// Opens something, gives its window time to show, puts the window in place and waits.
+func show(_ args: [String], _ bundle: String, _ prefix: String, then secs: Double) {
+    run(args)
+    idle(1)
+    place(bundle, prefix)
+    idle(secs)
+}
+
 let before = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
 while !stopped() {
-    run(["-a", "TextEdit", docA]); idle(1.5); type(25)
-    run([folder]); idle(15)
-    run(["-a", "Calculator"]); idle(10)
-    run(["-a", "TextEdit", docB]); idle(1.5); type(20)
+    show(["-a", "TextEdit", docA], textEdit, "hs-bench", then: 0.5); type(25)
+    show([folder], finder, "hs-bench-files", then: 14)
+    show(["-a", "Calculator"], calculator, "", then: 9)
+    show(["-a", "TextEdit", docB], textEdit, "hs-bench", then: 0.5); type(20)
 }
-// Quit the apps we started; leave the ones that were already open.
-for id in ["com.apple.TextEdit", "com.apple.calculator"] where !before.contains(id) {
+// Close our folder window and quit the apps we started; leave the ones that were already open.
+for w in windows(finder, "hs-bench-files") {
+    if let b = attr(w, kAXCloseButtonAttribute) { AXUIElementPerformAction(b as! AXUIElement, kAXPressAction as CFString) }
+}
+for id in [textEdit, calculator] where !before.contains(id) {
     NSRunningApplication.runningApplications(withBundleIdentifier: id).forEach { $0.terminate() }
 }

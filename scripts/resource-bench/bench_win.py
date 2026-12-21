@@ -4,7 +4,7 @@ measures and how.
 
 The script quits the app through its tray menu. The fake user switches between Notepad, an
 Explorer folder and Calculator. Do not use the computer during the run; two rounds of the five
-settings take about 1.5 hours.
+settings take about 1.75 hours.
 
     uv run --with psutil --with pywin32 --with uiautomation python bench_win.py
 
