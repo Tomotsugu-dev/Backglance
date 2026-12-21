@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use chrono::{DateTime, Duration, Local, Timelike};
+use image::RgbImage;
 use serde::Serialize;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
@@ -721,23 +722,21 @@ async fn tick(inner: &Inner) -> Result<()> {
         }
         let shot = if skip || !shoot {
             None
-        } else if let Some(path) = take_screenshot(inner, info.pid).await {
+        } else if let Some(img) = grab_screenshot(inner, info.pid).await {
             // The check before the grab used the window read at the start of the tick, and the
             // grab comes a few hundred milliseconds later. Switching tabs in the same browser
             // keeps the PID, so the PID check before the grab misses it. Check the window again
-            // after the grab.
+            // after the grab, before saving.
             match recheck_privacy_after_shot(inner, &info, is_browser).await? {
                 Privacy::NoRecord => {
-                    let _ = tokio::fs::remove_file(&path).await;
                     inner.focus_tx.lock().await.away(now);
                     return Ok(());
                 }
                 Privacy::NoScreenshot => {
                     log::info!("隐私复核命中，丢弃截图 app={}", info.app_name);
-                    let _ = tokio::fs::remove_file(&path).await;
                     None
                 }
-                Privacy::Ok => Some(path),
+                Privacy::Ok => save_screenshot(inner, img).await,
             }
         } else {
             None
@@ -1057,9 +1056,10 @@ async fn check_privacy(
     Ok(Privacy::Ok)
 }
 
-/// Checks privacy again with the focused window now, after the grab (with [`check_privacy`]).
+/// Checks privacy again with the focused window now, after the grab and before saving (with
+/// [`check_privacy`]).
 ///
-/// This stops a screenshot from being kept when the check before the grab passed, but the user
+/// This stops a screenshot from being saved when the check before the grab passed, but the user
 /// switched to a private page or another app at the moment of the grab:
 /// - If the focused window cannot be read, or another process is now in the foreground (`pid` or
 ///   `app_name` differs from `expected`), it is unclear whose window was grabbed. Returns
@@ -1098,27 +1098,40 @@ async fn read_url_in_background(inner: &Inner, window: &WindowInfo) -> Option<St
         .flatten()
 }
 
-async fn take_screenshot(inner: &Inner, expected_pid: u32) -> Option<String> {
+/// The screenshot settings if screenshots are on and a folder is set, otherwise `None`.
+async fn screenshot_config(inner: &Inner) -> Option<ScreenshotConfig> {
     let cfg = inner.screenshot.lock().await.clone();
-    if !cfg.enabled || cfg.dir.trim().is_empty() {
-        return None;
-    }
-    let path = std::path::PathBuf::from(&cfg.dir);
-    match screenshot::capture_active_window(
-        path,
+    (cfg.enabled && !cfg.dir.trim().is_empty()).then_some(cfg)
+}
+
+/// Grabs the focused window, see [`screenshot::grab_focused`]. `None` if screenshots are off or
+/// nothing was grabbed.
+async fn grab_screenshot(inner: &Inner, expected_pid: u32) -> Option<RgbImage> {
+    screenshot_config(inner).await?;
+    screenshot::grab_focused(expected_pid)
+        .await
+        .unwrap_or_else(|e| {
+            log::warn!("截图失败: {e}");
+            None
+        })
+}
+
+/// Saves `img` as a JPEG with the screenshot settings and returns the path. `None` if screenshots
+/// are off or it was not saved.
+async fn save_screenshot(inner: &Inner, img: RgbImage) -> Option<String> {
+    let cfg = screenshot_config(inner).await?;
+    screenshot::save(
+        std::path::PathBuf::from(&cfg.dir),
+        img,
         cfg.target_width,
         cfg.target_height,
         cfg.jpeg_quality,
-        expected_pid,
     )
     .await
-    {
-        Ok(p) => p,
-        Err(e) => {
-            log::warn!("截图失败: {e}");
-            None
-        }
-    }
+    .unwrap_or_else(|e| {
+        log::warn!("截图失败: {e}");
+        None
+    })
 }
 
 /// Registers a screenshot in the memory database in a background task, without waiting for it to
@@ -2022,6 +2035,25 @@ mod tests {
 
         assert_eq!(screenshots_in(&dir), 0);
         assert_eq!(recorded(&pool).await, [("Code".to_string(), None)]);
+        assert_eq!(recorded_screenshots(&pool).await, [None]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 复查丢掉的截图从没写进硬盘：截图文件夹连日期子文件夹都没有。
+    #[tokio::test]
+    async fn a_dropped_screenshot_never_reaches_the_disk() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        let (service, focus, _rx) = fake_service(&pool);
+        service
+            .set_privacy_keywords(vec!["/login".into()], Vec::new())
+            .await;
+        let dir = screenshots_on(&service).await;
+
+        focus.show("Firefox", Some("https://github.com/"));
+        focus.then_show("Firefox", Some("https://github.com/login"));
+        tick(&service.inner).await.unwrap();
+
+        assert!(!dir.exists(), "截图文件夹不该被建出来");
         assert_eq!(recorded_screenshots(&pool).await, [None]);
         let _ = std::fs::remove_dir_all(&dir);
     }

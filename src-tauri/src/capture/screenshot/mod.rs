@@ -3,8 +3,8 @@
 //! Platform submodules only grab the focused window's pixels (`grab_focused`), selected at
 //! compile time; resizing, small-image filtering, JPEG encoding, and writing to disk live here.
 //!
-//! Privacy eligibility is decided by [`policy`]; callers should check it before calling
-//! [`capture_active_window`].
+//! Privacy keywords are matched in [`policy`]. Callers check once before [`grab_focused`], and
+//! once more after the grab, before [`save`].
 
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -43,46 +43,43 @@ use windows as imp;
 /// images that are too small).
 const MIN_SIDE_PX: u32 = 16;
 
-/// Captures the focused window and saves it as a JPEG at `dir/<YYYY-MM-DD>/<HHMMSS_mmm>.jpg`.
+/// Grabs the focused window. The image stays in memory; [`save`] writes it to disk.
 ///
-/// Returns the saved file path on success, or `Ok(None)` if no valid window was captured, the
-/// foreground process changed, or the resized image is too small.
-///
-/// `expected_pid` is the foreground PID recorded during the privacy check to guard against a
-/// window switch before capture; pass `0` to skip the PID check. Passing `0` for `max_width` or
-/// `max_height` disables resizing.
+/// Returns `Ok(None)` if it cannot grab the window (for example, without screen recording
+/// permission, or when the foreground app has no window), or if the foreground process is no
+/// longer `expected_pid`. Pass the foreground PID read during the privacy check as
+/// `expected_pid`, to catch a switch to another app between the check and the grab. Pass `0`
+/// (PID unknown) to skip the comparison.
 ///
 /// # Errors
 ///
-/// Returns [`Error`] if the blocking task fails, resizing or JPEG encoding fails, or writing to
-/// disk fails.
-pub async fn capture_active_window(
-    dir: PathBuf,
-    max_width: u32,
-    max_height: u32,
-    jpeg_quality: u8,
-    expected_pid: u32,
-) -> Result<Option<String>> {
-    let result = tokio::task::spawn_blocking(move || {
-        capture_blocking(&dir, max_width, max_height, jpeg_quality, expected_pid)
-    })
-    .await
-    .map_err(|e| Error::Capture(format!("screenshot task join: {e}")))?;
-    result
+/// Returns [`Error`] if the screenshot thread panics.
+pub async fn grab_focused(expected_pid: u32) -> Result<Option<RgbImage>> {
+    tokio::task::spawn_blocking(move || imp::grab_focused(expected_pid))
+        .await
+        .map_err(|e| Error::Capture(format!("screenshot task join: {e}")))
 }
 
-fn capture_blocking(
-    dir: &Path,
+/// Saves `img` as a JPEG at `dir/<YYYY-MM-DD>/<HHMMSS_mmm>.jpg` and returns the path.
+///
+/// The image is first scaled to fit within `max_width × max_height`; `0` for either one turns
+/// scaling off. If either side is smaller than [`MIN_SIDE_PX`] after scaling, nothing is saved
+/// and it returns `Ok(None)`.
+///
+/// # Errors
+///
+/// Returns [`Error`] if the background thread panics, scaling or JPEG encoding fails, or writing
+/// to disk fails.
+pub async fn save(
+    dir: PathBuf,
+    img: RgbImage,
     max_width: u32,
     max_height: u32,
     jpeg_quality: u8,
-    expected_pid: u32,
 ) -> Result<Option<String>> {
-    let img = match imp::grab_focused(expected_pid) {
-        Some(img) => img,
-        None => return Ok(None),
-    };
-    save_image(dir, img, max_width, max_height, jpeg_quality)
+    tokio::task::spawn_blocking(move || save_image(&dir, img, max_width, max_height, jpeg_quality))
+        .await
+        .map_err(|e| Error::Capture(format!("screenshot task join: {e}")))?
 }
 
 /// Resizes the image within the size limits and writes it as a JPEG, returning the saved path.
