@@ -22,12 +22,12 @@ use crate::storage::SqliteResultExt;
 // One rule file per UI language, all compiled into the binary and merged into
 // one lookup table at runtime (lowercase exact match). Contributors add names
 // to the file of the language they know.
-const BUILTIN_RULES_EN: &str = include_str!("../../data/builtin_categories.en.json");
-const BUILTIN_RULES_ZH: &str = include_str!("../../data/builtin_categories.zh.json");
-const BUILTIN_RULES_ZH_TW: &str = include_str!("../../data/builtin_categories.zh-TW.json");
-const BUILTIN_RULES_JA: &str = include_str!("../../data/builtin_categories.ja.json");
-const BUILTIN_RULES_ES: &str = include_str!("../../data/builtin_categories.es.json");
-const BUILTIN_RULES_PT_BR: &str = include_str!("../../data/builtin_categories.pt-BR.json");
+const BUILTIN_RULES_EN: &str = include_str!("../../../data/builtin_categories.en.json");
+const BUILTIN_RULES_ZH: &str = include_str!("../../../data/builtin_categories.zh.json");
+const BUILTIN_RULES_ZH_TW: &str = include_str!("../../../data/builtin_categories.zh-TW.json");
+const BUILTIN_RULES_JA: &str = include_str!("../../../data/builtin_categories.ja.json");
+const BUILTIN_RULES_ES: &str = include_str!("../../../data/builtin_categories.es.json");
+const BUILTIN_RULES_PT_BR: &str = include_str!("../../../data/builtin_categories.pt-BR.json");
 
 #[derive(Deserialize)]
 struct RawRules {

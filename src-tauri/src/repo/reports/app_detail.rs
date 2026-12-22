@@ -5,7 +5,7 @@ use chrono::{Duration, Local, NaiveDate};
 use rusqlite::ToSql;
 
 use crate::error::{Error, Result};
-use crate::repo::sql::FROM_MEMBER_GROUP;
+use crate::repo::classification::sql::FROM_MEMBER_GROUP;
 use crate::storage::DbPool;
 use crate::storage::{DbResult, SqliteResultExt};
 

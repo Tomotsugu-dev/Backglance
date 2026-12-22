@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::OptionalExtension;
 
 use crate::error::Result;
-use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
+use crate::repo::sync::outbox::{enqueue, OutboxEntity, OutboxOp};
 use crate::storage::{db_path_dir, utc_now_rfc3339, DbPool, SqliteResultExt};
 
 /// Returns the path where a process's cached PNG should be stored:

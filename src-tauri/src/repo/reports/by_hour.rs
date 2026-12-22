@@ -5,7 +5,7 @@ use chrono::{Duration, Local, NaiveDate};
 use rusqlite::ToSql;
 
 use crate::error::Result;
-use crate::repo::sql::{from_stats_category_sql, host_rule_with_sql};
+use crate::repo::classification::sql::{from_stats_category_sql, host_rule_with_sql};
 use crate::storage::DbPool;
 use crate::storage::SqliteResultExt;
 
@@ -504,7 +504,7 @@ mod tests {
             })
             .await
             .unwrap();
-        crate::repo::site_rules::set(&pool, "bilibili.com", "video")
+        crate::repo::classification::site_rules::set(&pool, "bilibili.com", "video")
             .await
             .unwrap();
 

@@ -24,7 +24,7 @@ use crate::error::Result;
 use crate::memory::MemoryDb;
 use crate::repo::purge::{purge, PurgeReport, PurgeTarget};
 use crate::repo::settings::Settings;
-use crate::repo::sync_cursor;
+use crate::repo::sync::sync_cursor;
 use crate::sync::cloud::{CloudBackend, FileMeta};
 use crate::sync::file_name::{Dataset, FileKind};
 use dataset::VersionGate;

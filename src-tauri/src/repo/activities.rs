@@ -9,8 +9,8 @@ use crate::capture::ignore::{self, IgnoreRule};
 use crate::capture::WindowInfo;
 use crate::device;
 use crate::error::Result;
-use crate::repo::outbox::{enqueue, enqueue_days, OutboxEntity, OutboxOp};
 use crate::repo::settings::KEEP_FOREVER_DAYS;
+use crate::repo::sync::outbox::{enqueue, enqueue_days, OutboxEntity, OutboxOp};
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 
 /// 创建一条新的会话记录。device_id = self；updated_at = captured_at；

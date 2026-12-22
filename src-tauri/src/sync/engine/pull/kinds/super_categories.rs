@@ -2,7 +2,7 @@ use rusqlite::OptionalExtension;
 
 use super::lww::merge_lww_simple;
 use crate::error::Result;
-use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
+use crate::repo::sync::outbox::{enqueue, OutboxEntity, OutboxOp};
 use crate::storage::DbPool;
 use crate::sync::payload::SuperCategoryPayload;
 

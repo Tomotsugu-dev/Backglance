@@ -64,7 +64,7 @@ mod tests {
 
     use super::*;
     use crate::memory::MemoryHandle;
-    use crate::repo::categories::{self, is_private, PRIVATE_CATEGORY_ID};
+    use crate::repo::classification::categories::{self, is_private, PRIVATE_CATEGORY_ID};
     use crate::repo::test_util::{fresh_test_pool, TEST_SELF_ID};
     use crate::storage::SqliteResultExt;
     use crate::sync::cloud::drive::{DriveClient, InMemoryDriveStore};
@@ -146,16 +146,16 @@ mod tests {
     #[tokio::test]
     async fn remove_site_rule_purges_a_subdomain_that_now_follows_private() {
         let pool = fresh_test_pool().await;
-        crate::repo::site_rules::set(&pool, "google.com", PRIVATE_CATEGORY_ID)
+        crate::repo::classification::site_rules::set(&pool, "google.com", PRIVATE_CATEGORY_ID)
             .await
             .unwrap();
-        crate::repo::site_rules::set(&pool, "mail.google.com", "talk")
+        crate::repo::classification::site_rules::set(&pool, "mail.google.com", "talk")
             .await
             .unwrap();
         seed_row(&pool, "Firefox", Some("mail.google.com"), None).await;
         let (engine, svc) = engine_and_capture(&pool);
 
-        crate::repo::site_rules::remove(&pool, "mail.google.com")
+        crate::repo::classification::site_rules::remove(&pool, "mail.google.com")
             .await
             .unwrap();
         purge_private_after_change(&pool, None, &svc, &engine)

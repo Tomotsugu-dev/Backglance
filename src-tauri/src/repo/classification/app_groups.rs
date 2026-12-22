@@ -28,10 +28,10 @@ use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 use crate::error::{Error, Result};
-use crate::repo::categories::PRIVATE_CATEGORY_ID;
-use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
-use crate::repo::site_rules::{copy_browser_rules, move_browser_rules};
-use crate::repo::sql::FROM_MEMBER_GROUP;
+use crate::repo::classification::categories::PRIVATE_CATEGORY_ID;
+use crate::repo::classification::site_rules::{copy_browser_rules, move_browser_rules};
+use crate::repo::classification::sql::FROM_MEMBER_GROUP;
+use crate::repo::sync::outbox::{enqueue, OutboxEntity, OutboxOp};
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 
 /// Stores a user-selected “Uncategorized” as `none`, distinct from `NULL` awaiting backfill.
@@ -1162,7 +1162,7 @@ mod tests {
 
     async fn set_browser_rules(pool: &DbPool, rules: &[(&str, &str, &str)]) {
         for (host, browser, category) in rules {
-            crate::repo::site_rules::set_for_browser(pool, host, browser, category)
+            crate::repo::classification::site_rules::set_for_browser(pool, host, browser, category)
                 .await
                 .unwrap();
         }
@@ -1187,7 +1187,7 @@ mod tests {
             ],
         )
         .await;
-        crate::repo::site_rules::remove_for_browser(&pool, "github.com", "Firefox")
+        crate::repo::classification::site_rules::remove_for_browser(&pool, "github.com", "Firefox")
             .await
             .unwrap();
         let before = rule_outbox_count(&pool).await;
@@ -1446,9 +1446,10 @@ mod tests {
         assign_category(&pool, "steam", None).await.unwrap();
         let chosen = group_state(&pool, "steam").await.unwrap().1;
 
-        let filled = crate::repo::builtin_categories::backfill_builtin_categories(&pool)
-            .await
-            .unwrap();
+        let filled =
+            crate::repo::classification::builtin_categories::backfill_builtin_categories(&pool)
+                .await
+                .unwrap();
 
         assert_eq!(filled, 0, "用户选的未分类不应被补分类");
         assert_eq!(
@@ -1480,9 +1481,10 @@ mod tests {
             .await
             .unwrap();
 
-        let filled = crate::repo::builtin_categories::backfill_builtin_categories(&pool)
-            .await
-            .unwrap();
+        let filled =
+            crate::repo::classification::builtin_categories::backfill_builtin_categories(&pool)
+                .await
+                .unwrap();
 
         assert_eq!(filled, 1, "只有 Steam 能补上");
         assert_eq!(

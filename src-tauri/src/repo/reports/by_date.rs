@@ -5,7 +5,7 @@ use chrono::NaiveDate;
 use rusqlite::ToSql;
 
 use crate::error::Result;
-use crate::repo::sql::{from_stats_category_sql, host_rule_with_sql};
+use crate::repo::classification::sql::{from_stats_category_sql, host_rule_with_sql};
 use crate::storage::DbPool;
 use crate::storage::SqliteResultExt;
 
@@ -727,7 +727,7 @@ mod tests {
         let day = seed_chrome_day(&pool, "browse").await;
         assert_eq!(category_secs(&pool, day).await, secs(&[("browse", 2400)]));
 
-        crate::repo::site_rules::set(&pool, "bilibili.com", "video")
+        crate::repo::classification::site_rules::set(&pool, "bilibili.com", "video")
             .await
             .unwrap();
 
@@ -766,9 +766,14 @@ mod tests {
             insert_visit(&pool, &today, app, Some("bilibili.com"), secs).await;
         }
 
-        crate::repo::site_rules::set_for_browser(&pool, "bilibili.com", "Firefox", "video")
-            .await
-            .unwrap();
+        crate::repo::classification::site_rules::set_for_browser(
+            &pool,
+            "bilibili.com",
+            "Firefox",
+            "video",
+        )
+        .await
+        .unwrap();
 
         assert_eq!(
             category_secs(&pool, day).await,
@@ -785,7 +790,7 @@ mod tests {
         let before = daily_usage_rows(&pool).await;
         assert!(!before.is_empty(), "查询之后表里应该有这一天");
 
-        crate::repo::site_rules::set(&pool, "bilibili.com", "video")
+        crate::repo::classification::site_rules::set(&pool, "bilibili.com", "video")
             .await
             .unwrap();
 
@@ -822,7 +827,7 @@ mod tests {
     async fn hidden_browser_ignores_site_rules() {
         let pool = fresh_test_pool().await;
         let day = seed_chrome_day(&pool, "hidden").await;
-        crate::repo::site_rules::set(&pool, "bilibili.com", "video")
+        crate::repo::classification::site_rules::set(&pool, "bilibili.com", "video")
             .await
             .unwrap();
 
@@ -838,7 +843,7 @@ mod tests {
     async fn hidden_site_only_hides_that_site() {
         let pool = fresh_test_pool().await;
         let day = seed_chrome_day(&pool, "browse").await;
-        crate::repo::site_rules::set(&pool, "bilibili.com", "hidden")
+        crate::repo::classification::site_rules::set(&pool, "bilibili.com", "hidden")
             .await
             .unwrap();
 

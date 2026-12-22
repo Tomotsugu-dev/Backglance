@@ -1,7 +1,7 @@
 //! 跨设备同步 JSON 的**单源真相结构体**。
 //!
 //! 同一张表的字段名以前散落在三处：
-//!   - repo/*.rs 里的 _payload() 帮手（构造 outbox 行）
+//!   - repo/**/*.rs 里的 _payload() 帮手（构造 outbox 行）
 //!   - sync/engine/push.rs build_* 里的 json!({...})（DB → Drive JSON）
 //!   - sync/engine/pull.rs merge_* 里的 .get("xxx").as_str()（Drive JSON → DB）
 //!
@@ -22,7 +22,7 @@ pub struct CategoryPayload {
     pub name: String,
     pub color: String,
     pub icon: String,
-    /// System category flag — see [`crate::repo::categories::Category`].
+    /// System category flag — see [`crate::repo::classification::categories::Category`].
     /// The wire key must stay `builtin`: older peers parse this name.
     pub builtin: bool,
     /// v16 引入；老对端推上来的没这个字段，pull 侧用 #[serde(default)] 兜底。

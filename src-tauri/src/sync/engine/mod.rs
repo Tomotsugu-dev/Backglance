@@ -31,7 +31,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::error::{Error, Result};
-use crate::repo::{outbox, sync_versions};
+use crate::repo::sync::{outbox, sync_versions};
 use crate::storage::DbPool;
 use crate::sync::cloud::CloudBackend;
 use inner::Inner;

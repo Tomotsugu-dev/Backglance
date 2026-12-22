@@ -14,7 +14,7 @@ use serde::Serialize;
 use super::super::Inner;
 use super::key::{self, SyncKey, MIN_PASSPHRASE_CHARS};
 use crate::error::{Error, Result};
-use crate::repo::outbox::{count_reupload, enqueue_every_file, mark_all_as_reupload};
+use crate::repo::sync::outbox::{count_reupload, enqueue_every_file, mark_all_as_reupload};
 use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::cloud::{self, CloudBackend};
 use crate::sync::local_key::{aes_decrypt, aes_encrypt, derive_master_key};

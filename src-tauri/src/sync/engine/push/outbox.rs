@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::PushRound;
 use crate::error::{Error, Result};
-use crate::repo::outbox::{self, OutboxEntity, OutboxRow};
+use crate::repo::sync::outbox::{self, OutboxEntity, OutboxRow};
 use crate::storage::utc_now_rfc3339;
 use crate::sync::cloud::FailureKind;
 use crate::sync::engine::enabled_datasets;
