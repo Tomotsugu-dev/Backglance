@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use account_hash::cursor_name_prefix;
-use dav::{Dav, DavOps, HttpDav};
+use dav::{Dav, HttpDav};
 use layout::path_to_flat_name;
 use manifest::{manifest_to_device_id, Manifest};
 
@@ -97,10 +97,8 @@ fn upload_method_for(host: &str) -> UploadMethod {
 pub(crate) async fn test_login(server_url: &str, user: &str, password: &str) -> Result<()> {
     let http = HttpDav::new(server_url)?;
     http.set_credentials(user.to_string(), password.to_string());
-    match http.propfind("").await {
-        Ok(_) | Err(Error::WebDavHttp { status: 404, .. }) => Ok(()),
-        Err(e) => Err(e),
-    }
+    Dav::Http(http).list_root().await?;
+    Ok(())
 }
 
 /// The WebDAV backend. `pool` serves two purposes: reading the credentials from
@@ -225,11 +223,9 @@ impl WebDavClient {
     /// manifest, its bookmark records that manifest, and the next round does not
     /// download it for that dataset (ADR-0009 §4).
     pub(crate) async fn list(&self, streams: &[(Dataset, &str)]) -> Result<Vec<FileMeta>> {
-        let entries = match self.dav.propfind("").await {
-            Ok(entries) => entries,
+        let Some(entries) = self.dav.list_root().await? else {
             // A new account: nobody has pushed, so there is nothing to pull.
-            Err(Error::WebDavHttp { status: 404, .. }) => return Ok(Vec::new()),
-            Err(e) => return Err(e),
+            return Ok(Vec::new());
         };
         let mut out = Vec::new();
         for entry in entries {
@@ -264,17 +260,17 @@ impl WebDavClient {
             if behind.is_empty() {
                 continue;
             }
-            let manifest = match self.dav.get(&path).await {
-                Ok(bytes) => match Manifest::parse(&bytes) {
-                    Ok(m) => m,
-                    Err(e) => {
-                        log::warn!("webdav: manifest of {device_id} skipped: {e}");
-                        continue;
-                    }
-                },
+            // An incomplete listing must not advance the streams' cursors.
+            let Some(bytes) = self.dav.read(&path).await? else {
+                return Err(Error::Other(format!(
+                    "webdav: manifest of {device_id} is gone"
+                )));
+            };
+            let manifest = match Manifest::parse(&bytes) {
+                Ok(m) => m,
                 Err(e) => {
-                    // An incomplete listing must not advance the streams' cursors.
-                    return Err(e);
+                    log::warn!("webdav: manifest of {device_id} skipped: {e}");
+                    continue;
                 }
             };
 
@@ -341,11 +337,7 @@ impl WebDavClient {
     }
 
     pub(crate) async fn download(&self, file_id: &str) -> Result<Option<Vec<u8>>> {
-        match self.dav.get(file_id).await {
-            Ok(content) => Ok(Some(content)),
-            Err(Error::WebDavHttp { status: 404, .. }) => Ok(None),
-            Err(e) => Err(e),
-        }
+        self.dav.read(file_id).await
     }
 }
 
@@ -449,6 +441,7 @@ impl WebDavClient {
 mod tests {
     use std::sync::Arc;
 
+    use super::dav::DavOps;
     use super::fake::{Call, FakeDav};
     use super::manifest::manifest_path;
     use super::*;
@@ -785,6 +778,22 @@ mod tests {
         assert_eq!(list_core(&client, EPOCH).await.len(), 1);
     }
 
+    /// 列出来的 manifest 文件，去下载时已经没有了：整轮报错，下一轮再来。只跳过它的话，
+    /// 别的设备的文件会把进度推到它前面，它的改动就再也读不到了。
+    #[tokio::test]
+    async fn a_manifest_gone_after_the_listing_is_an_error() {
+        let dav = Arc::new(FakeDav::new());
+        seed_manifest(&dav, "abc", &[("categories.json", 1)]).await;
+        seed_manifest(&dav, "good", &[("categories.json", 1)]).await;
+        let client = client(&dav).await;
+
+        dav.fail_gets_under(Some(("manifest.abc.json", 404))).await;
+        assert!(client.list(&[(Dataset::Core, EPOCH)]).await.is_err());
+
+        dav.fail_gets_under(None).await;
+        assert_eq!(list_core(&client, EPOCH).await.len(), 2);
+    }
+
     /// 服务器没给修改时间的 manifest 文件：跳过这台设备，连 GET 都不发；别的设备照常。
     #[tokio::test]
     async fn a_manifest_without_a_modified_time_skips_that_peer_only() {
@@ -1032,7 +1041,11 @@ mod tests {
             }
         }
         assert_eq!(dav.get("a/b.json").await.unwrap(), b"new");
-        dav.delete("a/missing.json").await.unwrap();
+        // 删不存在的文件：客户端把 404 当成删成功，服务器回成功也行
+        assert!(matches!(
+            status_of(dav.delete("a/missing.json").await),
+            None | Some(404)
+        ));
 
         // PROPFIND：href 还原得成相对路径（名字带空格也行），文件带秒级 UTC 时间
         dav.put("a b.json", b"{}".to_vec()).await.unwrap();

@@ -15,6 +15,9 @@ use crate::sync::cloud::http_client;
 /// appended to the user-provided base URL.
 pub(crate) const ROOT_DIR: &str = "hindsight/";
 
+/// The server's raw answers: a failure is an [`Error::WebDavHttp`] with its
+/// status code. [`Dav`] decides what each code means; other modules use only
+/// [`Dav`].
 pub(crate) trait DavOps: Send + Sync {
     /// List the contents of the specified directory (`Depth: 1`).
     /// `""` refers to the root directory. The returned `href` includes the server prefix and percent-encoding; stripping the prefix is the client's responsibility.
@@ -28,8 +31,8 @@ pub(crate) trait DavOps: Send + Sync {
     /// 409 if the parent directory does not exist.
     /// The caller should handle these status codes, just like a real server would.
     fn mkcol(&self, dir: &str) -> impl Future<Output = Result<()>> + Send;
-    /// Delete a file or directory. Succeeds even if the target does not exist.
-    /// 删目录时 `path` 要以 `/` 结尾：nginx 删不带斜杠的目录回 409。
+    /// Delete a file or directory. Returns 404 if it does not exist.
+    /// The `path` of a directory must end with `/`: without it, nginx returns 409.
     fn delete(&self, path: &str) -> impl Future<Output = Result<()>> + Send;
 }
 
@@ -194,18 +197,17 @@ impl DavOps for HttpDav {
 
     async fn delete(&self, path: &str) -> Result<()> {
         let req = self.client.delete(self.file_path_to_url(path)?);
-        match self.send("delete", req).await {
-            Ok(_) => Ok(()),
-            Err(Error::WebDavHttp { status: 404, .. }) => Ok(()),
-            Err(e) => Err(e),
-        }
+        self.send("delete", req).await?;
+        Ok(())
     }
 }
 
-// ─────────────── Dav：生产还是假的 ───────────────
+// ─────────────── Dav ───────────────
 
-/// 生产走 HTTP，测试走假服务器。用枚举不用泛型：`CloudBackend` 里要放一个具体类型，
-/// 端到端测试要让两台设备共用同一个假服务器。
+/// Sends WebDAV requests and interprets the response status codes.
+///
+/// An enum rather than a generic, because `CloudBackend` needs a concrete type and
+/// end-to-end tests share one fake server between two devices.
 pub(crate) enum Dav {
     Http(HttpDav),
     #[cfg(test)]
@@ -221,6 +223,83 @@ impl Dav {
             #[cfg(test)]
             Dav::Fake(_) => {}
         }
+    }
+
+    /// Lists the first level of the sync root. `None` means the root does not
+    /// exist yet: no device has uploaded anything.
+    pub(crate) async fn list_root(&self) -> Result<Option<Vec<DavEntry>>> {
+        none_if_missing(self.propfind("").await)
+    }
+
+    /// Reads a whole file. `None` means the server answered that there is no such
+    /// file. A failed connection or a timeout is an error, not `None`.
+    pub(crate) async fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        none_if_missing(self.get(path).await)
+    }
+
+    /// Writes a file and replaces the old one if it exists. Creates the parent
+    /// directories first if they are missing.
+    pub(crate) async fn write(&self, path: &str, content: &[u8]) -> Result<()> {
+        match self.put(path, content.to_vec()).await {
+            // If the initial PUT fails with a 409 (conflict), it means the parent
+            // directories might not exist, so we create them and retry.
+            Err(Error::WebDavHttp { status: 409, .. }) => {
+                self.create_parents(path).await?;
+                self.put(path, content.to_vec()).await
+            }
+            result => result,
+        }
+    }
+
+    /// Renames a file and replaces the target if it exists. Nutstore does not allow
+    /// the replacement and returns an error.
+    pub(crate) async fn rename(&self, from: &str, to: &str) -> Result<()> {
+        self.mv(from, to).await
+    }
+
+    /// Deletes a file. Succeeds even if the file does not exist.
+    pub(crate) async fn delete_file(&self, path: &str) -> Result<()> {
+        none_if_missing(self.delete(path).await).map(|_| ())
+    }
+
+    /// Deletes a directory and its contents. Succeeds even if the directory does
+    /// not exist.
+    pub(crate) async fn delete_dir(&self, dir: &str) -> Result<()> {
+        none_if_missing(self.delete(&format!("{dir}/")).await).map(|_| ())
+    }
+
+    /// Creates parent directories for a given path, starting from the sync root.
+    async fn create_parents(&self, path: &str) -> Result<()> {
+        // The sync root first: on a new account it does not exist yet.
+        self.create_dir("").await?;
+        let parent = path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
+        let mut dir = String::new();
+        for segment in parent.split('/').filter(|s| !s.is_empty()) {
+            dir = if dir.is_empty() {
+                segment.to_string()
+            } else {
+                format!("{dir}/{segment}")
+            };
+            self.create_dir(&dir).await?;
+        }
+        Ok(())
+    }
+
+    async fn create_dir(&self, dir: &str) -> Result<()> {
+        match self.mkcol(dir).await {
+            // If the directory already exists (405), we skip it.
+            Err(Error::WebDavHttp { status: 405, .. }) => Ok(()),
+            result => result,
+        }
+    }
+}
+
+/// Converts a 404 error to `None`. Returns other errors unchanged.
+fn none_if_missing<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(Error::WebDavHttp { status: 404, .. }) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -500,13 +579,28 @@ mod tests {
     #[tokio::test]
     async fn delete_accepts_only_a_missing_target() {
         let (d, server) = serve_once("404 Not Found", b"").await;
-        d.delete("abc/meta.json").await.unwrap();
+        Dav::Http(d).delete_file("abc/meta.json").await.unwrap();
         server.await.unwrap();
 
         let (d, server) = serve_once("403 Forbidden", b"").await;
         assert!(matches!(
-            d.delete("abc/meta.json").await,
+            Dav::Http(d).delete_file("abc/meta.json").await,
             Err(Error::WebDavHttp { status: 403, .. })
+        ));
+        server.await.unwrap();
+    }
+
+    /// 目录已经有了，算建成功；别的失败照样报错，比如空间满的 507 不能被后面的 409 盖住。
+    #[tokio::test]
+    async fn create_dir_accepts_only_an_existing_directory() {
+        let (d, server) = serve_once("405 Method Not Allowed", b"").await;
+        Dav::Http(d).create_dir("abc").await.unwrap();
+        server.await.unwrap();
+
+        let (d, server) = serve_once("507 Insufficient Storage", b"").await;
+        assert!(matches!(
+            Dav::Http(d).create_dir("abc").await,
+            Err(Error::WebDavHttp { status: 507, .. })
         ));
         server.await.unwrap();
     }

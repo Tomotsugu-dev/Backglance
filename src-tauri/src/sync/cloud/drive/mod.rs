@@ -189,7 +189,7 @@ impl DriveClient {
 
     /// Download a file's content from Drive by its file ID.
     ///
-    /// 返回文件的原始内容；文件已经不在 Drive 上时返回 `None`。
+    /// Returns the raw file content, or `None` if the file is no longer on Drive.
     pub(super) async fn download(&self, file_id: &str) -> Result<Option<Vec<u8>>> {
         let downloaded = self
             .with_token_retry(|tok| {

@@ -235,8 +235,9 @@ impl CloudBackend {
         }
     }
 
-    /// Downloads a file's whole content into memory.
-    /// 文件已经不在云端时返回 `None`：列出来以后、下载之前，别的设备可能把它删了。
+    /// Downloads a file's whole content into memory. Returns `None` if the file is
+    /// no longer in the cloud: another device can delete it after the listing and
+    /// before the download.
     pub async fn download(&self, file_id: &str) -> Result<Option<Vec<u8>>> {
         match &self.0 {
             Backend::Drive(c) => c.download(file_id).await,

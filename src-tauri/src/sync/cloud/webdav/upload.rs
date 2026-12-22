@@ -5,7 +5,6 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use super::dav::DavOps;
 use super::layout::{flat_name_to_path, temporary_upload_path};
 use super::manifest::{manifest_path, Manifest};
 use super::{UploadMethod, WebDavClient, TIME_PRECISION};
@@ -35,7 +34,7 @@ impl WebDavClient {
     }
 
     pub(crate) async fn delete(&self, file_id: &str) -> Result<()> {
-        self.dav.delete(file_id).await?;
+        self.dav.delete_file(file_id).await?;
         if let Some(device_relative_path) = self.path_to_device_relative_path(file_id) {
             let mut pending = self.load_pending().await?;
             pending.uploaded.remove(device_relative_path);
@@ -47,7 +46,7 @@ impl WebDavClient {
 
     /// 删除指定设备在 WebDAV 上的数据目录，保留根目录下的 `manifest.*.json`（ADR-0023）。
     pub(crate) async fn delete_device_files(&self, device_id: &str) -> Result<u64> {
-        self.dav.delete(&format!("{device_id}/")).await?;
+        self.dav.delete_dir(device_id).await?;
         if device_id == self.self_id {
             self.clear_pending().await?;
         }
@@ -70,7 +69,7 @@ impl WebDavClient {
     }
 
     /// Applies the changes in [`PendingChanges`] to this device's manifest (read
-    /// by [`Self::own_manifest`]) and uploads the result to the sync root as the
+    /// by [`Self::read_own_manifest`]) and uploads the result to the sync root as the
     /// manifest file. With no changes, it returns at once and sends no request.
     ///
     /// This round's push count = the highest push count in the manifest file + 1.
@@ -87,7 +86,7 @@ impl WebDavClient {
         if pending.is_empty() {
             return Ok(());
         }
-        let mut manifest = self.own_manifest().await?;
+        let mut manifest = self.read_own_manifest().await?;
         let push_count = manifest.latest_push_count() + 1;
         for file in &pending.uploaded {
             manifest.files.insert(file.clone(), push_count);
@@ -112,77 +111,38 @@ impl WebDavClient {
         self.clear_pending().await
     }
 
-    /// This device's manifest file as the cloud has it now, read fresh every
-    /// time; nothing is kept locally. A 404 is the server saying "no such file":
-    /// this device has not pushed yet, so the manifest is empty. A dropped
-    /// connection or a timeout gets no response at all; that is a different
-    /// error, so the round fails and the next round tries again.
+    /// Reads this device's manifest from the cloud. It is read fresh every time;
+    /// no copy is kept locally. If the cloud has none, this device has not pushed
+    /// yet, and the result is an empty manifest. A failed read is an error: if it
+    /// counted as empty, the push count would start from 1 again, and the other
+    /// devices would miss changes.
     ///
-    /// With [`UploadMethod::TempThenMove`], a 404 first falls back to the
-    /// `.tmp-` copy: a server may delete the target of a `MOVE` before moving,
-    /// and a failure in between leaves only that copy, the newest version.
-    async fn own_manifest(&self) -> Result<Manifest> {
+    /// With [`UploadMethod::TempThenMove`], a missing file falls back to the
+    /// `.tmp-` copy: some servers delete the target of a `MOVE` before moving, and
+    /// a failure in between leaves only that copy, which is the newest version.
+    async fn read_own_manifest(&self) -> Result<Manifest> {
         let path = manifest_path(&self.self_id);
-        match self.dav.get(&path).await {
-            Ok(bytes) => return Manifest::parse(&bytes),
-            Err(Error::WebDavHttp { status: 404, .. }) => {}
-            Err(e) => return Err(e),
+        let mut content = self.dav.read(&path).await?;
+        if content.is_none() && self.upload_method == UploadMethod::TempThenMove {
+            content = self.dav.read(&temporary_upload_path(&path)).await?;
         }
-        if self.upload_method == UploadMethod::TempThenMove {
-            match self.dav.get(&temporary_upload_path(&path)).await {
-                Ok(bytes) => return Manifest::parse(&bytes),
-                Err(Error::WebDavHttp { status: 404, .. }) => {}
-                Err(e) => return Err(e),
-            }
+        match content {
+            Some(bytes) => Manifest::parse(&bytes),
+            None => Ok(Manifest::new()),
         }
-        Ok(Manifest::new())
     }
 
     /// Uploads a file to the WebDAV server by its [`UploadMethod`], so that
     /// other devices read either the old content or the new, never half of it.
     async fn upload(&self, path: &str, content: &[u8]) -> Result<()> {
-        let put_path = match self.upload_method {
-            UploadMethod::DirectPut => path.to_string(),
-            UploadMethod::TempThenMove => temporary_upload_path(path),
-        };
-        match self.dav.put(&put_path, content.to_vec()).await {
-            Ok(()) => {}
-            // If the initial PUT fails with a 409 (conflict), it means the parent
-            // directories might not exist, so we create them and retry.
-            Err(Error::WebDavHttp { status: 409, .. }) => {
-                self.create_parents(path).await?;
-                self.dav.put(&put_path, content.to_vec()).await?;
-            }
-            Err(e) => return Err(e),
-        }
-        if self.upload_method == UploadMethod::TempThenMove {
-            self.dav.mv(&put_path, path).await?;
-        }
-        Ok(())
-    }
-
-    /// Creates parent directories for a given path, starting from the sync root.
-    async fn create_parents(&self, path: &str) -> Result<()> {
-        // The sync root first: on a new account it does not exist yet.
-        match self.dav.mkcol("").await {
-            Ok(()) | Err(Error::WebDavHttp { status: 405, .. }) => {}
-            Err(e) => return Err(e),
-        }
-        let parent = path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
-        let mut dir = String::new();
-        for segment in parent.split('/').filter(|s| !s.is_empty()) {
-            dir = if dir.is_empty() {
-                segment.to_string()
-            } else {
-                format!("{dir}/{segment}")
-            };
-            match self.dav.mkcol(&dir).await {
-                // If the directory already exists (405), we skip it.
-                Ok(()) | Err(Error::WebDavHttp { status: 405, .. }) => {}
-                Err(e) => return Err(e),
+        match self.upload_method {
+            UploadMethod::DirectPut => self.dav.write(path, content).await,
+            UploadMethod::TempThenMove => {
+                let temporary = temporary_upload_path(path);
+                self.dav.write(&temporary, content).await?;
+                self.dav.rename(&temporary, path).await
             }
         }
-        Ok(())
     }
 
     /// Root-relative path → device-relative path, which is the key in the
@@ -678,6 +638,13 @@ mod tests {
                 Call::Put("me/categories.json".into()),
             ]
         );
+
+        // 这种上传不留临时文件：云端没有 manifest 就是没有，不用再去找 `.tmp-` 那份
+        client.end_push_round().await.unwrap();
+        assert!(!dav
+            .calls()
+            .await
+            .contains(&Call::Get(".tmp-manifest.me.json".into())));
     }
 
     /// 服务器不许 MOVE 覆盖时，临时名加 MOVE 第二次上传就报错：坏法看得见，旧内容原样。
