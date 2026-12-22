@@ -3,7 +3,7 @@
 //! default, so stats show several apps. This module keeps a process name →
 //! canonical name table so every name of an app lands in the same group.
 //!
-//! Data lives in `src-tauri/data/cross_os_app_aliases.json`, hand-maintained
+//! Data lives in `data/cross_os_app_aliases.json`, hand-maintained
 //! and compiled into the binary.
 //!
 //! Two entry points:
@@ -23,7 +23,7 @@ use crate::repo::classification::site_rules::move_browser_rules;
 use crate::repo::sync::outbox::{enqueue, OutboxEntity, OutboxOp};
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 
-const ALIASES_JSON: &str = include_str!("../../../data/cross_os_app_aliases.json");
+const ALIASES_JSON: &str = include_str!("data/cross_os_app_aliases.json");
 
 #[derive(Deserialize)]
 struct RawAliases {
