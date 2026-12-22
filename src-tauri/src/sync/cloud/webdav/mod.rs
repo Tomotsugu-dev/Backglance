@@ -218,10 +218,6 @@ impl WebDavClient {
         format!("{}push.version", self.name_prefix)
     }
 
-    pub(crate) fn is_not_found(&self, e: &Error) -> bool {
-        matches!(e, Error::WebDavHttp { status: 404, .. })
-    }
-
     /// Returns the peers' files this device has not merged yet, each with the time
     /// its manifest was last modified on the server.
     ///
@@ -344,8 +340,12 @@ impl WebDavClient {
         Ok(out)
     }
 
-    pub(crate) async fn download(&self, file_id: &str) -> Result<Vec<u8>> {
-        self.dav.get(file_id).await
+    pub(crate) async fn download(&self, file_id: &str) -> Result<Option<Vec<u8>>> {
+        match self.dav.get(file_id).await {
+            Ok(content) => Ok(Some(content)),
+            Err(Error::WebDavHttp { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -1113,7 +1113,7 @@ mod tests {
         let first = list_core(&b, EPOCH).await;
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].name, "device.probe-a.categories.json");
-        assert_eq!(b.download(&first[0].id).await.unwrap(), b"[]");
+        assert_eq!(b.download(&first[0].id).await.unwrap().unwrap(), b"[]");
 
         // 隔一秒以上再写，服务器时间才会不同
         tokio::time::sleep(Duration::from_millis(1100)).await;
@@ -1126,7 +1126,7 @@ mod tests {
         let second = list_core(&b, &cursor).await;
         assert_eq!(second.len(), 1);
         assert!(second[0].modified_time > first[0].modified_time);
-        assert_eq!(b.download(&second[0].id).await.unwrap(), b"[1]");
+        assert_eq!(b.download(&second[0].id).await.unwrap().unwrap(), b"[1]");
 
         probe_cleanup(&base, &user, &pass).await;
     }

@@ -4411,6 +4411,23 @@ async fn encryption_skips_tampered_renamed_and_missing_files_on_drive_and_webdav
     );
 }
 
+/// Drive 上已经不在的文件，下载得到 `None`；服务器出错还是报错，不能当成文件不在。
+#[tokio::test]
+async fn drive_download_is_none_only_for_a_missing_file() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let cloud = a.engine.cloud();
+    let name = "device.device-a.categories.json";
+    let id = cloud.upsert_by_name(name, b"[]").await.unwrap();
+
+    drive.fail_next_download_of(name).await;
+    assert!(cloud.download(&id).await.is_err());
+    assert_eq!(cloud.download(&id).await.unwrap().unwrap(), b"[]");
+
+    cloud.delete(&id).await.unwrap();
+    assert_eq!(cloud.download(&id).await.unwrap(), None);
+}
+
 /// 解不开的密文跳过，游标照样越过它。
 #[tokio::test]
 async fn an_unreadable_file_does_not_hold_the_cursor_back() {

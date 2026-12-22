@@ -207,15 +207,6 @@ impl CloudBackend {
         .await
     }
 
-    /// 判断一次后端错误是否表示目标文件不存在（404）。
-    /// 加密模式下 pull 遇到对端正在删改的 404 文件时，用来直接跳过并推进游标。
-    pub fn is_not_found(&self, e: &Error) -> bool {
-        match &self.0 {
-            Backend::Drive(c) => c.is_not_found(e),
-            Backend::WebDav(c) => c.is_not_found(e),
-        }
-    }
-
     /// 删除指定设备在云端的全部数据文件（开启/更换口令/关闭加密时清理本机旧文件用）。
     /// 不动其他设备的文件，也保留 WebDAV manifest 和墓碑。
     pub async fn delete_device_files(&self, device_id: &str) -> Result<u64> {
@@ -245,7 +236,8 @@ impl CloudBackend {
     }
 
     /// Downloads a file's whole content into memory.
-    pub async fn download(&self, file_id: &str) -> Result<Vec<u8>> {
+    /// 文件已经不在云端时返回 `None`：列出来以后、下载之前，别的设备可能把它删了。
+    pub async fn download(&self, file_id: &str) -> Result<Option<Vec<u8>>> {
         match &self.0 {
             Backend::Drive(c) => c.download(file_id).await,
             Backend::WebDav(c) => c.download(file_id).await,
