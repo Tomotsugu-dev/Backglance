@@ -95,9 +95,11 @@ export function PeriodCard({
       </header>
 
       <div className={styles.swipeFrame} ref={frameRef}>
+        {/* 不用 translate3d 和 will-change：它们会让这条三页宽的轨道一直占着一个图层，约 6 MB。
+            滑动时浏览器自己会建图层，滑完就放掉 */}
         <div
           className={`${styles.swipeTrack} ${transitioning ? styles.swipeAnimated : ""}`}
-          style={{ transform: `translate3d(calc(-100% + ${delta}px), 0, 0)` }}
+          style={{ transform: `translateX(calc(-100% + ${delta}px))` }}
         >
           {slides.map((node, i) => (
             <div className={styles.slide} key={i}>
