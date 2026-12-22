@@ -7,7 +7,7 @@ use reqwest::header::CONTENT_TYPE;
 use reqwest::Method;
 use url::Url;
 
-use super::layout::{parse_multistatus, DavEntry};
+use super::propfind::{parse_multistatus, DavEntry};
 use crate::error::{Error, Result};
 use crate::sync::cloud::{http_client, FailureKind};
 

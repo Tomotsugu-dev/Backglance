@@ -10,6 +10,7 @@ mod dav;
 mod fake;
 pub mod layout;
 mod manifest;
+mod propfind;
 mod upload;
 
 #[cfg(test)]
