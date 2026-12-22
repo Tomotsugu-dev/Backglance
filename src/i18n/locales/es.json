@@ -1678,6 +1678,12 @@
       "accountExpired": "La cuenta en la nube ha caducado. Renuévala y la sincronización continuará sola.",
       "serverBusy": "La nube está limitando el acceso: demasiadas solicitudes en poco tiempo, o el servicio no está disponible temporalmente. La sincronización continuará sola en un rato.",
       "transient": "La sincronización encontró un error temporal; reintentando automáticamente…",
+      "detail": {
+        "network": "No se puede conectar con el servidor, o no respondió a tiempo",
+        "unreadable": "No se puede leer la respuesta del servidor",
+        "local": "Error al leer o guardar datos en este dispositivo",
+        "other": "Otro error"
+      },
       "syncKeyUnreadable": "La clave de sincronización guardada en este dispositivo ya no es válida y la sincronización está en pausa. Vuelve a introducir tu frase de contraseña en Cifrado de extremo a extremo.",
       "updateRequired": "La sincronización está en pausa: «{{device}}» usa Backglance {{version}}. Actualiza este dispositivo a la versión {{version}} o posterior."
     },

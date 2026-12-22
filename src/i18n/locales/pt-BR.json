@@ -1678,6 +1678,12 @@
       "accountExpired": "A conta na nuvem expirou. Renove-a, e a sincronização continuará sozinha.",
       "serverBusy": "A nuvem está limitando o acesso: muitas solicitações em pouco tempo, ou o serviço está temporariamente indisponível. A sincronização continuará sozinha depois de um tempo.",
       "transient": "A sincronização encontrou um erro temporário; tentando novamente de forma automática…",
+      "detail": {
+        "network": "Não foi possível conectar ao servidor, ou ele não respondeu a tempo",
+        "unreadable": "Não foi possível ler a resposta do servidor",
+        "local": "Falha ao ler ou gravar dados neste dispositivo",
+        "other": "Outro erro"
+      },
       "syncKeyUnreadable": "A chave de sincronização salva neste dispositivo não é mais válida e a sincronização está pausada. Digite sua frase secreta novamente em Criptografia de ponta a ponta.",
       "updateRequired": "A sincronização está pausada: \"{{device}}\" usa o Backglance {{version}}. Atualize este dispositivo para a versão {{version}} ou mais recente."
     },

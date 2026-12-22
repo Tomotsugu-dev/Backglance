@@ -41,6 +41,7 @@ import { PageTitle } from "../../components/PageTitle/PageTitle";
 import { SyncEncryption } from "./SyncEncryption";
 import { SyncOptInDialog } from "./SyncOptInDialog";
 import { connectErrorKind, NUTSTORE_DAV_URL, serviceKind, webdavAccountLabel } from "./syncAccount";
+import { syncFailure } from "./syncFailure";
 import styles from "./DevicesPage.module.css";
 
 /** 可选上云三挡的字段名(settings 布尔键)。 */
@@ -368,6 +369,7 @@ function CloudSyncCard({
     /^\[(?:CRED_EXPIRED|OUT_OF_SPACE|ACCOUNT_EXPIRED|SERVER_BUSY|TRANSIENT)\]\s*/,
     "",
   );
+  const failure = sync?.lastError ? syncFailure(sync.lastError) : null;
 
   return (
     <div className={`${styles.syncCard} ${signedIn ? styles.syncCardConnected : ""}`}>
@@ -673,6 +675,11 @@ function CloudSyncCard({
                     : transientError
                       ? t("devices.errors.transient")
                       : lastErrorDisplay}
+          {failure && (
+            <div className={styles.syncErrorDetail}>
+              {"code" in failure ? failure.code : t(`devices.errors.detail.${failure.kind}`)}
+            </div>
+          )}
         </div>
       )}
     </div>
