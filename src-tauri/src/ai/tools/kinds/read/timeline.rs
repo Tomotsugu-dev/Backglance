@@ -13,7 +13,7 @@ use crate::ai::tools::kinds::Tool;
 use crate::ai::tools::lang::text::{load, Text};
 use crate::ai::tools::{truncate, ChatLang, Citation, ToolCtx, ToolError, ToolOutput};
 use crate::error::Result;
-use crate::repo::sql::{from_stats_category_sql, host_rule_with_sql};
+use crate::repo::classification::sql::{from_stats_category_sql, host_rule_with_sql};
 use crate::storage::SqliteResultExt;
 
 #[derive(Debug, Clone, PartialEq)]

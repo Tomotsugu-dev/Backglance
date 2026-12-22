@@ -68,7 +68,7 @@ pub async fn update_required(pool: &DbPool) -> Result<Option<UpdateRequired>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repo::devices;
+    use crate::repo::sync::devices;
     use crate::repo::test_util::fresh_test_pool;
 
     fn version(sync_version: u32, app_version: &str) -> VersionPayload {

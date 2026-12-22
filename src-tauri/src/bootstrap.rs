@@ -19,8 +19,8 @@ use tauri::{App, AppHandle, Manager};
 
 use crate::capture::{CaptureService, FocusChange};
 use crate::device::{self, DeviceMeta};
-use crate::repo::devices;
 use crate::repo::settings::Settings;
+use crate::repo::sync::devices;
 use crate::storage::downgrade_guard::NewerLayout;
 use crate::storage::SqliteResultExt;
 use crate::storage::{db_path, DbPool};
@@ -715,7 +715,7 @@ pub fn spawn_backfill_tasks(pool: DbPool) {
         // canonical name 才能命中 [builtin_categories] 字典）。拆成两个并发 task
         // 会竞态：builtin 先跑就按非 canonical 名匹配、全部落空，应用整个会话
         // 保持未分类。两者都幂等，重启重跑零代价。
-        match crate::repo::cross_os_aliases::pair_existing(&pool).await {
+        match crate::repo::classification::cross_os_aliases::pair_existing(&pool).await {
             Ok(n) if n > 0 => {
                 log::info!("cross-OS alias backfill: 合并 {n} 个 app_group_member")
             }
@@ -723,7 +723,9 @@ pub fn spawn_backfill_tasks(pool: DbPool) {
             Err(e) => log::warn!("cross-OS alias backfill 失败: {e}"),
         }
 
-        match crate::repo::builtin_categories::backfill_builtin_categories(&pool).await {
+        match crate::repo::classification::builtin_categories::backfill_builtin_categories(&pool)
+            .await
+        {
             Ok(n) if n > 0 => {
                 log::info!("builtin category backfill: 自动归类 {n} 个 app_group")
             }

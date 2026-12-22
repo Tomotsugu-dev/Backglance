@@ -148,9 +148,9 @@ fn selected_device(device: Option<String>, self_id: &str) -> DeviceFilter {
 mod tests {
     use super::*;
     use crate::plugins::test_util::plugin_with_permissions;
+    use crate::repo::classification::{categories, super_categories};
     use crate::repo::reports::test_seed::{insert_activity, seed_solo_group};
     use crate::repo::test_util::fresh_test_pool;
-    use crate::repo::{categories, super_categories};
 
     const SELF_ID: &str = "this-mac";
 

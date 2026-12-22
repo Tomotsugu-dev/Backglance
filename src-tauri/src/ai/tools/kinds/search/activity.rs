@@ -15,7 +15,7 @@ use crate::ai::tools::{
     like_pattern, truncate, ChatLang, Citation, ToolCtx, ToolError, ToolOutput,
 };
 use crate::error::Result;
-use crate::repo::sql::{from_stats_category_sql, host_rule_with_sql};
+use crate::repo::classification::sql::{from_stats_category_sql, host_rule_with_sql};
 use crate::storage::SqliteResultExt;
 
 /// search_titles 检查过的参数。
@@ -311,7 +311,7 @@ mod tests {
     use super::*;
     use crate::ai::tools::lang::text::assert_same_placeholders;
     use crate::ai::tools::test_util::real_ctx;
-    use crate::repo::categories::assign_app;
+    use crate::repo::classification::categories::assign_app;
     use crate::repo::test_util::fresh_test_pool;
     use crate::storage::DbPool;
 
@@ -538,7 +538,7 @@ mod tests {
         let pool = fresh_test_pool().await;
         assign_app(&pool, "secret.exe", "hidden").await.unwrap();
         assign_app(&pool, "Signal", "private").await.unwrap();
-        crate::repo::site_rules::set(&pool, "bank.example", "private")
+        crate::repo::classification::site_rules::set(&pool, "bank.example", "private")
             .await
             .unwrap();
         add(
@@ -604,7 +604,7 @@ mod tests {
     #[tokio::test]
     async fn categories_follow_website_rules_and_unclassified_is_other() {
         let pool = fresh_test_pool().await;
-        crate::repo::site_rules::set(&pool, "video.example", "video")
+        crate::repo::classification::site_rules::set(&pool, "video.example", "video")
             .await
             .unwrap();
         let host = Some("video.example");

@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
-use crate::repo::app_groups;
-use crate::repo::categories::{self, PRIVATE_CATEGORY_ID};
+use crate::repo::classification::app_groups;
+use crate::repo::classification::categories::{self, PRIVATE_CATEGORY_ID};
 use crate::storage::DbPool;
 
 /// An app and its category, as a plugin gets it.

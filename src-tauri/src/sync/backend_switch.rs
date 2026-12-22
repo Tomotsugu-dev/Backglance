@@ -8,8 +8,8 @@ use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::repo::outbox::enqueue_every_file;
 use crate::repo::settings;
+use crate::repo::sync::outbox::enqueue_every_file;
 use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::cloud::webdav::account_hash::{account_hash, server_host};
 use crate::sync::local_key::{aes_encrypt, derive_master_key};

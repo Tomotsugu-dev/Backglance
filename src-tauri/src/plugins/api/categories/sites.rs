@@ -6,8 +6,8 @@ use serde_json::Value;
 
 use crate::capture::browser_url::host_for_stats;
 use crate::error::{Error, Result};
-use crate::repo::categories::PRIVATE_CATEGORY_ID;
-use crate::repo::site_rules;
+use crate::repo::classification::categories::PRIVATE_CATEGORY_ID;
+use crate::repo::classification::site_rules;
 use crate::storage::DbPool;
 
 /// A website and the rule it uses, as a plugin gets it.
@@ -158,7 +158,7 @@ mod tests {
     #[tokio::test]
     async fn list_leaves_out_websites_private_in_one_browser() {
         let pool = fresh_test_pool().await;
-        crate::repo::app_groups::ensure_group(&pool, "Firefox")
+        crate::repo::classification::app_groups::ensure_group(&pool, "Firefox")
             .await
             .unwrap();
         visit(&pool, "bank.example", 600).await;

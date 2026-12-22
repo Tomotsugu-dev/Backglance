@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::repo::{categories, super_categories};
+use crate::repo::classification::{categories, super_categories};
 use crate::storage::DbPool;
 
 /// A category as a plugin gets it: its id, name, color, icon and super-category.

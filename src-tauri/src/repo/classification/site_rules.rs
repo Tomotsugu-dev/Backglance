@@ -17,9 +17,9 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde::Serialize;
 
 use crate::error::{Error, Result};
-use crate::repo::categories::PRIVATE_CATEGORY_ID;
-use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
-use crate::repo::sql::matching_rule_host_sql;
+use crate::repo::classification::categories::PRIVATE_CATEGORY_ID;
+use crate::repo::classification::sql::matching_rule_host_sql;
+use crate::repo::sync::outbox::{enqueue, OutboxEntity, OutboxOp};
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 
 /// One row of the website classification page.
@@ -685,7 +685,7 @@ mod tests {
 
     /// 今天在 `app` 里看了 `secs` 秒。应用组跟采集时一样建好。
     async fn visit_in(pool: &DbPool, app: &str, host: &str, secs: i64) {
-        crate::repo::app_groups::ensure_group(pool, app)
+        crate::repo::classification::app_groups::ensure_group(pool, app)
             .await
             .unwrap();
         insert_visit(pool, TODAY, app, Some(host), secs).await;
@@ -706,7 +706,7 @@ mod tests {
         let pool = fresh_test_pool().await;
         visit_in(&pool, "firefox.exe", "bilibili.com", 600).await;
         visit_in(&pool, "firefox.exe", "live.bilibili.com", 600).await;
-        crate::repo::app_groups::rename(&pool, "Firefox", "火狐")
+        crate::repo::classification::app_groups::rename(&pool, "Firefox", "火狐")
             .await
             .unwrap();
         for host in ["bilibili.com", "unseen.example"] {
@@ -818,7 +818,7 @@ mod tests {
         visit_in(&pool, "chrome.exe", "google.com", 900).await;
         visit_in(&pool, "Google Chrome", "github.com", 300).await;
         for app in ["Code", "Safari"] {
-            crate::repo::app_groups::ensure_group(&pool, app)
+            crate::repo::classification::app_groups::ensure_group(&pool, app)
                 .await
                 .unwrap();
         }
@@ -913,14 +913,14 @@ mod tests {
         visit(&pool, TODAY, "github.com", 600, false).await;
         set(&pool, "github.com", "code").await.unwrap();
 
-        crate::repo::categories::delete(&pool, "code")
+        crate::repo::classification::categories::delete(&pool, "code")
             .await
             .unwrap();
 
         let (_, _, deleted) = stored(&pool, "github.com").await.unwrap();
         assert!(deleted.is_some());
         assert_eq!(rule_outbox_count(&pool).await, 2);
-        crate::repo::categories::delete(&pool, "code")
+        crate::repo::classification::categories::delete(&pool, "code")
             .await
             .unwrap();
         assert_eq!(rule_outbox_count(&pool).await, 2);
@@ -948,9 +948,11 @@ mod tests {
         assert_eq!(stored(&pool, "github.com").await.unwrap(), before);
         assert!(remove(&pool, "github.com").await.is_err());
         assert_eq!(stored(&pool, "github.com").await.unwrap(), before);
-        assert!(crate::repo::categories::delete(&pool, "code")
-            .await
-            .is_err());
+        assert!(
+            crate::repo::classification::categories::delete(&pool, "code")
+                .await
+                .is_err()
+        );
         assert_eq!(stored(&pool, "github.com").await.unwrap(), before);
         assert_eq!(rule_outbox_count(&pool).await, 1);
         let category_is_live: bool = pool

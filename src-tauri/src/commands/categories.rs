@@ -1,6 +1,6 @@
 //! 应用分类相关 Tauri 命令——给前端「分类」页面用。
 //!
-//! 命令薄壳：参数 / 返回值校验由 [`crate::repo::categories`] 层做。
+//! 命令薄壳：参数 / 返回值校验由 [`crate::repo::classification::categories`] 层做。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use tauri::State;
 use crate::capture::CaptureService;
 use crate::memory::MemoryHandle;
 use crate::privacy::{self, purge_private_after_change};
-use crate::repo::categories::{
+use crate::repo::classification::categories::{
     self, Category, CategoryInput, CategoryPatch, UnclassifiedApp, PRIVATE_CATEGORY_ID,
 };
 use crate::repo::purge::{self, DataCount, PurgeReport, PurgeTarget};

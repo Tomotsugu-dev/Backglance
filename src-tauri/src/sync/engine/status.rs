@@ -5,7 +5,7 @@ use serde::Serialize;
 use super::encryption::EncryptionStatus;
 use super::Inner;
 use crate::error::Error;
-use crate::repo::sync_versions::UpdateRequired;
+use crate::repo::sync::sync_versions::UpdateRequired;
 use crate::sync::cloud::FailureKind;
 
 /// What the Devices page shows about sync. Returned by `sync_status`.

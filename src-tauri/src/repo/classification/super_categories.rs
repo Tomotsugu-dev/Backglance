@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use rusqlite::Connection;
 
 use crate::error::{Error, Result};
-use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
+use crate::repo::sync::outbox::{enqueue, OutboxEntity, OutboxOp};
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
