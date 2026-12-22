@@ -365,6 +365,12 @@
   word-break: break-word;
 }
 
+.syncErrorDetail {
+  margin-top: calc(4px * var(--density));
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  opacity: 0.8;
+}
+
 /* —— "改凭证" 内嵌文字链：已配置但未登录态用 —— */
 .editCredsLink {
   align-self: flex-start;

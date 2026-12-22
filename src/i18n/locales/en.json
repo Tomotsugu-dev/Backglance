@@ -1678,6 +1678,12 @@
       "accountExpired": "The cloud account has expired. Renew it, and sync will continue on its own.",
       "serverBusy": "The cloud is limiting access: too many requests in a short time, or the service is briefly unavailable. Sync will continue on its own after a while.",
       "transient": "Sync hit a transient error; retrying automatically…",
+      "detail": {
+        "network": "Cannot reach the server, or it timed out",
+        "unreadable": "The server sent a reply that cannot be read",
+        "local": "Reading or writing data on this device failed",
+        "other": "Other error"
+      },
       "syncKeyUnreadable": "The saved sync key on this device is no longer valid, so sync is paused. Re-enter your passphrase under End-to-end encryption.",
       "updateRequired": "Sync is paused: \"{{device}}\" runs Backglance {{version}}. Update this device to {{version}} or later."
     },
