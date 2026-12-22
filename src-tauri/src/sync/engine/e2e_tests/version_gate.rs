@@ -33,7 +33,7 @@ async fn set_version_file(
 /// 它的版本号和本机一样以后，本机自动恢复，等着的文件照常合并（ADR-0024）。
 #[tokio::test]
 async fn a_newer_peer_stops_sync_until_the_versions_match() {
-    use crate::repo::sync_versions::UpdateRequired;
+    use crate::repo::sync::sync_versions::UpdateRequired;
     use crate::sync::payload::SYNC_VERSION;
 
     let drive = Arc::new(InMemoryDriveStore::new());
@@ -180,7 +180,7 @@ async fn a_version_file_that_fails_to_merge_stops_merging_for_the_round() {
     let a = make_device("device-a", drive.clone()).await;
     let b = make_device("device-b", drive.clone()).await;
     insert_sealed(&a, "Code", Local::now(), 60).await;
-    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -224,7 +224,7 @@ async fn a_busy_version_file_stops_every_stream_for_the_round() {
     let dav = Arc::new(FakeDav::new());
     let a = make_webdav_device("webdav-a", dav.clone()).await;
     let b = make_webdav_device("webdav-b", dav.clone()).await;
-    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -248,7 +248,7 @@ async fn a_missing_version_file_does_not_stop_merging() {
     let dav = Arc::new(FakeDav::new());
     let a = make_webdav_device("webdav-a", dav.clone()).await;
     let b = make_webdav_device("webdav-b", dav.clone()).await;
-    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -260,7 +260,7 @@ async fn a_missing_version_file_does_not_stop_merging() {
 }
 
 async fn register_self(dev: &TestDevice) {
-    crate::repo::devices::upsert_self(
+    crate::repo::sync::devices::upsert_self(
         &dev.pool,
         dev.self_id.clone(),
         dev.self_id.clone(),
@@ -300,7 +300,7 @@ async fn exercise_version_read_after_upgrade(a: &TestDevice, b: &TestDevice) {
     forget_versions_like_0_13(b).await;
 
     b.engine.sync_now().await.unwrap();
-    let a_card = crate::repo::devices::list_all(&b.pool)
+    let a_card = crate::repo::sync::devices::list_all(&b.pool)
         .await
         .unwrap()
         .into_iter()

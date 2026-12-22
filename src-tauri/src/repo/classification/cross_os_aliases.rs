@@ -3,7 +3,7 @@
 //! default, so stats show several apps. This module keeps a process name →
 //! canonical name table so every name of an app lands in the same group.
 //!
-//! Data lives in `src-tauri/data/cross_os_app_aliases.json`, hand-maintained
+//! Data lives in `data/cross_os_app_aliases.json`, hand-maintained
 //! and compiled into the binary.
 //!
 //! Two entry points:
@@ -18,12 +18,12 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use crate::error::Result;
-use crate::repo::categories::PRIVATE_CATEGORY_ID;
-use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
-use crate::repo::site_rules::move_browser_rules;
+use crate::repo::classification::categories::PRIVATE_CATEGORY_ID;
+use crate::repo::classification::site_rules::move_browser_rules;
+use crate::repo::sync::outbox::{enqueue, OutboxEntity, OutboxOp};
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 
-const ALIASES_JSON: &str = include_str!("../../data/cross_os_app_aliases.json");
+const ALIASES_JSON: &str = include_str!("data/cross_os_app_aliases.json");
 
 #[derive(Deserialize)]
 struct RawAliases {
@@ -270,7 +270,9 @@ mod tests {
         assert_eq!(lookup_canonical("thunderbird-default"), Some("Thunderbird"));
         // 分类按 canonical 查，所以 Linux 类名进了别名表就会用上已有的内置分类
         assert_eq!(
-            crate::repo::builtin_categories::match_builtin_category("Google Chrome"),
+            crate::repo::classification::builtin_categories::match_builtin_category(
+                "Google Chrome"
+            ),
             Some("browse")
         );
     }
@@ -293,7 +295,7 @@ mod tests {
         ] {
             assert_eq!(lookup_canonical(raw), Some(canonical), "{raw}");
             assert_eq!(
-                crate::repo::builtin_categories::match_builtin_category(canonical),
+                crate::repo::classification::builtin_categories::match_builtin_category(canonical),
                 Some("browse"),
                 "canonical {canonical} must match browse"
             );
@@ -434,9 +436,14 @@ mod tests {
         let pool = fresh_test_pool().await;
         seed_group(&pool, "chrome.exe", Some("browse")).await;
         seed_member(&pool, "chrome.exe", "chrome.exe").await;
-        crate::repo::site_rules::set_for_browser(&pool, "bank.example", "chrome.exe", "private")
-            .await
-            .unwrap();
+        crate::repo::classification::site_rules::set_for_browser(
+            &pool,
+            "bank.example",
+            "chrome.exe",
+            "private",
+        )
+        .await
+        .unwrap();
 
         assert_eq!(pair_existing(&pool).await.unwrap(), 1);
 
@@ -444,10 +451,13 @@ mod tests {
             group_id_of_member(&pool, "chrome.exe").await.as_deref(),
             Some("Google Chrome")
         );
-        let private =
-            crate::repo::categories::is_private(&pool, "chrome.exe", Some("bank.example"))
-                .await
-                .unwrap();
+        let private = crate::repo::classification::categories::is_private(
+            &pool,
+            "chrome.exe",
+            Some("bank.example"),
+        )
+        .await
+        .unwrap();
         assert!(private);
     }
 
@@ -459,7 +469,7 @@ mod tests {
         seed_group(pool, "Google Chrome", Some("browse")).await;
         seed_member(pool, "Google Chrome", "Google Chrome").await;
         seed_member(pool, "chrome.exe", "Google Chrome").await;
-        crate::repo::app_groups::unmerge(pool, "chrome.exe")
+        crate::repo::classification::app_groups::unmerge(pool, "chrome.exe")
             .await
             .unwrap();
     }
@@ -490,19 +500,32 @@ mod tests {
         let pool = fresh_test_pool().await;
         seed_chrome_split_by_user(&pool).await;
         let split = group_id_of_member(&pool, "chrome.exe").await.unwrap();
-        crate::repo::site_rules::set_for_browser(&pool, "bank.example", &split, "private")
-            .await
-            .unwrap();
-        crate::repo::site_rules::set_for_browser(&pool, "bank.example", "Google Chrome", "code")
-            .await
-            .unwrap();
+        crate::repo::classification::site_rules::set_for_browser(
+            &pool,
+            "bank.example",
+            &split,
+            "private",
+        )
+        .await
+        .unwrap();
+        crate::repo::classification::site_rules::set_for_browser(
+            &pool,
+            "bank.example",
+            "Google Chrome",
+            "code",
+        )
+        .await
+        .unwrap();
 
         pair_existing(&pool).await.unwrap();
 
-        let private =
-            crate::repo::categories::is_private(&pool, "chrome.exe", Some("bank.example"))
-                .await
-                .unwrap();
+        let private = crate::repo::classification::categories::is_private(
+            &pool,
+            "chrome.exe",
+            Some("bank.example"),
+        )
+        .await
+        .unwrap();
         assert!(private, "chrome.exe 上的隐私网站不能因为重启失效");
     }
 
@@ -513,16 +536,24 @@ mod tests {
         let pool = fresh_test_pool().await;
         seed_chrome_split_by_user(&pool).await;
         let split = group_id_of_member(&pool, "chrome.exe").await.unwrap();
-        crate::repo::site_rules::set_for_browser(&pool, "bank.example", &split, "private")
-            .await
-            .unwrap();
+        crate::repo::classification::site_rules::set_for_browser(
+            &pool,
+            "bank.example",
+            &split,
+            "private",
+        )
+        .await
+        .unwrap();
 
         pair_existing(&pool).await.unwrap();
 
-        let private =
-            crate::repo::categories::is_private(&pool, "Google Chrome", Some("bank.example"))
-                .await
-                .unwrap();
+        let private = crate::repo::classification::categories::is_private(
+            &pool,
+            "Google Chrome",
+            Some("bank.example"),
+        )
+        .await
+        .unwrap();
         assert!(!private, "隐私不能扩大到用户没设过的 Google Chrome");
     }
 
@@ -545,7 +576,7 @@ mod tests {
 
     /// Returns the effective category ID for `process_name` using the same classification path as capture.
     async fn category_of(pool: &DbPool, process_name: &str) -> Option<String> {
-        crate::repo::categories::classify(pool, process_name, None)
+        crate::repo::classification::categories::classify(pool, process_name, None)
             .await
             .unwrap()
             .map(|c| c.id)

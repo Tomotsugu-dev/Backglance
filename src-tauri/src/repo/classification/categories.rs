@@ -12,11 +12,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use crate::error::{Error, Result};
-use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
-use crate::repo::sql::{
+use crate::repo::classification::sql::{
     from_stats_category_sql, matching_rule_host_sql, FROM_ACTIVITY_GROUP_CATEGORY,
     FROM_MEMBER_GROUP,
 };
+use crate::repo::sync::outbox::{enqueue, OutboxEntity, OutboxOp};
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 
 /// A `categories` row plus the process names currently classified under it.
@@ -481,13 +481,14 @@ pub async fn assign_app(pool: &DbPool, process_name: &str, category_id: &str) ->
     if c.is_empty() {
         return Err(Error::InvalidInput("category id must not be empty"));
     }
-    crate::repo::app_groups::assign_category_for_process(pool, &p, Some(c)).await
+    crate::repo::classification::app_groups::assign_category_for_process(pool, &p, Some(c)).await
 }
 
 /// Unassigns an app's category by marking its group as user-uncategorized
-/// (see [`crate::repo::app_groups::UNCATEGORIZED_BY_USER`]).
+/// (see [`crate::repo::classification::app_groups::UNCATEGORIZED_BY_USER`]).
 pub async fn unassign_app(pool: &DbPool, process_name: &str) -> Result<()> {
-    crate::repo::app_groups::assign_category_for_process(pool, process_name, None).await
+    crate::repo::classification::app_groups::assign_category_for_process(pool, process_name, None)
+        .await
 }
 
 /// Lists process names active in the last `days_back` days that belong to no
@@ -1456,7 +1457,7 @@ mod tests {
         assign_app(&pool, "Code", "code").await.unwrap();
         assign_app(&pool, "Chrome", "browse").await.unwrap();
         assign_app(&pool, "Secret", "hidden").await.unwrap();
-        crate::repo::site_rules::set(&pool, "youtube.com", "talk")
+        crate::repo::classification::site_rules::set(&pool, "youtube.com", "talk")
             .await
             .unwrap();
         let of = |app: &'static str, host: Option<&'static str>| {
@@ -1489,7 +1490,7 @@ mod tests {
     async fn private_app_wins_over_any_site_rule() {
         let pool = fresh_test_pool().await;
         assign_app(&pool, "Tor", "private").await.unwrap();
-        crate::repo::site_rules::set(&pool, "youtube.com", "talk")
+        crate::repo::classification::site_rules::set(&pool, "youtube.com", "talk")
             .await
             .unwrap();
         assert_eq!(
@@ -1503,7 +1504,7 @@ mod tests {
     async fn private_site_wins_over_a_hidden_app() {
         let pool = fresh_test_pool().await;
         assign_app(&pool, "Chrome", "hidden").await.unwrap();
-        crate::repo::site_rules::set(&pool, "google.com", "private")
+        crate::repo::classification::site_rules::set(&pool, "google.com", "private")
             .await
             .unwrap();
         assert_eq!(
@@ -1517,7 +1518,7 @@ mod tests {
     async fn hidden_app_wins_over_other_site_rules() {
         let pool = fresh_test_pool().await;
         assign_app(&pool, "Chrome", "hidden").await.unwrap();
-        crate::repo::site_rules::set(&pool, "youtube.com", "talk")
+        crate::repo::classification::site_rules::set(&pool, "youtube.com", "talk")
             .await
             .unwrap();
         assert_eq!(
@@ -1531,7 +1532,7 @@ mod tests {
     async fn site_rule_wins_over_the_app_category() {
         let pool = fresh_test_pool().await;
         assign_app(&pool, "Chrome", "browse").await.unwrap();
-        crate::repo::site_rules::set(&pool, "youtube.com", "talk")
+        crate::repo::classification::site_rules::set(&pool, "youtube.com", "talk")
             .await
             .unwrap();
         assert_eq!(
@@ -1547,9 +1548,11 @@ mod tests {
             assign_app(&pool, app, "browse").await.unwrap();
         }
         for (host, browser, category) in rules {
-            crate::repo::site_rules::set_for_browser(&pool, host, browser, category)
-                .await
-                .unwrap();
+            crate::repo::classification::site_rules::set_for_browser(
+                &pool, host, browser, category,
+            )
+            .await
+            .unwrap();
         }
         pool
     }

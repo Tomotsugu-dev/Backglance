@@ -8,7 +8,7 @@ use super::fixtures::{
     count_for_device, gets_since, insert_sealed, make_device, make_webdav_device,
     publish_version_file, TestDevice,
 };
-use crate::repo::sync_cursor;
+use crate::repo::sync::sync_cursor;
 use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::cloud::drive::{DriveClient, InMemoryDriveStore};
 use crate::sync::cloud::webdav::{save_test_credentials, Call, FakeDav, WebDavClient};
@@ -35,7 +35,7 @@ async fn stored_site_rule(pool: &DbPool, host: &str) -> (String, Option<String>)
 }
 
 async fn exercise_site_rule_changes(a: &TestDevice, b: &TestDevice) {
-    use crate::repo::site_rules;
+    use crate::repo::classification::site_rules;
     site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
@@ -71,7 +71,7 @@ async fn exercise_site_rule_changes(a: &TestDevice, b: &TestDevice) {
         ("code".into(), None)
     );
 
-    crate::repo::categories::delete(&a.pool, "code")
+    crate::repo::classification::categories::delete(&a.pool, "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -103,7 +103,7 @@ async fn site_rules_keep_reserved_scopes_when_pushed_by_another_device() {
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive.clone()).await;
     let b = make_device("device-b", drive.clone()).await;
-    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
     a.pool.0.call(|conn| {
@@ -115,7 +115,7 @@ async fn site_rules_keep_reserved_scopes_when_pushed_by_another_device() {
     }).await.unwrap();
     a.engine.sync_now().await.unwrap();
     b.engine.sync_now().await.unwrap();
-    crate::repo::site_rules::set(&b.pool, "other.example", "video")
+    crate::repo::classification::site_rules::set(&b.pool, "other.example", "video")
         .await
         .unwrap();
     b.engine.sync_now().await.unwrap();
@@ -458,7 +458,7 @@ async fn site_rules_empty_webdav_stream_remembers_the_manifest_until_rules_arriv
     b.engine.sync_now().await.unwrap();
     assert_eq!(&dav.calls().await[before..], &[Call::Propfind("".into())]);
 
-    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -483,7 +483,7 @@ async fn site_rules_first_pull_on_webdav_uses_its_own_bookmark_and_retries() {
     let b = make_webdav_device("device-b", dav.clone()).await;
     publish_version_file(&b).await;
     insert_sealed(&a, "Code", Local::now(), 30).await;
-    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -566,11 +566,11 @@ async fn site_rules_pull_retries_older_peer_after_a_manifest_download_failure() 
     let a = make_webdav_device("device-a", dav.clone()).await;
     let c = make_webdav_device("device-c", dav.clone()).await;
     let b = make_webdav_device("device-b", dav.clone()).await;
-    crate::repo::site_rules::set(&a.pool, "older.example", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "older.example", "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
-    crate::repo::site_rules::set(&c.pool, "newer.example", "video")
+    crate::repo::classification::site_rules::set(&c.pool, "newer.example", "video")
         .await
         .unwrap();
     c.engine.sync_now().await.unwrap();
@@ -614,7 +614,7 @@ async fn site_rules_pull_cursors_are_separate_when_switching_back_to_drive() {
 
     let dav = Arc::new(FakeDav::new());
     let a = make_webdav_device("device-a", dav.clone()).await;
-    crate::repo::site_rules::set(&a.pool, "webdav.example", "video")
+    crate::repo::classification::site_rules::set(&a.pool, "webdav.example", "video")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use chrono::Local;
 
 use super::fixtures::{count_for_device, insert_sealed, make_device};
-use crate::repo::sync_cursor;
+use crate::repo::sync::sync_cursor;
 use crate::storage::SqliteResultExt;
 use crate::sync::cloud::drive::{DriveClient, InMemoryDriveStore};
 use crate::sync::cloud::CloudBackend;
@@ -25,7 +25,7 @@ async fn pull_purges_private_data_after_merging_groups() {
     b.engine.sync_now().await.unwrap();
     assert_eq!(count_for_device(&b, "device-a").await, 1);
 
-    crate::repo::categories::assign_app(&a.pool, "Tor", "private")
+    crate::repo::classification::categories::assign_app(&a.pool, "Tor", "private")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -47,7 +47,7 @@ async fn pull_purges_private_data_after_merging_only_app_groups() {
     insert_sealed(&b, "Code", captured, 30).await;
     // A 先建好 Tor 的分组和成员。updated_at 是秒级、合并用严格 `>`：把分组的时间拨回过去，
     // 后面改分类时就不会和它落在同一秒
-    crate::repo::app_groups::ensure_group(&a.pool, "Tor")
+    crate::repo::classification::app_groups::ensure_group(&a.pool, "Tor")
         .await
         .unwrap();
     a.pool
@@ -66,7 +66,7 @@ async fn pull_purges_private_data_after_merging_only_app_groups() {
     b.engine.sync_now().await.unwrap();
     assert_eq!(count_for_device(&b, "device-a").await, 1);
 
-    crate::repo::categories::assign_app(&a.pool, "Tor", "private")
+    crate::repo::classification::categories::assign_app(&a.pool, "Tor", "private")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -116,7 +116,7 @@ async fn pull_purges_private_data_after_merging_only_site_rules() {
         .unwrap();
     insert_sealed(&b, "Code", captured, 30).await;
 
-    crate::repo::site_rules::set(&a.pool, "example.com", "private")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "private")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -154,7 +154,7 @@ async fn pull_deletes_private_data_when_the_memory_db_is_off() {
     b.engine.sync_now().await.unwrap();
     assert_eq!(count_for_device(&b, "device-a").await, 1);
 
-    crate::repo::categories::assign_app(&a.pool, "Tor", "private")
+    crate::repo::classification::categories::assign_app(&a.pool, "Tor", "private")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -189,7 +189,7 @@ async fn pull_deletes_private_data_when_the_migration_fails_during_the_round() {
         )),
         "device-b".into(),
     ));
-    crate::repo::categories::assign_app(&a.pool, "Tor", "private")
+    crate::repo::classification::categories::assign_app(&a.pool, "Tor", "private")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -217,7 +217,7 @@ async fn private_app_data_is_deleted_on_every_device() {
     b.engine.sync_now().await.unwrap();
     assert_eq!(count_for_device(&b, "device-a").await, 2);
 
-    crate::repo::categories::assign_app(&a.pool, "Tor", "private")
+    crate::repo::classification::categories::assign_app(&a.pool, "Tor", "private")
         .await
         .unwrap();
     let (tx, _rx) = tokio::sync::mpsc::channel(8);

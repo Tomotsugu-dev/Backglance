@@ -265,7 +265,7 @@ async fn clear_data_keeps_other_devices_groups() {
     // 两台都用过 Code：各自建了分组和成员
     let captured = Local::now();
     for dev in [&a, &b] {
-        crate::repo::app_groups::ensure_group(&dev.pool, "Code")
+        crate::repo::classification::app_groups::ensure_group(&dev.pool, "Code")
             .await
             .unwrap();
         insert_sealed(dev, "Code", captured, 30).await;

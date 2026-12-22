@@ -308,7 +308,7 @@ async fn enqueue_memory_day(dev: &TestDevice, day: &str) {
     dev.pool
         .0
         .call(move |conn| {
-            use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
+            use crate::repo::sync::outbox::{enqueue, OutboxEntity, OutboxOp};
             enqueue(conn, OutboxOp::Upsert, OutboxEntity::Memory, &day, &payload).db()
         })
         .await

@@ -1,7 +1,7 @@
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
+use crate::repo::sync::outbox::{enqueue, OutboxEntity, OutboxOp};
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 use crate::sync::payload::SYNC_VERSION;
 

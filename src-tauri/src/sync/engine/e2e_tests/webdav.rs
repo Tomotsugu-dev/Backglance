@@ -10,7 +10,7 @@ use super::fixtures::{
     count_for_device, enable_ai_summaries_sync, gets_since, insert_sealed, make_device,
     make_webdav_device, publish_version_file, sum_secs_for_device, webdav_day_file, TestDevice,
 };
-use crate::repo::sync_cursor;
+use crate::repo::sync::sync_cursor;
 use crate::storage::SqliteResultExt;
 use crate::sync::backend_switch::{switch_backend, NewBackend};
 use crate::sync::cloud::drive::InMemoryDriveStore;
@@ -319,7 +319,7 @@ async fn switching_to_webdav_uploads_this_devices_history() {
     let yesterday = today - Duration::days(1);
     insert_sealed(&a, "Code", yesterday, 30).await;
     insert_sealed(&a, "Code", today, 30).await;
-    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();

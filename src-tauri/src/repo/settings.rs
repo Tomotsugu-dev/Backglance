@@ -392,7 +392,7 @@ pub async fn load(pool: &DbPool) -> Result<Settings> {
     // Saving the updated `Settings` drops the unknown field, so this runs once.
     if !parse_failed {
         if let Some(excluded) = old_excluded_categories(&data) {
-            let category_ids: Vec<String> = super::categories::list(pool)
+            let category_ids: Vec<String> = super::classification::categories::list(pool)
                 .await?
                 .into_iter()
                 .map(|c| c.id)
@@ -1341,7 +1341,7 @@ mod tests {
     #[tokio::test]
     async fn old_category_filter_becomes_the_auto_profile() {
         let pool = fresh_test_pool().await;
-        let ids: Vec<String> = crate::repo::categories::list(&pool)
+        let ids: Vec<String> = crate::repo::classification::categories::list(&pool)
             .await
             .unwrap()
             .into_iter()

@@ -12,7 +12,7 @@ use super::fixtures::{
     make_webdav_device, outbox_count, outbox_entities, publish_version_file, webdav_day_file,
     TestDevice,
 };
-use crate::repo::sync_cursor;
+use crate::repo::sync::sync_cursor;
 use crate::storage::SqliteResultExt;
 use crate::sync::cloud::drive::{DriveClient, InMemoryDriveStore};
 use crate::sync::cloud::webdav::FakeDav;

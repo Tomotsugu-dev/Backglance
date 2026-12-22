@@ -8,9 +8,9 @@ use tauri::State;
 use crate::capture::CaptureService;
 use crate::memory::MemoryHandle;
 use crate::privacy::{purge_private_after_change, purge_with_sync_paused};
-use crate::repo::categories::PRIVATE_CATEGORY_ID;
+use crate::repo::classification::categories::PRIVATE_CATEGORY_ID;
+use crate::repo::classification::site_rules::{self, SiteBrowser, SiteRow};
 use crate::repo::purge::PurgeTarget;
-use crate::repo::site_rules::{self, SiteBrowser, SiteRow};
 use crate::storage::DbPool;
 use crate::sync::engine::SyncEngine;
 

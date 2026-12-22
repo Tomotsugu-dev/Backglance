@@ -10,7 +10,7 @@ use crate::capture::{FocusChange, FocusedWindow};
 use crate::error::Result;
 use crate::plugins::api::categories::{CategoryRef, SuperCategoryRef};
 use crate::plugins::api::has_permission;
-use crate::repo::categories::{self, FocusCategory};
+use crate::repo::classification::categories::{self, FocusCategory};
 use crate::repo::plugins::{self as repo, Plugin};
 use crate::storage::DbPool;
 

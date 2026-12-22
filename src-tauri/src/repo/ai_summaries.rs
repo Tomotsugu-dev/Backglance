@@ -15,8 +15,8 @@ use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::repo::classification::sql::{from_stats_category_sql, host_rule_with_sql};
 use crate::repo::reports::DeviceFilter;
-use crate::repo::sql::{from_stats_category_sql, host_rule_with_sql};
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 
 /// 单段总结的一行（DB <-> 前端共用）。

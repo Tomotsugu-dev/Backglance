@@ -1,8 +1,8 @@
 //! 从活动记录合成日报单段所需的逐小时时间线。
 
 use crate::error::Result;
+use crate::repo::classification::sql::{from_stats_category_sql, host_rule_with_sql};
 use crate::repo::reports::DeviceFilter;
-use crate::repo::sql::{from_stats_category_sql, host_rule_with_sql};
 use crate::storage::{DbPool, SqliteResultExt};
 
 /// 从 `activities` 表合成段内逐小时的 `(time_label, summary_text)` 列表，

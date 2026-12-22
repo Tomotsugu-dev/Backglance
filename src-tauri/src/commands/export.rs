@@ -15,7 +15,7 @@ use rust_xlsxwriter::{
 use serde::Deserialize;
 use tauri::State;
 
-use crate::repo::sql::{from_stats_category_sql, host_rule_with_sql};
+use crate::repo::classification::sql::{from_stats_category_sql, host_rule_with_sql};
 use crate::storage::{DbPool, SqliteResultExt};
 
 /// 一个单元格。`t` 区分类型:

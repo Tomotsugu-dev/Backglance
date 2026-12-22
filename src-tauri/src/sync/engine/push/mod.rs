@@ -17,7 +17,7 @@ use super::Inner;
 use crate::error::Result;
 use crate::memory::MemoryDb;
 use crate::repo::settings::Settings;
-use crate::repo::{sync_cursor, sync_versions};
+use crate::repo::sync::{sync_cursor, sync_versions};
 use crate::sync::cloud::CloudBackend;
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 use crate::sync::payload::VersionPayload;

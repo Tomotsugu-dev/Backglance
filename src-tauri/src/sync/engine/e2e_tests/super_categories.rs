@@ -7,7 +7,7 @@ use chrono::Local;
 use super::fixtures::{
     count_for_device, insert_sealed, make_device, make_webdav_device, outbox_count, TestDevice,
 };
-use crate::repo::sync_cursor;
+use crate::repo::sync::sync_cursor;
 use crate::storage::SqliteResultExt;
 use crate::sync::cloud::drive::InMemoryDriveStore;
 use crate::sync::cloud::webdav::FakeDav;
@@ -53,8 +53,8 @@ async fn tick() {
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
 }
 
-fn new_super(name: &str) -> crate::repo::super_categories::SuperCategoryInput {
-    crate::repo::super_categories::SuperCategoryInput {
+fn new_super(name: &str) -> crate::repo::classification::super_categories::SuperCategoryInput {
+    crate::repo::classification::super_categories::SuperCategoryInput {
         name: name.into(),
         color: "#123456".into(),
         icon: "Box".into(),
@@ -63,7 +63,7 @@ fn new_super(name: &str) -> crate::repo::super_categories::SuperCategoryInput {
 
 #[tokio::test]
 async fn super_category_create_assign_unassign_syncs_to_peer() {
-    use crate::repo::super_categories as sc;
+    use crate::repo::classification::super_categories as sc;
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive.clone()).await;
     let b = make_device("device-b", drive.clone()).await;
@@ -95,7 +95,7 @@ async fn super_category_create_assign_unassign_syncs_to_peer() {
 
 #[tokio::test]
 async fn super_category_rename_stays_local_and_reorder_syncs() {
-    use crate::repo::super_categories as sc;
+    use crate::repo::classification::super_categories as sc;
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive.clone()).await;
     let b = make_device("device-b", drive.clone()).await;
@@ -143,7 +143,7 @@ async fn super_category_rename_stays_local_and_reorder_syncs() {
 
 #[tokio::test]
 async fn super_category_delete_syncs_and_detaches_children_on_peer() {
-    use crate::repo::super_categories as sc;
+    use crate::repo::classification::super_categories as sc;
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive.clone()).await;
     let b = make_device("device-b", drive.clone()).await;
@@ -185,7 +185,7 @@ async fn super_category_delete_syncs_and_detaches_children_on_peer() {
 /// 老版本对端推的分类文件没有 `superCategoryId`:新设备保留本地归类,不清空。
 #[tokio::test]
 async fn category_file_from_an_old_peer_keeps_local_super_category() {
-    use crate::repo::super_categories as sc;
+    use crate::repo::classification::super_categories as sc;
     let drive = Arc::new(InMemoryDriveStore::new());
     let b = make_device("device-b", drive.clone()).await;
     let sup = sc::create(&b.pool, new_super("甲")).await.unwrap();
@@ -236,7 +236,7 @@ async fn category_file_from_an_old_peer_keeps_local_super_category() {
 /// 旧版本不认识大类文件,Core 游标已经越过它。升级后大类走自己的游标,照样拉得到;
 /// 活动历史不重新下载。
 async fn super_category_skipped_by_an_older_version_arrives(a: &TestDevice, b: &TestDevice) {
-    use crate::repo::super_categories as sc;
+    use crate::repo::classification::super_categories as sc;
     insert_sealed(a, "Code", Local::now(), 30).await;
     let sup = sc::create(&a.pool, new_super("甲")).await.unwrap();
     a.engine.sync_now().await.unwrap();

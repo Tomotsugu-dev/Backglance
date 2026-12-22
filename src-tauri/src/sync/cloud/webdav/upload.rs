@@ -9,7 +9,7 @@ use super::layout::{flat_name_to_path, temporary_upload_path};
 use super::manifest::{manifest_path, Manifest};
 use super::{UploadMethod, WebDavClient, TIME_PRECISION};
 use crate::error::{Error, Result};
-use crate::repo::sync_cursor;
+use crate::repo::sync::sync_cursor;
 
 impl WebDavClient {
     /// Uploads one sync file to this device's own directory and adds it to this

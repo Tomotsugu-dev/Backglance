@@ -8,7 +8,7 @@ use super::fixtures::{
     ai_summary_count, count_for_device, enable_ai_summaries_sync, enqueue_entity, insert_sealed,
     make_device, outbox_count, sum_secs_for_device,
 };
-use crate::repo::sync_cursor;
+use crate::repo::sync::sync_cursor;
 use crate::repo::test_util::DataDirOverride;
 use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::cloud::drive::InMemoryDriveStore;

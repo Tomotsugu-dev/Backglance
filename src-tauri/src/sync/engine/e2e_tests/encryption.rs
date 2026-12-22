@@ -8,7 +8,7 @@ use super::fixtures::{
     ai_summary_count, count_for_device, enable_ai_summaries_sync, insert_sealed, make_device,
     make_webdav_device, webdav_day_file,
 };
-use crate::repo::sync_cursor;
+use crate::repo::sync::sync_cursor;
 use crate::storage::{utc_now_rfc3339, SqliteResultExt};
 use crate::sync::backend_switch::{switch_backend, NewBackend};
 use crate::sync::cloud::drive::InMemoryDriveStore;
