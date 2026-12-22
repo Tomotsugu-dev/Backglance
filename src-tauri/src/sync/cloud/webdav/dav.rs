@@ -276,6 +276,13 @@ impl DavOps for Dav {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::task::JoinHandle;
+
     use super::*;
 
     fn dav(base: &str) -> HttpDav {
@@ -323,5 +330,202 @@ mod tests {
             d.file_path_to_url("").unwrap().as_str(),
             "https://dav.example.com/dav/hindsight/"
         );
+    }
+
+    // ─────────────── 真的发一次请求 ───────────────
+
+    /// 本机服务器收到的一个请求。
+    struct Request {
+        /// 方法和路径，例如 `PUT /dav/hindsight/abc/meta.json`。
+        target: String,
+        /// 请求头，名字都转成小写。
+        headers: HashMap<String, String>,
+        body: Vec<u8>,
+    }
+
+    async fn read_request(sock: &mut TcpStream) -> Request {
+        let mut raw = Vec::new();
+        let head_len = loop {
+            if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break i;
+            }
+            assert_ne!(sock.read_buf(&mut raw).await.unwrap(), 0, "请求头没发完");
+        };
+        let mut body = raw.split_off(head_len + 4);
+        let head = String::from_utf8(raw).unwrap();
+        let mut lines = head.trim_end().lines();
+        let target = lines.next().unwrap().trim_end_matches(" HTTP/1.1").into();
+        let headers: HashMap<String, String> = lines
+            .map(|line| line.split_once(':').unwrap())
+            .map(|(name, value)| (name.to_lowercase(), value.trim().to_string()))
+            .collect();
+        let body_len = headers
+            .get("content-length")
+            .map_or(0, |n| n.parse().unwrap());
+        while body.len() < body_len {
+            assert_ne!(sock.read_buf(&mut body).await.unwrap(), 0, "正文没发完");
+        }
+        Request {
+            target,
+            headers,
+            body,
+        }
+    }
+
+    /// 在本机开一个服务器，只收一个请求，回 `status` 和 `body`，再把收到的请求交出来。
+    /// 它是明文 HTTP，`HttpDav::new` 不收这种地址，所以根目录直接填进去。
+    async fn serve_once(status: &str, body: &[u8]) -> (HttpDav, JoinHandle<Request>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut d = dav("https://dav.example.com/dav/");
+        d.root = Url::parse(&format!("http://{addr}/dav/hindsight/")).unwrap();
+        d.set_credentials("alice".into(), "secret".into());
+
+        let mut reply = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        reply.extend_from_slice(body);
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("5 秒内没有收到请求")
+                .unwrap();
+            let request = read_request(&mut sock).await;
+            sock.write_all(&reply).await.unwrap();
+            request
+        });
+        (d, server)
+    }
+
+    /// 列目录只要一层，要的是修改时间、大小、是不是目录；207 的正文解析成条目。
+    #[tokio::test]
+    async fn propfind_asks_for_one_level_and_reads_the_listing() {
+        let listing = r#"<D:multistatus xmlns:D="DAV:"><D:response>
+            <D:href>/dav/hindsight/manifest.abc.json</D:href>
+            <D:propstat><D:prop><D:getcontentlength>7</D:getcontentlength></D:prop></D:propstat>
+            </D:response></D:multistatus>"#;
+        let (d, server) = serve_once("207 Multi-Status", listing.as_bytes()).await;
+
+        let entries = d.propfind("").await.unwrap();
+
+        assert_eq!(
+            entries,
+            vec![DavEntry {
+                href: "/dav/hindsight/manifest.abc.json".into(),
+                is_dir: false,
+                modified: None,
+                size: Some(7),
+            }]
+        );
+        let request = server.await.unwrap();
+        assert_eq!(request.target, "PROPFIND /dav/hindsight/");
+        assert_eq!(request.headers["depth"], "1");
+        assert_eq!(
+            request.headers["content-type"],
+            "application/xml; charset=utf-8"
+        );
+        let asked = String::from_utf8(request.body).unwrap();
+        for prop in ["getlastmodified", "getcontentlength", "resourcetype"] {
+            assert!(asked.contains(&format!("<D:{prop}/>")), "没有要 {prop}");
+        }
+    }
+
+    /// 下载回来的字节原样交出去，不当文字处理。
+    #[tokio::test]
+    async fn get_returns_the_bytes_untouched() {
+        let content = [0u8, 0xff, b'\r', b'\n', 0x80];
+        let (d, server) = serve_once("200 OK", &content).await;
+
+        assert_eq!(d.get("abc/meta.json").await.unwrap(), content);
+
+        let request = server.await.unwrap();
+        assert_eq!(request.target, "GET /dav/hindsight/abc/meta.json");
+    }
+
+    /// 上传带着用户名和密码，字节原样发出去。
+    #[tokio::test]
+    async fn put_sends_the_bytes_with_the_credentials() {
+        let content = vec![0u8, 0xff, b'\r', b'\n', 0x80];
+        let (d, server) = serve_once("201 Created", b"").await;
+
+        d.put("abc/meta.json", content.clone()).await.unwrap();
+
+        let request = server.await.unwrap();
+        assert_eq!(request.target, "PUT /dav/hindsight/abc/meta.json");
+        assert_eq!(request.body, content);
+        assert_eq!(request.headers["content-type"], "application/octet-stream");
+        // alice:secret 的 base64
+        assert_eq!(request.headers["authorization"], "Basic YWxpY2U6c2VjcmV0");
+    }
+
+    /// 改名的目标写成完整地址，已有的文件直接盖掉。
+    #[tokio::test]
+    async fn mv_sends_the_full_target_address_and_overwrites() {
+        let (d, server) = serve_once("204 No Content", b"").await;
+        let target = d.file_path_to_url("abc/meta.json").unwrap();
+
+        d.mv("abc/.tmp-meta.json", "abc/meta.json").await.unwrap();
+
+        let request = server.await.unwrap();
+        assert_eq!(request.target, "MOVE /dav/hindsight/abc/.tmp-meta.json");
+        assert_eq!(request.headers["destination"], target.as_str());
+        assert_eq!(request.headers["overwrite"], "T");
+    }
+
+    /// 建目录的地址以 `/` 结尾，调用方没写也补上。
+    #[tokio::test]
+    async fn mkcol_address_ends_with_a_slash() {
+        let (d, server) = serve_once("201 Created", b"").await;
+
+        d.mkcol("abc/activities").await.unwrap();
+
+        let request = server.await.unwrap();
+        assert_eq!(request.target, "MKCOL /dav/hindsight/abc/activities/");
+    }
+
+    /// 删目录时结尾的 `/` 要留着：nginx 删不带斜杠的目录回 409。
+    #[tokio::test]
+    async fn delete_keeps_the_trailing_slash_of_a_directory() {
+        let (d, server) = serve_once("204 No Content", b"").await;
+
+        d.delete("abc/").await.unwrap();
+
+        let request = server.await.unwrap();
+        assert_eq!(request.target, "DELETE /dav/hindsight/abc/");
+    }
+
+    /// 要删的东西本来就没有，算删成功；别的失败照样报错。
+    #[tokio::test]
+    async fn delete_accepts_only_a_missing_target() {
+        let (d, server) = serve_once("404 Not Found", b"").await;
+        d.delete("abc/meta.json").await.unwrap();
+        server.await.unwrap();
+
+        let (d, server) = serve_once("403 Forbidden", b"").await;
+        assert!(matches!(
+            d.delete("abc/meta.json").await,
+            Err(Error::WebDavHttp { status: 403, .. })
+        ));
+        server.await.unwrap();
+    }
+
+    /// 服务器拒绝时，错误里带着是哪种请求、状态码和正文：上层靠它们分辨失败的种类。
+    #[tokio::test]
+    async fn a_refused_request_keeps_the_status_and_the_body() {
+        let (d, server) = serve_once("507 Insufficient Storage", b"disk full").await;
+
+        let err = d.put("abc/meta.json", vec![1]).await.unwrap_err();
+
+        server.await.unwrap();
+        match err {
+            Error::WebDavHttp {
+                stage,
+                status,
+                body,
+            } => assert_eq!((stage, status, body.as_str()), ("put", 507, "disk full")),
+            other => panic!("不是 WebDavHttp：{other}"),
+        }
     }
 }

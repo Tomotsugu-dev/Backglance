@@ -301,6 +301,16 @@ mod tests {
         );
     }
 
+    /// 设备 id 是空的路径不算同步文件，日文件和单份文件都一样。
+    #[test]
+    fn path_to_flat_name_rejects_an_empty_device_id() {
+        assert_eq!(
+            path_to_flat_name("/activities/2026/2026-09-20.ndjson"),
+            None
+        );
+        assert_eq!(path_to_flat_name("/categories.json"), None);
+    }
+
     /// 临时名留在同一目录，只改文件名。
     #[test]
     fn temporary_upload_path_stays_in_the_same_directory() {
