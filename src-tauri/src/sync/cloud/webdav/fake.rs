@@ -1,6 +1,6 @@
 //! 内存里的假 WebDAV 服务器，只在测试里用。状态码照真服务器：`put` 到父目录不存在
-//! 的路径是 409，`mkcol` 已存在是 405，`get` 不存在是 404，`delete` 不存在算成功，
-//! `delete` 目录时路径不带尾斜杠是 409（照 nginx）。
+//! 的路径是 409，`mkcol` 已存在是 405，`get`、`delete` 不存在是 404，`delete` 目录时
+//! 路径不带尾斜杠是 409（照 nginx）。
 //! 每次写入推进一个秒级时钟，测试要制造「同一秒」时可以把时钟按住。
 //! 每次调用都记下来，测试据此断言「发了哪些请求、按什么顺序」。
 //! [`FakeDav::without_root`] 是新开的账号：同步根目录还不存在。
@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::Mutex;
 
 use super::dav::DavOps;
-use super::layout::DavEntry;
+use super::propfind::DavEntry;
 use crate::error::{Error, Result};
 
 /// 一次调用，参数是相对路径。
@@ -47,6 +47,10 @@ struct State {
     fail_puts: Option<(u16, String)>,
     /// 设了就让这个目录下的 `GET` 回这个状态码；目录外的（比如根目录的 manifest 文件）照常。
     fail_gets_under: Option<(String, u16)>,
+    /// 设了就让每个 `PROPFIND` 回这个状态码。
+    fail_propfinds: Option<u16>,
+    /// 这些路径在 `PROPFIND` 里不带修改时间。
+    without_modified: BTreeSet<String>,
     calls: Vec<Call>,
 }
 
@@ -74,6 +78,8 @@ impl FakeDav {
                 refuse_move_overwrite: false,
                 fail_puts: None,
                 fail_gets_under: None,
+                fail_propfinds: None,
+                without_modified: BTreeSet::new(),
                 calls: Vec::new(),
             }),
         }
@@ -140,6 +146,17 @@ impl FakeDav {
             failure.map(|(dir, status)| (dir.to_string(), status));
     }
 
+    /// `Some(状态码)` 让之后每个 `PROPFIND` 都这样失败，`None` 恢复正常。
+    pub(crate) async fn fail_propfinds(&self, status: Option<u16>) {
+        self.state.lock().await.fail_propfinds = status;
+    }
+
+    /// 之后 `PROPFIND` 列到这个文件时不给修改时间，像有的服务器那样。
+    pub(crate) async fn drop_modified_time_of(&self, path: &str) {
+        let mut st = self.state.lock().await;
+        st.without_modified.insert(path.to_string());
+    }
+
     pub(crate) async fn calls(&self) -> Vec<Call> {
         self.state.lock().await.calls.clone()
     }
@@ -196,6 +213,9 @@ impl DavOps for FakeDav {
         let dir = dir.trim_matches('/');
         let mut st = self.state.lock().await;
         st.calls.push(Call::Propfind(dir.to_string()));
+        if let Some(status) = st.fail_propfinds {
+            return Err(http_err("propfind", status, dir));
+        }
         if !st.dirs.contains(dir) {
             return Err(http_err("propfind", 404, dir));
         }
@@ -220,7 +240,7 @@ impl DavOps for FakeDav {
                 out.push(DavEntry {
                     href: self.href(p),
                     is_dir: false,
-                    modified: Some(f.modified.clone()),
+                    modified: (!st.without_modified.contains(p)).then(|| f.modified.clone()),
                     size: Some(f.body.len() as u64),
                 });
             }
@@ -300,11 +320,15 @@ impl DavOps for FakeDav {
             return Err(http_err("delete", 409, path));
         }
         // 目录：连同下面的一起删；根目录不删
-        if !path.is_empty() && st.dirs.remove(path) {
-            let under = format!("{path}/");
-            st.dirs.retain(|d| !d.starts_with(&under));
-            st.files.retain(|p, _| !p.starts_with(&under));
+        if path.is_empty() {
+            return Ok(());
         }
+        if !st.dirs.remove(path) {
+            return Err(http_err("delete", 404, path));
+        }
+        let under = format!("{path}/");
+        st.dirs.retain(|d| !d.starts_with(&under));
+        st.files.retain(|p, _| !p.starts_with(&under));
         Ok(())
     }
 }
@@ -386,7 +410,7 @@ mod tests {
         );
     }
 
-    /// MOVE 改名、覆盖；删不存在的东西算成功；按住时钟后两次写入同一秒。
+    /// MOVE 改名、覆盖；删不存在的东西是 404；按住时钟后两次写入同一秒。
     #[tokio::test]
     async fn move_delete_and_held_clock() {
         let dav = FakeDav::new();
@@ -396,7 +420,10 @@ mod tests {
         dav.mv("abc/.tmp-a.json", "abc/a.json").await.unwrap();
         assert_eq!(dav.file("abc/a.json").await.as_deref(), Some(&b"new"[..]));
         assert_eq!(dav.file("abc/.tmp-a.json").await, None);
-        dav.delete("abc/nothing.json").await.unwrap();
+        assert!(matches!(
+            dav.delete("abc/nothing.json").await,
+            Err(Error::WebDavHttp { status: 404, .. })
+        ));
 
         dav.hold_clock(true).await;
         let t1 = dav.seed_file("abc/b.json", b"1").await;

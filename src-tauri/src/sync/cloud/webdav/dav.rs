@@ -7,14 +7,17 @@ use reqwest::header::CONTENT_TYPE;
 use reqwest::Method;
 use url::Url;
 
-use super::layout::{parse_multistatus, DavEntry};
+use super::propfind::{parse_multistatus, DavEntry};
 use crate::error::{Error, Result};
-use crate::sync::cloud::http_client;
+use crate::sync::cloud::{http_client, FailureKind};
 
 /// Name of the sync root directory on the server,
 /// appended to the user-provided base URL.
-pub(crate) const ROOT_DIR: &str = "hindsight/";
+const ROOT_DIR: &str = "hindsight/";
 
+/// The server's raw answers: a failure is an [`Error::WebDavHttp`] with its
+/// status code. [`Dav`] decides what each code means; other modules use only
+/// [`Dav`].
 pub(crate) trait DavOps: Send + Sync {
     /// List the contents of the specified directory (`Depth: 1`).
     /// `""` refers to the root directory. The returned `href` includes the server prefix and percent-encoding; stripping the prefix is the client's responsibility.
@@ -28,8 +31,8 @@ pub(crate) trait DavOps: Send + Sync {
     /// 409 if the parent directory does not exist.
     /// The caller should handle these status codes, just like a real server would.
     fn mkcol(&self, dir: &str) -> impl Future<Output = Result<()>> + Send;
-    /// Delete a file or directory. Succeeds even if the target does not exist.
-    /// 删目录时 `path` 要以 `/` 结尾：nginx 删不带斜杠的目录回 409。
+    /// Delete a file or directory. Returns 404 if it does not exist.
+    /// The `path` of a directory must end with `/`: without it, nginx returns 409.
     fn delete(&self, path: &str) -> impl Future<Output = Result<()>> + Send;
 }
 
@@ -194,18 +197,17 @@ impl DavOps for HttpDav {
 
     async fn delete(&self, path: &str) -> Result<()> {
         let req = self.client.delete(self.file_path_to_url(path)?);
-        match self.send("delete", req).await {
-            Ok(_) => Ok(()),
-            Err(Error::WebDavHttp { status: 404, .. }) => Ok(()),
-            Err(e) => Err(e),
-        }
+        self.send("delete", req).await?;
+        Ok(())
     }
 }
 
-// ─────────────── Dav：生产还是假的 ───────────────
+// ─────────────── Dav ───────────────
 
-/// 生产走 HTTP，测试走假服务器。用枚举不用泛型：`CloudBackend` 里要放一个具体类型，
-/// 端到端测试要让两台设备共用同一个假服务器。
+/// Sends WebDAV requests and interprets the response status codes.
+///
+/// An enum rather than a generic, because `CloudBackend` needs a concrete type and
+/// end-to-end tests share one fake server between two devices.
 pub(crate) enum Dav {
     Http(HttpDav),
     #[cfg(test)]
@@ -221,6 +223,134 @@ impl Dav {
             #[cfg(test)]
             Dav::Fake(_) => {}
         }
+    }
+
+    /// Lists the files in the sync root, excluding subdirectories.
+    /// `None` means the root does not exist yet: no device has uploaded anything.
+    pub(crate) async fn list_root(&self) -> Result<Option<Vec<RootFile>>> {
+        let Some(entries) = none_if_missing(self.propfind("").await)? else {
+            return Ok(None);
+        };
+        let files = entries
+            .into_iter()
+            .filter(|entry| !entry.is_dir)
+            .filter_map(|entry| {
+                Some(RootFile {
+                    // The listing has one level, so the file name is the path
+                    // relative to the sync root.
+                    path: href_to_file_name(&entry.href)?,
+                    modified: entry.modified,
+                })
+            })
+            .collect();
+        Ok(Some(files))
+    }
+
+    /// Reads a whole file. `None` means the server answered that there is no such
+    /// file. A failed connection or a timeout is an error, not `None`.
+    pub(crate) async fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        none_if_missing(self.get(path).await)
+    }
+
+    /// Writes a file and replaces the old one if it exists. Creates the parent
+    /// directories first if they are missing.
+    pub(crate) async fn write(&self, path: &str, content: &[u8]) -> Result<()> {
+        match self.put(path, content.to_vec()).await {
+            // If the initial PUT fails with a 409 (conflict), it means the parent
+            // directories might not exist, so we create them and retry.
+            Err(Error::WebDavHttp { status: 409, .. }) => {
+                self.create_parents(path).await?;
+                self.put(path, content.to_vec()).await
+            }
+            result => result,
+        }
+    }
+
+    /// Renames a file and replaces the target if it exists. Nutstore does not allow
+    /// the replacement and returns an error.
+    pub(crate) async fn rename(&self, from: &str, to: &str) -> Result<()> {
+        self.mv(from, to).await
+    }
+
+    /// Deletes a file. Succeeds even if the file does not exist.
+    pub(crate) async fn delete_file(&self, path: &str) -> Result<()> {
+        none_if_missing(self.delete(path).await).map(|_| ())
+    }
+
+    /// Deletes a directory and its contents. Succeeds even if the directory does
+    /// not exist.
+    pub(crate) async fn delete_dir(&self, dir: &str) -> Result<()> {
+        none_if_missing(self.delete(&format!("{dir}/")).await).map(|_| ())
+    }
+
+    /// Creates parent directories for a given path, starting from the sync root.
+    async fn create_parents(&self, path: &str) -> Result<()> {
+        // The sync root first: on a new account it does not exist yet.
+        self.create_dir("").await?;
+        let parent = path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
+        let mut dir = String::new();
+        for segment in parent.split('/').filter(|s| !s.is_empty()) {
+            dir = if dir.is_empty() {
+                segment.to_string()
+            } else {
+                format!("{dir}/{segment}")
+            };
+            self.create_dir(&dir).await?;
+        }
+        Ok(())
+    }
+
+    async fn create_dir(&self, dir: &str) -> Result<()> {
+        match self.mkcol(dir).await {
+            // If the directory already exists (405), we skip it.
+            Err(Error::WebDavHttp { status: 405, .. }) => Ok(()),
+            result => result,
+        }
+    }
+}
+
+/// Converts a 404 error to `None`. Returns other errors unchanged.
+fn none_if_missing<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(Error::WebDavHttp { status: 404, .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// A file in the sync root.
+pub(crate) struct RootFile {
+    /// Percent-decoded path relative to the sync root.
+    pub path: String,
+    /// The last modified time in RFC3339, or `None` if it is missing or invalid.
+    pub modified: Option<String>,
+}
+
+/// Returns the last segment of an `href`, percent-decoded. Returns `None` if
+/// decoding fails.
+fn href_to_file_name(href: &str) -> Option<String> {
+    let last_segment = href.rsplit('/').next()?;
+    Some(urlencoding::decode(last_segment).ok()?.into_owned())
+}
+
+/// Classifies an error by its WebDAV status code.
+pub(crate) fn failure_kind(e: &Error) -> FailureKind {
+    match e {
+        // WebDAV 401: the user name or app password is wrong or was revoked.
+        // There is no refresh; the user has to enter it again (ADR-0007).
+        Error::WebDavHttp { status: 401, .. } => FailureKind::CredentialInvalid,
+        // 507: the cloud is out of space (ADR-0007 error table).
+        Error::WebDavHttp { status: 507, .. } => FailureKind::OutOfSpace,
+        // An expired Nutstore account answers PUT and DELETE with 403 and
+        // AccountExpired in the body.
+        Error::WebDavHttp {
+            status: 403, body, ..
+        } if body.contains("AccountExpired") => FailureKind::AccountExpired,
+        Error::WebDavHttp {
+            status: 429 | 503, ..
+        } => FailureKind::ServerBusy,
+        // Everything else is retried by the next tick.
+        _ => FailureKind::Transient,
     }
 }
 
@@ -276,7 +406,16 @@ impl DavOps for Dav {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::task::JoinHandle;
+
     use super::*;
+    use crate::sync::cloud::webdav::FakeDav;
 
     fn dav(base: &str) -> HttpDav {
         HttpDav::new(base).unwrap()
@@ -323,5 +462,303 @@ mod tests {
             d.file_path_to_url("").unwrap().as_str(),
             "https://dav.example.com/dav/hindsight/"
         );
+    }
+
+    /// 只取最后一段，再解码；解码出来不是 UTF-8 的是 None。
+    #[test]
+    fn href_to_file_name_takes_the_last_segment() {
+        assert_eq!(
+            href_to_file_name("/dav/hindsight/manifest.abc.json").as_deref(),
+            Some("manifest.abc.json")
+        );
+        assert_eq!(
+            href_to_file_name("https://dav.example.com/dav/hindsight/a%20b.json").as_deref(),
+            Some("a b.json")
+        );
+        assert_eq!(href_to_file_name("/dav/hindsight/%FF.json"), None);
+    }
+
+    /// 列根目录只给文件，路径相对根目录；根目录自己、子目录、子目录里的文件都不在里面。
+    #[tokio::test]
+    async fn list_root_returns_only_the_files_in_the_root() {
+        let fake = FakeDav::new();
+        let modified = fake.seed_file("manifest.abc.json", b"{}").await;
+        fake.seed_file("abc/categories.json", b"[]").await;
+
+        let files = Dav::Fake(Arc::new(fake)).list_root().await.unwrap();
+
+        let listed: Vec<_> = files
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.path, f.modified))
+            .collect();
+        assert_eq!(listed, [("manifest.abc.json".into(), Some(modified))]);
+    }
+
+    /// 服务器在 `href` 前面加什么都不影响结果：用户填的地址里本来就有 `hindsight`、
+    /// 主机名就叫 `hindsight`、反向代理去掉了一段路径。
+    #[tokio::test]
+    async fn list_root_does_not_depend_on_the_server_prefix() {
+        for prefix in [
+            "/dav/hindsight/",
+            "/hindsight/",
+            "/dav/hindsight/hindsight/",
+            "/hindsight/dav/hindsight/",
+            "https://hindsight/dav/hindsight/",
+        ] {
+            let fake = FakeDav::with_prefix(prefix);
+            fake.seed_file("manifest.a b.json", b"{}").await;
+
+            let files = Dav::Fake(Arc::new(fake)).list_root().await.unwrap();
+
+            let paths: Vec<_> = files.unwrap().into_iter().map(|f| f.path).collect();
+            assert_eq!(paths, ["manifest.a b.json"], "前缀 {prefix}");
+        }
+    }
+
+    /// 401 是用户名或密码不对；507 是空间满；403 只有响应体里有 AccountExpired 才是账号
+    /// 过期；429、503 是服务器忙。坚果云限流就回 503，响应体是 BlockedTemporarily。
+    #[test]
+    fn failure_kind_sorts_401_507_403_429_503() {
+        let kind = |status, body: &str| {
+            failure_kind(&Error::WebDavHttp {
+                stage: "put",
+                status,
+                body: body.to_string(),
+            })
+        };
+        assert_eq!(kind(401, ""), FailureKind::CredentialInvalid);
+        assert_eq!(kind(507, ""), FailureKind::OutOfSpace);
+        assert_eq!(
+            kind(403, "<s:exception>AccountExpired</s:exception>"),
+            FailureKind::AccountExpired
+        );
+        assert_eq!(kind(403, ""), FailureKind::Transient);
+        assert_eq!(
+            kind(403, "<s:exception>OperationNotAllowed</s:exception>"),
+            FailureKind::Transient
+        );
+        assert_eq!(kind(429, ""), FailureKind::ServerBusy);
+        assert_eq!(kind(503, ""), FailureKind::ServerBusy);
+        assert_eq!(
+            kind(
+                503,
+                "<s:exception>BlockedTemporarily</s:exception>\
+                 <s:message>Too many requests are received recently</s:message>"
+            ),
+            FailureKind::ServerBusy
+        );
+    }
+
+    // ─────────────── 真的发一次请求 ───────────────
+
+    /// 本机服务器收到的一个请求。
+    struct Request {
+        /// 方法和路径，例如 `PUT /dav/hindsight/abc/meta.json`。
+        target: String,
+        /// 请求头，名字都转成小写。
+        headers: HashMap<String, String>,
+        body: Vec<u8>,
+    }
+
+    async fn read_request(sock: &mut TcpStream) -> Request {
+        let mut raw = Vec::new();
+        let head_len = loop {
+            if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break i;
+            }
+            assert_ne!(sock.read_buf(&mut raw).await.unwrap(), 0, "请求头没发完");
+        };
+        let mut body = raw.split_off(head_len + 4);
+        let head = String::from_utf8(raw).unwrap();
+        let mut lines = head.trim_end().lines();
+        let target = lines.next().unwrap().trim_end_matches(" HTTP/1.1").into();
+        let headers: HashMap<String, String> = lines
+            .map(|line| line.split_once(':').unwrap())
+            .map(|(name, value)| (name.to_lowercase(), value.trim().to_string()))
+            .collect();
+        let body_len = headers
+            .get("content-length")
+            .map_or(0, |n| n.parse().unwrap());
+        while body.len() < body_len {
+            assert_ne!(sock.read_buf(&mut body).await.unwrap(), 0, "正文没发完");
+        }
+        Request {
+            target,
+            headers,
+            body,
+        }
+    }
+
+    /// 在本机开一个服务器，只收一个请求，回 `status` 和 `body`，再把收到的请求交出来。
+    /// 它是明文 HTTP，`HttpDav::new` 不收这种地址，所以根目录直接填进去。
+    async fn serve_once(status: &str, body: &[u8]) -> (HttpDav, JoinHandle<Request>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut d = dav("https://dav.example.com/dav/");
+        d.root = Url::parse(&format!("http://{addr}/dav/hindsight/")).unwrap();
+        d.set_credentials("alice".into(), "secret".into());
+
+        let mut reply = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        reply.extend_from_slice(body);
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("5 秒内没有收到请求")
+                .unwrap();
+            let request = read_request(&mut sock).await;
+            sock.write_all(&reply).await.unwrap();
+            request
+        });
+        (d, server)
+    }
+
+    /// 列目录只要一层，要的是修改时间、大小、是不是目录；207 的正文解析成条目。
+    #[tokio::test]
+    async fn propfind_asks_for_one_level_and_reads_the_listing() {
+        let listing = r#"<D:multistatus xmlns:D="DAV:"><D:response>
+            <D:href>/dav/hindsight/manifest.abc.json</D:href>
+            <D:propstat><D:prop><D:getcontentlength>7</D:getcontentlength></D:prop></D:propstat>
+            </D:response></D:multistatus>"#;
+        let (d, server) = serve_once("207 Multi-Status", listing.as_bytes()).await;
+
+        let entries = d.propfind("").await.unwrap();
+
+        assert_eq!(
+            entries,
+            vec![DavEntry {
+                href: "/dav/hindsight/manifest.abc.json".into(),
+                is_dir: false,
+                modified: None,
+                size: Some(7),
+            }]
+        );
+        let request = server.await.unwrap();
+        assert_eq!(request.target, "PROPFIND /dav/hindsight/");
+        assert_eq!(request.headers["depth"], "1");
+        assert_eq!(
+            request.headers["content-type"],
+            "application/xml; charset=utf-8"
+        );
+        let asked = String::from_utf8(request.body).unwrap();
+        for prop in ["getlastmodified", "getcontentlength", "resourcetype"] {
+            assert!(asked.contains(&format!("<D:{prop}/>")), "没有要 {prop}");
+        }
+    }
+
+    /// 下载回来的字节原样交出去，不当文字处理。
+    #[tokio::test]
+    async fn get_returns_the_bytes_untouched() {
+        let content = [0u8, 0xff, b'\r', b'\n', 0x80];
+        let (d, server) = serve_once("200 OK", &content).await;
+
+        assert_eq!(d.get("abc/meta.json").await.unwrap(), content);
+
+        let request = server.await.unwrap();
+        assert_eq!(request.target, "GET /dav/hindsight/abc/meta.json");
+    }
+
+    /// 上传带着用户名和密码，字节原样发出去。
+    #[tokio::test]
+    async fn put_sends_the_bytes_with_the_credentials() {
+        let content = vec![0u8, 0xff, b'\r', b'\n', 0x80];
+        let (d, server) = serve_once("201 Created", b"").await;
+
+        d.put("abc/meta.json", content.clone()).await.unwrap();
+
+        let request = server.await.unwrap();
+        assert_eq!(request.target, "PUT /dav/hindsight/abc/meta.json");
+        assert_eq!(request.body, content);
+        assert_eq!(request.headers["content-type"], "application/octet-stream");
+        // alice:secret 的 base64
+        assert_eq!(request.headers["authorization"], "Basic YWxpY2U6c2VjcmV0");
+    }
+
+    /// 改名的目标写成完整地址，已有的文件直接盖掉。
+    #[tokio::test]
+    async fn mv_sends_the_full_target_address_and_overwrites() {
+        let (d, server) = serve_once("204 No Content", b"").await;
+        let target = d.file_path_to_url("abc/meta.json").unwrap();
+
+        d.mv("abc/.tmp-meta.json", "abc/meta.json").await.unwrap();
+
+        let request = server.await.unwrap();
+        assert_eq!(request.target, "MOVE /dav/hindsight/abc/.tmp-meta.json");
+        assert_eq!(request.headers["destination"], target.as_str());
+        assert_eq!(request.headers["overwrite"], "T");
+    }
+
+    /// 建目录的地址以 `/` 结尾，调用方没写也补上。
+    #[tokio::test]
+    async fn mkcol_address_ends_with_a_slash() {
+        let (d, server) = serve_once("201 Created", b"").await;
+
+        d.mkcol("abc/activities").await.unwrap();
+
+        let request = server.await.unwrap();
+        assert_eq!(request.target, "MKCOL /dav/hindsight/abc/activities/");
+    }
+
+    /// 删目录时结尾的 `/` 要留着：nginx 删不带斜杠的目录回 409。
+    #[tokio::test]
+    async fn delete_keeps_the_trailing_slash_of_a_directory() {
+        let (d, server) = serve_once("204 No Content", b"").await;
+
+        d.delete("abc/").await.unwrap();
+
+        let request = server.await.unwrap();
+        assert_eq!(request.target, "DELETE /dav/hindsight/abc/");
+    }
+
+    /// 要删的东西本来就没有，算删成功；别的失败照样报错。
+    #[tokio::test]
+    async fn delete_accepts_only_a_missing_target() {
+        let (d, server) = serve_once("404 Not Found", b"").await;
+        Dav::Http(d).delete_file("abc/meta.json").await.unwrap();
+        server.await.unwrap();
+
+        let (d, server) = serve_once("403 Forbidden", b"").await;
+        assert!(matches!(
+            Dav::Http(d).delete_file("abc/meta.json").await,
+            Err(Error::WebDavHttp { status: 403, .. })
+        ));
+        server.await.unwrap();
+    }
+
+    /// 目录已经有了，算建成功；别的失败照样报错，比如空间满的 507 不能被后面的 409 盖住。
+    #[tokio::test]
+    async fn create_dir_accepts_only_an_existing_directory() {
+        let (d, server) = serve_once("405 Method Not Allowed", b"").await;
+        Dav::Http(d).create_dir("abc").await.unwrap();
+        server.await.unwrap();
+
+        let (d, server) = serve_once("507 Insufficient Storage", b"").await;
+        assert!(matches!(
+            Dav::Http(d).create_dir("abc").await,
+            Err(Error::WebDavHttp { status: 507, .. })
+        ));
+        server.await.unwrap();
+    }
+
+    /// 服务器拒绝时，错误里带着是哪种请求、状态码和正文：上层靠它们分辨失败的种类。
+    #[tokio::test]
+    async fn a_refused_request_keeps_the_status_and_the_body() {
+        let (d, server) = serve_once("507 Insufficient Storage", b"disk full").await;
+
+        let err = d.put("abc/meta.json", vec![1]).await.unwrap_err();
+
+        server.await.unwrap();
+        match err {
+            Error::WebDavHttp {
+                stage,
+                status,
+                body,
+            } => assert_eq!((stage, status, body.as_str()), ("put", 507, "disk full")),
+            other => panic!("不是 WebDavHttp：{other}"),
+        }
     }
 }

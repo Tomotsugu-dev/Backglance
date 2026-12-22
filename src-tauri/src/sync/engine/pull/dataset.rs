@@ -89,22 +89,24 @@ impl PullRound<'_> {
         let downloaded = cloud.download(&f.id).await;
         // Ignore 404s when marking version files unread: a deleted version file
         // will keep returning 404 and would otherwise stall sync indefinitely.
-        if let Err(e) = &downloaded {
-            if name.kind == FileKind::Version && !cloud.is_not_found(e) {
-                gate.version_file_failed();
-            }
+        if downloaded.is_err() && name.kind == FileKind::Version {
+            gate.version_file_failed();
         }
         let raw = match downloaded {
-            Ok(b) => b,
+            Ok(Some(b)) => b,
             // In encrypted mode, skip 404s (e.g. concurrent clears or stale
             // manifest entries) and advance past them to avoid retrying forever
             // (ADR-0023).
             // TODO: unencrypted 404s are still retried per ADR-0008, which can
             // loop on stale WebDAV manifest entries; update ADR-0008 before
             // relaxing that case.
-            Err(e) if self.key.is_some() && cloud.is_not_found(&e) => {
+            Ok(None) if self.key.is_some() => {
                 log::debug!("pull: {} vanished (404), skipping", f.name);
                 return Outcome::Skipped;
+            }
+            Ok(None) => {
+                log::warn!("download of {} failed: it is gone from the cloud", f.name);
+                return Outcome::Failed;
             }
             // The server asks us to slow down: download nothing more this round,
             // and the cursor stops here.

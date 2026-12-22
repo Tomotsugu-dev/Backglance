@@ -189,13 +189,19 @@ impl DriveClient {
 
     /// Download a file's content from Drive by its file ID.
     ///
-    /// Returns the raw file content.
-    pub(super) async fn download(&self, file_id: &str) -> Result<Vec<u8>> {
-        self.with_token_retry(|tok| {
-            let id = file_id.to_string();
-            async move { self.server.download(&tok, &id).await }
-        })
-        .await
+    /// Returns the raw file content, or `None` if the file is no longer on Drive.
+    pub(super) async fn download(&self, file_id: &str) -> Result<Option<Vec<u8>>> {
+        let downloaded = self
+            .with_token_retry(|tok| {
+                let id = file_id.to_string();
+                async move { self.server.download(&tok, &id).await }
+            })
+            .await;
+        match downloaded {
+            Ok(content) => Ok(Some(content)),
+            Err(Error::DriveHttp { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// Upload a file to Drive, updating an existing file with the same name or
@@ -217,10 +223,6 @@ impl DriveClient {
             async move { self.server.delete(&tok, &id).await }
         })
         .await
-    }
-
-    pub(super) fn is_not_found(&self, e: &Error) -> bool {
-        matches!(e, Error::DriveHttp { status: 404, .. })
     }
 
     /// 删除指定设备在 Drive 中的全部 `device.<id>.*` 文件；任意非 404 错误直接返回 `Err` 以便重试。

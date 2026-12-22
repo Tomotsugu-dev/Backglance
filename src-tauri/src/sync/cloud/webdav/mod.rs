@@ -10,11 +10,13 @@ mod dav;
 mod fake;
 pub mod layout;
 mod manifest;
+mod propfind;
+mod upload;
 
 #[cfg(test)]
 pub(crate) use fake::{Call, FakeDav};
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use rusqlite::OptionalExtension;
@@ -22,9 +24,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use account_hash::cursor_name_prefix;
-use dav::{Dav, DavOps, HttpDav};
-use layout::{flat_name_to_path, path_to_flat_name, temporary_upload_path};
-use manifest::{manifest_path, manifest_to_device_id, Manifest};
+use dav::{Dav, HttpDav, RootFile};
+use layout::path_to_flat_name;
+use manifest::{manifest_to_device_id, Manifest};
 
 use crate::error::{Error, Result};
 use crate::repo::sync_cursor;
@@ -53,30 +55,6 @@ pub(crate) enum UploadMethod {
     TempThenMove,
 }
 
-fn failure_kind(e: &Error) -> FailureKind {
-    match e {
-        // WebDAV 401: the user name or app password is wrong or was revoked.
-        // There is no refresh; the user has to enter it again (ADR-0007).
-        Error::WebDavHttp { status: 401, .. } => FailureKind::CredentialInvalid,
-        // The saved password does not decrypt: the local key has changed (the
-        // database was copied to another machine, or the system was
-        // reinstalled). Entering the password again is the only way out.
-        Error::Crypto(_) => FailureKind::CredentialInvalid,
-        // 507: the cloud is out of space (ADR-0007 error table).
-        Error::WebDavHttp { status: 507, .. } => FailureKind::OutOfSpace,
-        // An expired Nutstore account answers PUT and DELETE with 403 and
-        // AccountExpired in the body.
-        Error::WebDavHttp {
-            status: 403, body, ..
-        } if body.contains("AccountExpired") => FailureKind::AccountExpired,
-        Error::WebDavHttp {
-            status: 429 | 503, ..
-        } => FailureKind::ServerBusy,
-        // Everything else is retried by the next tick.
-        _ => FailureKind::Transient,
-    }
-}
-
 /// Nutstore's WebDAV host.
 const NUTSTORE_HOST: &str = "dav.jianguoyun.com";
 
@@ -96,10 +74,8 @@ fn upload_method_for(host: &str) -> UploadMethod {
 pub(crate) async fn test_login(server_url: &str, user: &str, password: &str) -> Result<()> {
     let http = HttpDav::new(server_url)?;
     http.set_credentials(user.to_string(), password.to_string());
-    match http.propfind("").await {
-        Ok(_) | Err(Error::WebDavHttp { status: 404, .. }) => Ok(()),
-        Err(e) => Err(e),
-    }
+    Dav::Http(http).list_root().await?;
+    Ok(())
 }
 
 /// The WebDAV backend. `pool` serves two purposes: reading the credentials from
@@ -118,23 +94,6 @@ pub(crate) struct WebDavClient {
     /// When the last manifest upload attempt ended. A failed attempt counts: the
     /// server may have written the file and only the response was lost.
     last_manifest_attempt: Mutex<Option<Instant>>,
-}
-
-/// This device's own files uploaded or deleted and not yet written into the
-/// manifest file. Every change goes straight to the `pending`
-/// row of `sync_cursor`, so closing the app loses nothing;
-/// [`WebDavClient::end_push_round`] clears it once the manifest file is written.
-/// Paths are relative to the device directory, like the manifest file's keys.
-#[derive(Default, Serialize, Deserialize)]
-struct PendingChanges {
-    uploaded: BTreeSet<String>,
-    removed: BTreeSet<String>,
-}
-
-impl PendingChanges {
-    fn is_empty(&self) -> bool {
-        self.uploaded.is_empty() && self.removed.is_empty()
-    }
 }
 
 impl WebDavClient {
@@ -219,7 +178,13 @@ impl WebDavClient {
     }
 
     pub(crate) fn failure_kind(&self, e: &Error) -> FailureKind {
-        failure_kind(e)
+        match e {
+            // The saved password does not decrypt: the local key has changed (the
+            // database was copied to another machine, or the system was
+            // reinstalled). Entering the password again is the only way out.
+            Error::Crypto(_) => FailureKind::CredentialInvalid,
+            _ => dav::failure_kind(e),
+        }
     }
 
     pub(crate) fn pull_cursor_name(&self, dataset: Dataset) -> String {
@@ -234,34 +199,6 @@ impl WebDavClient {
         format!("{}push.version", self.name_prefix)
     }
 
-    pub(crate) fn is_not_found(&self, e: &Error) -> bool {
-        matches!(e, Error::WebDavHttp { status: 404, .. })
-    }
-
-    /// 删除指定设备在 WebDAV 上的数据目录，保留根目录下的 `manifest.*.json`（ADR-0023）。
-    pub(crate) async fn delete_device_files(&self, device_id: &str) -> Result<u64> {
-        self.dav.delete(&format!("{device_id}/")).await?;
-        if device_id == self.self_id {
-            self.clear_pending().await?;
-        }
-        Ok(1)
-    }
-
-    /// WebDAV cannot do it yet: this device's own files cannot be listed, so the
-    /// command would delete nothing and still report success; deleting another
-    /// device's files means changing its manifest, which only that device may write
-    /// (ADR-0008).
-    pub(crate) async fn remove_device(
-        &self,
-        _device_id: &str,
-        _tombstone_name: &str,
-        _tombstone_body: &[u8],
-    ) -> Result<u64> {
-        Err(Error::Other(
-            "Clearing cloud data is not supported on WebDAV yet".into(),
-        ))
-    }
-
     /// Returns the peers' files this device has not merged yet, each with the time
     /// its manifest was last modified on the server.
     ///
@@ -269,27 +206,19 @@ impl WebDavClient {
     /// manifest, its bookmark records that manifest, and the next round does not
     /// download it for that dataset (ADR-0009 §4).
     pub(crate) async fn list(&self, streams: &[(Dataset, &str)]) -> Result<Vec<FileMeta>> {
-        let entries = match self.dav.propfind("").await {
-            Ok(entries) => entries,
+        let Some(root_files) = self.dav.list_root().await? else {
             // A new account: nobody has pushed, so there is nothing to pull.
-            Err(Error::WebDavHttp { status: 404, .. }) => return Ok(Vec::new()),
-            Err(e) => return Err(e),
+            return Ok(Vec::new());
         };
         let mut out = Vec::new();
-        for entry in entries {
-            if entry.is_dir {
-                continue;
-            }
-            let Some(path) = href_to_relative_path(&entry.href) else {
-                continue;
-            };
+        for RootFile { path, modified } in root_files {
             let Some(device_id) = manifest_to_device_id(&path) else {
                 continue;
             };
             if device_id == self.self_id {
                 continue;
             }
-            let Some(manifest_time) = entry.modified else {
+            let Some(manifest_time) = modified else {
                 log::warn!("webdav: manifest of {device_id} has no modified time, skipped");
                 continue;
             };
@@ -308,17 +237,17 @@ impl WebDavClient {
             if behind.is_empty() {
                 continue;
             }
-            let manifest = match self.dav.get(&path).await {
-                Ok(bytes) => match Manifest::parse(&bytes) {
-                    Ok(m) => m,
-                    Err(e) => {
-                        log::warn!("webdav: manifest of {device_id} skipped: {e}");
-                        continue;
-                    }
-                },
+            // An incomplete listing must not advance the streams' cursors.
+            let Some(bytes) = self.dav.read(&path).await? else {
+                return Err(Error::Other(format!(
+                    "webdav: manifest of {device_id} is gone"
+                )));
+            };
+            let manifest = match Manifest::parse(&bytes) {
+                Ok(m) => m,
                 Err(e) => {
-                    // An incomplete listing must not advance the streams' cursors.
-                    return Err(e);
+                    log::warn!("webdav: manifest of {device_id} skipped: {e}");
+                    continue;
                 }
             };
 
@@ -384,177 +313,9 @@ impl WebDavClient {
         Ok(out)
     }
 
-    pub(crate) async fn download(&self, file_id: &str) -> Result<Vec<u8>> {
-        self.dav.get(file_id).await
+    pub(crate) async fn download(&self, file_id: &str) -> Result<Option<Vec<u8>>> {
+        self.dav.read(file_id).await
     }
-
-    /// Uploads one sync file to this device's own directory and adds it to this
-    /// round's changes, which [`Self::end_push_round`] writes into the manifest.
-    /// `name` is the engine's flat file name (shape defined in
-    /// [`flat_name_to_path`]); a name that does not match is an error.
-    /// Returns the path relative to the sync root.
-    pub(crate) async fn upsert_by_name(&self, name: &str, content: &[u8]) -> Result<String> {
-        let Some(path) = flat_name_to_path(name) else {
-            return Err(Error::InvalidInputDyn(format!(
-                "not a sync file name: {name}"
-            )));
-        };
-        self.upload(&path, content).await?;
-        if let Some(device_relative_path) = self.path_to_device_relative_path(&path) {
-            let mut pending = self.load_pending().await?;
-            pending.removed.remove(device_relative_path);
-            pending.uploaded.insert(device_relative_path.to_string());
-            self.store_pending(&pending).await?;
-        }
-        Ok(path)
-    }
-
-    pub(crate) async fn delete(&self, file_id: &str) -> Result<()> {
-        self.dav.delete(file_id).await?;
-        if let Some(device_relative_path) = self.path_to_device_relative_path(file_id) {
-            let mut pending = self.load_pending().await?;
-            pending.uploaded.remove(device_relative_path);
-            pending.removed.insert(device_relative_path.to_string());
-            self.store_pending(&pending).await?;
-        }
-        Ok(())
-    }
-
-    /// Applies the changes in [`PendingChanges`] to this device's manifest (read
-    /// by [`Self::own_manifest`]) and uploads the result to the sync root as the
-    /// manifest file. With no changes, it returns at once and sends no request.
-    ///
-    /// This round's push count = the highest push count in the manifest file + 1.
-    /// Uploaded files get this round's push count; deleted files are removed from
-    /// the manifest file. Example: the highest is 5, and this round uploaded
-    /// `categories.json` and deleted `icons.json` → `categories.json` gets 6 and
-    /// `icons.json` is removed.
-    ///
-    /// The pending changes are cleared only after the manifest file is uploaded.
-    /// If the upload fails, nothing changes locally, and the next round tries
-    /// again with the same pending changes.
-    pub(crate) async fn end_push_round(&self) -> Result<()> {
-        let pending = self.load_pending().await?;
-        if pending.is_empty() {
-            return Ok(());
-        }
-        let mut manifest = self.own_manifest().await?;
-        let push_count = manifest.latest_push_count() + 1;
-        for file in &pending.uploaded {
-            manifest.files.insert(file.clone(), push_count);
-        }
-        for file in &pending.removed {
-            manifest.files.remove(file);
-        }
-        let bytes = manifest.to_bytes()?;
-
-        // Ensure that at least one second has passed since
-        // the last manifest upload. (Ensures server time difference for consecutive uploads.)
-        let mut last_attempt = self.last_manifest_attempt.lock().await;
-        if let Some(at) = *last_attempt {
-            if at.elapsed() < TIME_PRECISION {
-                tokio::time::sleep(TIME_PRECISION - at.elapsed()).await;
-            }
-        }
-        let uploaded = self.upload(&manifest_path(&self.self_id), &bytes).await;
-        *last_attempt = Some(Instant::now());
-        uploaded?;
-
-        self.clear_pending().await
-    }
-
-    /// Root-relative path → device-relative path, which is the key in the
-    /// manifest: `<own device id>/categories.json` gives `categories.json`.
-    /// Returns `None` for anything outside this device's directory (another
-    /// device's file, the manifest itself).
-    fn path_to_device_relative_path<'a>(&self, path: &'a str) -> Option<&'a str> {
-        path.strip_prefix(&format!("{}/", self.self_id))
-            .filter(|rest| !rest.is_empty())
-    }
-
-    /// Uploads a file to the WebDAV server by its [`UploadMethod`], so that
-    /// other devices read either the old content or the new, never half of it.
-    async fn upload(&self, path: &str, content: &[u8]) -> Result<()> {
-        let put_path = match self.upload_method {
-            UploadMethod::DirectPut => path.to_string(),
-            UploadMethod::TempThenMove => temporary_upload_path(path),
-        };
-        match self.dav.put(&put_path, content.to_vec()).await {
-            Ok(()) => {}
-            // If the initial PUT fails with a 409 (conflict), it means the parent
-            // directories might not exist, so we create them and retry.
-            Err(Error::WebDavHttp { status: 409, .. }) => {
-                self.create_parents(path).await?;
-                self.dav.put(&put_path, content.to_vec()).await?;
-            }
-            Err(e) => return Err(e),
-        }
-        if self.upload_method == UploadMethod::TempThenMove {
-            self.dav.mv(&put_path, path).await?;
-        }
-        Ok(())
-    }
-
-    /// Creates parent directories for a given path, starting from the sync root.
-    async fn create_parents(&self, path: &str) -> Result<()> {
-        // The sync root first: on a new account it does not exist yet.
-        match self.dav.mkcol("").await {
-            Ok(()) | Err(Error::WebDavHttp { status: 405, .. }) => {}
-            Err(e) => return Err(e),
-        }
-        let parent = path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
-        let mut dir = String::new();
-        for segment in parent.split('/').filter(|s| !s.is_empty()) {
-            dir = if dir.is_empty() {
-                segment.to_string()
-            } else {
-                format!("{dir}/{segment}")
-            };
-            match self.dav.mkcol(&dir).await {
-                // If the directory already exists (405), we skip it.
-                Ok(()) | Err(Error::WebDavHttp { status: 405, .. }) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
-    }
-
-    /// This device's manifest file as the cloud has it now, read fresh every
-    /// time; nothing is kept locally. A 404 is the server saying "no such file":
-    /// this device has not pushed yet, so the manifest is empty. A dropped
-    /// connection or a timeout gets no response at all; that is a different
-    /// error, so the round fails and the next round tries again.
-    ///
-    /// With [`UploadMethod::TempThenMove`], a 404 first falls back to the
-    /// `.tmp-` copy: a server may delete the target of a `MOVE` before moving,
-    /// and a failure in between leaves only that copy, the newest version.
-    async fn own_manifest(&self) -> Result<Manifest> {
-        let path = manifest_path(&self.self_id);
-        match self.dav.get(&path).await {
-            Ok(bytes) => return Manifest::parse(&bytes),
-            Err(Error::WebDavHttp { status: 404, .. }) => {}
-            Err(e) => return Err(e),
-        }
-        if self.upload_method == UploadMethod::TempThenMove {
-            match self.dav.get(&temporary_upload_path(&path)).await {
-                Ok(bytes) => return Manifest::parse(&bytes),
-                Err(Error::WebDavHttp { status: 404, .. }) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(Manifest::new())
-    }
-}
-
-/// Converts the `href` from a `PROPFIND` response into a path relative to the
-/// sync root: percent-decoded, with everything up to and including the root
-/// directory (`/hindsight/`) removed. Returns `None` if the `href` has no root
-/// directory, or if percent-decoding fails.
-fn href_to_relative_path(href: &str) -> Option<String> {
-    let decoded = urlencoding::decode(href).ok()?;
-    let root_in_href = format!("/{}", dav::ROOT_DIR); // "/hindsight/"
-    let path_start = decoded.find(&root_in_href)? + root_in_href.len();
-    Some(decoded[path_start..].to_string())
 }
 
 // ─────────────── Credentials in auth_state ───────────────
@@ -618,10 +379,6 @@ impl WebDavClient {
         format!("{}peer.{device_id}", self.name_prefix)
     }
 
-    fn pending_changes_name(&self) -> String {
-        format!("{}pending", self.name_prefix)
-    }
-
     async fn read_bookmarks(&self, device_id: &str) -> Result<BTreeMap<String, Bookmark>> {
         match sync_cursor::read(&self.pool, &self.bookmarks_name(device_id)).await? {
             Some(json) => serde_json::from_str(&json).map_err(|e| Error::SyncParse {
@@ -644,42 +401,21 @@ impl WebDavClient {
         )
         .await
     }
-
-    async fn load_pending(&self) -> Result<PendingChanges> {
-        match sync_cursor::read(&self.pool, &self.pending_changes_name()).await? {
-            Some(json) => serde_json::from_str(&json).map_err(|e| Error::SyncParse {
-                kind: "webdav pending changes",
-                source: e,
-            }),
-            None => Ok(PendingChanges::default()),
-        }
-    }
-
-    async fn store_pending(&self, pending: &PendingChanges) -> Result<()> {
-        sync_cursor::write(
-            &self.pool,
-            &self.pending_changes_name(),
-            &serde_json::to_string(pending)?,
-        )
-        .await
-    }
-
-    async fn clear_pending(&self) -> Result<()> {
-        sync_cursor::delete(&self.pool, &self.pending_changes_name()).await
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
+    use super::dav::DavOps;
     use super::fake::{Call, FakeDav};
+    use super::manifest::manifest_path;
     use super::*;
     use crate::repo::test_util::fresh_test_pool;
 
     const EPOCH: &str = "1970-01-01T00:00:00Z";
 
-    async fn client(dav: &Arc<FakeDav>) -> WebDavClient {
+    pub(super) async fn client(dav: &Arc<FakeDav>) -> WebDavClient {
         WebDavClient::with_fake_server(dav.clone(), fresh_test_pool().await, "me".into())
     }
 
@@ -688,7 +424,11 @@ mod tests {
         client.list(&[(Dataset::Core, cursor)]).await.unwrap()
     }
 
-    async fn seed_manifest(dav: &FakeDav, device: &str, files: &[(&str, u64)]) -> String {
+    pub(super) async fn seed_manifest(
+        dav: &FakeDav,
+        device: &str,
+        files: &[(&str, u64)],
+    ) -> String {
         let mut m = Manifest::new();
         for (f, n) in files {
             m.files.insert((*f).to_string(), *n);
@@ -697,26 +437,8 @@ mod tests {
             .await
     }
 
-    async fn cloud_manifest(dav: &FakeDav, device: &str) -> Manifest {
+    pub(super) async fn cloud_manifest(dav: &FakeDav, device: &str) -> Manifest {
         Manifest::parse(&dav.file(&manifest_path(device)).await.unwrap()).unwrap()
-    }
-
-    /// href 剥前缀、解码；根目录本身是空串；不在根目录下的是 None。
-    #[test]
-    fn href_to_relative_path_strips_the_server_prefix() {
-        assert_eq!(
-            href_to_relative_path("/dav/hindsight/manifest.abc.json").as_deref(),
-            Some("manifest.abc.json")
-        );
-        assert_eq!(
-            href_to_relative_path("https://dav.example.com/dav/hindsight/a%20b/").as_deref(),
-            Some("a b/")
-        );
-        assert_eq!(
-            href_to_relative_path("/dav/hindsight/").as_deref(),
-            Some("")
-        );
-        assert_eq!(href_to_relative_path("/dav/other/x.json"), None);
     }
 
     /// 一台对端一行，里面按数据集各一个书签，写进去读出来一样；没有记录时是空的。
@@ -737,9 +459,9 @@ mod tests {
         assert_eq!(client.read_bookmarks("abc").await.unwrap(), marks);
     }
 
-    /// 书签和待登记改动的名字也带这台服务器的前缀。
+    /// 书签的名字带这台服务器的前缀。
     #[tokio::test]
-    async fn own_names_start_with_the_host() {
+    async fn bookmarks_name_starts_with_the_host() {
         let client = WebDavClient::connect(
             "https://dav.jianguoyun.com/dav/",
             fresh_test_pool().await,
@@ -750,10 +472,15 @@ mod tests {
             client.bookmarks_name("abc"),
             "webdav.dav.jianguoyun.com.peer.abc"
         );
-        assert_eq!(
-            client.pending_changes_name(),
-            "webdav.dav.jianguoyun.com.pending"
-        );
+    }
+
+    /// 推送和拉取都是 5 分钟一次：坚果云限制请求次数（ADR-0007 §3）。
+    #[tokio::test]
+    async fn push_and_pull_run_every_five_minutes() {
+        let client = client(&Arc::new(FakeDav::new())).await;
+        let five_minutes = Duration::from_secs(5 * 60);
+        assert_eq!(client.push_interval(), five_minutes);
+        assert_eq!(client.pull_interval(), five_minutes);
     }
 
     // ───── 登录 ─────
@@ -809,7 +536,7 @@ mod tests {
             .unwrap();
 
         let err = client.ensure_credential().await.unwrap_err();
-        assert_eq!(failure_kind(&err), FailureKind::CredentialInvalid);
+        assert_eq!(client.failure_kind(&err), FailureKind::CredentialInvalid);
     }
 
     // ───── 读路径 ─────
@@ -982,266 +709,111 @@ mod tests {
         assert_eq!(files[0].name, "device.good.categories.json");
     }
 
-    // ───── 写路径 ─────
-
-    /// 第一次上传：PUT 撞 409 → 从根目录起逐级 MKCOL（根目录已有，405 跳过）→ 再 PUT → MOVE；
-    /// 临时文件不留。
-    /// 同目录第二次上传：只有 PUT + MOVE。
+    /// 列根目录出错（不是 404）要报错，不能当成「没有文件」：那样同步坏了也看不出来。
     #[tokio::test]
-    async fn upsert_creates_missing_directories_then_moves_into_place() {
+    async fn a_failed_listing_is_an_error_not_an_empty_account() {
         let dav = Arc::new(FakeDav::new());
+        seed_manifest(&dav, "abc", &[("categories.json", 1)]).await;
         let client = client(&dav).await;
-        let day = "me/activities/2026/2026-09-20.ndjson";
-        let temp = "me/activities/2026/.tmp-2026-09-20.ndjson";
 
-        let id = client
-            .upsert_by_name("device.me.activities.2026-09-20.ndjson", b"rows")
-            .await
-            .unwrap();
-        assert_eq!(id, day);
+        dav.fail_propfinds(Some(500)).await;
+        assert!(matches!(
+            client.list(&[(Dataset::Core, EPOCH)]).await,
+            Err(Error::WebDavHttp { status: 500, .. })
+        ));
+
+        dav.fail_propfinds(None).await;
+        assert_eq!(list_core(&client, EPOCH).await.len(), 1);
+    }
+
+    /// 列出来的 manifest 文件，去下载时已经没有了：整轮报错，下一轮再来。只跳过它的话，
+    /// 别的设备的文件会把进度推到它前面，它的改动就再也读不到了。
+    #[tokio::test]
+    async fn a_manifest_gone_after_the_listing_is_an_error() {
+        let dav = Arc::new(FakeDav::new());
+        seed_manifest(&dav, "abc", &[("categories.json", 1)]).await;
+        seed_manifest(&dav, "good", &[("categories.json", 1)]).await;
+        let client = client(&dav).await;
+
+        dav.fail_gets_under(Some(("manifest.abc.json", 404))).await;
+        assert!(client.list(&[(Dataset::Core, EPOCH)]).await.is_err());
+
+        dav.fail_gets_under(None).await;
+        assert_eq!(list_core(&client, EPOCH).await.len(), 2);
+    }
+
+    /// 服务器没给修改时间的 manifest 文件：跳过这台设备，连 GET 都不发；别的设备照常。
+    #[tokio::test]
+    async fn a_manifest_without_a_modified_time_skips_that_peer_only() {
+        let dav = Arc::new(FakeDav::new());
+        seed_manifest(&dav, "abc", &[("categories.json", 1)]).await;
+        seed_manifest(&dav, "good", &[("categories.json", 1)]).await;
+        dav.drop_modified_time_of("manifest.abc.json").await;
+        let client = client(&dav).await;
+
+        let files = list_core(&client, EPOCH).await;
+        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["device.good.categories.json"]);
         assert_eq!(
             dav.calls().await,
             vec![
-                Call::Put(temp.into()),
-                Call::Mkcol("".into()),
-                Call::Mkcol("me".into()),
-                Call::Mkcol("me/activities".into()),
-                Call::Mkcol("me/activities/2026".into()),
-                Call::Put(temp.into()),
-                Call::Move(temp.into(), day.into()),
+                Call::Propfind("".into()),
+                Call::Get("manifest.good.json".into())
             ]
         );
-        assert_eq!(dav.file(day).await.as_deref(), Some(&b"rows"[..]));
-        assert!(dav.file(temp).await.is_none());
+    }
 
-        let before = dav.calls().await.len();
-        client
-            .upsert_by_name("device.me.activities.2026-09-21.ndjson", b"more")
-            .await
-            .unwrap();
-        let calls = dav.calls().await;
-        assert_eq!(
-            &calls[before..],
+    /// manifest 里有这个版本不认识的文件（对端的 app 更新，或者不是同步文件）：只跳过它，
+    /// 认识的照常报；书签也照常推进，不会每轮重新 GET。
+    #[tokio::test]
+    async fn files_this_version_does_not_know_are_skipped() {
+        let dav = Arc::new(FakeDav::new());
+        let t = seed_manifest(
+            &dav,
+            "abc",
             &[
-                Call::Put("me/activities/2026/.tmp-2026-09-21.ndjson".into()),
-                Call::Move(
-                    "me/activities/2026/.tmp-2026-09-21.ndjson".into(),
-                    "me/activities/2026/2026-09-21.ndjson".into()
-                ),
-            ]
-        );
-    }
-
-    /// 不是同步文件名的直接拒绝，不打服务器。
-    #[tokio::test]
-    async fn upsert_rejects_names_the_engine_never_writes() {
-        let dav = Arc::new(FakeDav::new());
+                ("a_future_kind.json", 3),
+                ("categories.json", 1),
+                ("notes/readme.txt", 2),
+            ],
+        )
+        .await;
         let client = client(&dav).await;
-        assert!(client.upsert_by_name("readme.txt", b"x").await.is_err());
-        assert!(dav.calls().await.is_empty());
-    }
 
-    /// 一轮 push 的最后一步上传 manifest 文件：本轮上传的文件记成新的 push 次数，别的不动；
-    /// 没动过的一轮不上传。
-    #[tokio::test]
-    async fn end_push_round_writes_the_manifest_with_push_counts() {
-        let dav = Arc::new(FakeDav::new());
-        let client = client(&dav).await;
-        client
-            .upsert_by_name("device.me.categories.json", b"[]")
-            .await
-            .unwrap();
-        client
-            .upsert_by_name("device.me.activities.2026-09-20.ndjson", b"rows")
-            .await
-            .unwrap();
-        client.end_push_round().await.unwrap();
-        let m = cloud_manifest(&dav, "me").await;
-        assert_eq!(
-            m.files,
-            [
-                ("categories.json".to_string(), 1),
-                ("activities/2026/2026-09-20.ndjson".to_string(), 1),
-            ]
-            .into_iter()
-            .collect()
-        );
-        // manifest 文件自己也走 .tmp- + MOVE
-        assert!(dav.calls().await.contains(&Call::Move(
-            ".tmp-manifest.me.json".into(),
-            "manifest.me.json".into()
-        )));
+        let files = list_core(&client, EPOCH).await;
+        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["device.abc.categories.json"]);
 
-        client
-            .upsert_by_name("device.me.categories.json", b"[1]")
-            .await
-            .unwrap();
-        client.end_push_round().await.unwrap();
-        let m = cloud_manifest(&dav, "me").await;
-        assert_eq!(m.files["categories.json"], 2);
-        assert_eq!(m.files["activities/2026/2026-09-20.ndjson"], 1);
-
+        let cursor = rewind_cursor(&t, TIME_PRECISION).unwrap();
+        assert!(list_core(&client, &cursor).await.is_empty());
         let before = dav.calls().await.len();
-        client.end_push_round().await.unwrap();
-        assert_eq!(dav.calls().await.len(), before);
+        assert!(list_core(&client, &cursor).await.is_empty());
+        assert_eq!(&dav.calls().await[before..], &[Call::Propfind("".into())]);
     }
 
-    /// 连着两轮都有改动：第二轮等满一秒才传 manifest 文件。同一秒里的两版服务器时间
-    /// 一样，对端会把第二版当成处理过。
+    /// 几台设备的文件按时间从早到晚报，不按服务器列出来的顺序：引擎的游标靠这个顺序，
+    /// 停在第一个没合并的文件之前。
     #[tokio::test]
-    async fn the_next_manifest_upload_waits_for_a_new_second() {
+    async fn files_of_several_peers_come_oldest_first() {
         let dav = Arc::new(FakeDav::new());
+        let older = seed_manifest(&dav, "zzz", &[("categories.json", 1)]).await;
+        let newer = seed_manifest(&dav, "abc", &[("categories.json", 1)]).await;
+        assert!(older < newer);
         let client = client(&dav).await;
-        client
-            .upsert_by_name("device.me.categories.json", b"[]")
-            .await
-            .unwrap();
-        client.end_push_round().await.unwrap();
 
-        client
-            .upsert_by_name("device.me.icons.json", b"[]")
-            .await
-            .unwrap();
-        let started = Instant::now();
-        client.end_push_round().await.unwrap();
-        // 等的是一秒减去两轮之间已经过去的那几毫秒
-        assert!(started.elapsed() >= Duration::from_millis(900));
-        assert_eq!(cloud_manifest(&dav, "me").await.files["icons.json"], 2);
-    }
-
-    /// 上传之后 app 关了（manifest 文件还没上传）：再起来的客户端从库里读到本轮改动，
-    /// manifest 文件照常上传。
-    #[tokio::test]
-    async fn pending_changes_survive_a_restart() {
-        let dav = Arc::new(FakeDav::new());
-        let pool = fresh_test_pool().await;
-        let before = WebDavClient::with_fake_server(dav.clone(), pool.clone(), "me".into());
-        before
-            .upsert_by_name("device.me.categories.json", b"[]")
-            .await
-            .unwrap();
-        drop(before);
-
-        let after = WebDavClient::with_fake_server(dav.clone(), pool, "me".into());
-        after.end_push_round().await.unwrap();
-        let m = cloud_manifest(&dav, "me").await;
-        assert_eq!(m.files["categories.json"], 1);
-
-        // 写完就清了：再来一轮什么都不发
-        let calls = dav.calls().await.len();
-        after.end_push_round().await.unwrap();
-        assert_eq!(dav.calls().await.len(), calls);
-    }
-
-    /// push 次数从云上的 manifest 文件接着数，不从 1 重来；没动过的文件保持原来的次数。
-    #[tokio::test]
-    async fn push_count_continues_from_the_cloud_manifest() {
-        let dav = Arc::new(FakeDav::new());
-        seed_manifest(&dav, "me", &[("icons.json", 5)]).await;
-        let client = client(&dav).await;
-        client
-            .upsert_by_name("device.me.categories.json", b"[]")
-            .await
-            .unwrap();
-        client.end_push_round().await.unwrap();
-        let m = cloud_manifest(&dav, "me").await;
-        assert_eq!(m.files["icons.json"], 5);
-        assert_eq!(m.files["categories.json"], 6);
-    }
-
-    /// manifest 文件传上去了、清 pending 之前崩了：下一轮从云上的 6 往上数，没清掉的旧改动
-    /// 和新文件都记成 7。已经处理到 6 的对端两个都会取，不会漏。
-    #[tokio::test]
-    async fn a_crash_before_clearing_pending_loses_nothing() {
-        let dav = Arc::new(FakeDav::new());
-        let client = client(&dav).await;
-        client
-            .upsert_by_name("device.me.categories.json", b"[]")
-            .await
-            .unwrap();
-        // 上一轮的 manifest 文件已经在云上，pending 却没清
-        seed_manifest(&dav, "me", &[("categories.json", 6)]).await;
-
-        client
-            .upsert_by_name("device.me.icons.json", b"[]")
-            .await
-            .unwrap();
-        client.end_push_round().await.unwrap();
-        let m = cloud_manifest(&dav, "me").await;
-        assert_eq!(m.files["categories.json"], 7);
-        assert_eq!(m.files["icons.json"], 7);
-    }
-
-    /// 删掉自己的文件，下一次上传 manifest 文件时它就不在里面了。
-    #[tokio::test]
-    async fn delete_drops_the_file_from_the_manifest() {
-        let dav = Arc::new(FakeDav::new());
-        let client = client(&dav).await;
-        client
-            .upsert_by_name("device.me.categories.json", b"[]")
-            .await
-            .unwrap();
-        client
-            .upsert_by_name("device.me.icons.json", b"[]")
-            .await
-            .unwrap();
-        client.end_push_round().await.unwrap();
-
-        client.delete("me/icons.json").await.unwrap();
-        client.end_push_round().await.unwrap();
-        let m = cloud_manifest(&dav, "me").await;
-        assert_eq!(m.files.len(), 1);
-        assert_eq!(m.files["categories.json"], 1);
-        assert!(dav.file("me/icons.json").await.is_none());
-    }
-
-    /// 要用户重新填密码的只有两种：401，和存着的密码解不开。别的都等下一轮重试。
-    #[test]
-    fn failure_kind_asks_to_sign_in_only_for_a_dead_credential() {
-        let http = |status| Error::WebDavHttp {
-            stage: "propfind",
-            status,
-            body: String::new(),
-        };
-        assert_eq!(failure_kind(&http(401)), FailureKind::CredentialInvalid);
+        let files = list_core(&client, EPOCH).await;
+        let listed: Vec<(&str, &str)> = files
+            .iter()
+            .map(|f| (f.name.as_str(), f.modified_time.as_str()))
+            .collect();
         assert_eq!(
-            failure_kind(&Error::Crypto("aes decrypt")),
-            FailureKind::CredentialInvalid
-        );
-        assert_eq!(failure_kind(&http(403)), FailureKind::Transient);
-    }
-
-    /// 507 是空间满；403 只有响应体里有 AccountExpired 才是账号过期；429、503 是服务器忙。
-    /// 坚果云限流就回 503，响应体是 BlockedTemporarily。
-    #[test]
-    fn failure_kind_sorts_507_403_429_503() {
-        let put = |status, body: &str| Error::WebDavHttp {
-            stage: "put",
-            status,
-            body: body.to_string(),
-        };
-        assert_eq!(failure_kind(&put(507, "")), FailureKind::OutOfSpace);
-        assert_eq!(
-            failure_kind(&put(403, "<s:exception>AccountExpired</s:exception>")),
-            FailureKind::AccountExpired
-        );
-        assert_eq!(
-            failure_kind(&put(403, "<s:exception>OperationNotAllowed</s:exception>")),
-            FailureKind::Transient
-        );
-        assert_eq!(failure_kind(&put(429, "")), FailureKind::ServerBusy);
-        assert_eq!(failure_kind(&put(503, "")), FailureKind::ServerBusy);
-        assert_eq!(
-            failure_kind(&put(
-                503,
-                "<s:exception>BlockedTemporarily</s:exception>\
-                 <s:message>Too many requests are received recently</s:message>"
-            )),
-            FailureKind::ServerBusy
+            listed,
+            vec![
+                ("device.zzz.categories.json", older.as_str()),
+                ("device.abc.categories.json", newer.as_str()),
+            ]
         );
     }
-
-    // ───── 各家服务器的上传方式 ─────
 
     /// connect 按用户填的地址定上传方式：坚果云直接 PUT，其他一律临时名加 MOVE。
     #[tokio::test]
@@ -1260,113 +832,12 @@ mod tests {
         assert_eq!(other.upload_method, UploadMethod::TempThenMove);
     }
 
-    /// 坚果云的做法：直接 PUT 到真名，第二次上传覆盖旧内容，不用 MOVE。
-    #[tokio::test]
-    async fn direct_put_replaces_a_file_without_move() {
-        let dav = Arc::new(FakeDav::new());
-        dav.refuse_move_overwrite(true).await;
-        let client = WebDavClient::new(
-            Dav::Fake(dav.clone()),
-            UploadMethod::DirectPut,
-            fresh_test_pool().await,
-            "me".into(),
-            "webdav.fake.".into(),
-        );
-        client
-            .upsert_by_name("device.me.categories.json", b"[]")
-            .await
-            .unwrap();
-        client
-            .upsert_by_name("device.me.categories.json", b"[1]")
-            .await
-            .unwrap();
-        assert_eq!(
-            dav.file("me/categories.json").await.as_deref(),
-            Some(&b"[1]"[..])
-        );
-        assert_eq!(
-            dav.calls().await,
-            vec![
-                Call::Put("me/categories.json".into()),
-                Call::Mkcol("".into()),
-                Call::Mkcol("me".into()),
-                Call::Put("me/categories.json".into()),
-                Call::Put("me/categories.json".into()),
-            ]
-        );
-    }
-
-    /// 服务器不许 MOVE 覆盖时，临时名加 MOVE 第二次上传就报错：坏法看得见，旧内容原样。
-    #[tokio::test]
-    async fn temp_then_move_fails_loudly_where_move_cannot_overwrite() {
-        let dav = Arc::new(FakeDav::new());
-        dav.refuse_move_overwrite(true).await;
-        let client = client(&dav).await;
-        client
-            .upsert_by_name("device.me.categories.json", b"[]")
-            .await
-            .unwrap();
-        assert!(matches!(
-            client
-                .upsert_by_name("device.me.categories.json", b"[1]")
-                .await,
-            Err(Error::WebDavHttp {
-                stage: "move",
-                status: 409,
-                ..
-            })
-        ));
-        assert_eq!(
-            dav.file("me/categories.json").await.as_deref(),
-            Some(&b"[]"[..])
-        );
-    }
-
-    /// 服务器 MOVE 时先删了目标、没移过去就失败：自己的 manifest 文件只剩 `.tmp-` 那份，
-    /// 从它接着数，不从 1 重来。
-    #[tokio::test]
-    async fn own_manifest_falls_back_to_its_temporary_copy() {
-        let dav = Arc::new(FakeDav::new());
-        let mut left = Manifest::new();
-        left.files.insert("icons.json".into(), 5);
-        dav.seed_file(".tmp-manifest.me.json", &left.to_bytes().unwrap())
-            .await;
-        let client = client(&dav).await;
-        client
-            .upsert_by_name("device.me.categories.json", b"[]")
-            .await
-            .unwrap();
-        client.end_push_round().await.unwrap();
-        let m = cloud_manifest(&dav, "me").await;
-        assert_eq!(m.files["icons.json"], 5);
-        assert_eq!(m.files["categories.json"], 6);
-    }
-
-    // ───── 新开的账号：同步根目录还不存在 ─────
-
     /// 列根目录遇到 404 当空的（ADR-0007 错误表：列目录 404 是空目录），不让整轮失败。
     #[tokio::test]
     async fn list_on_a_new_account_is_empty() {
         let dav = Arc::new(FakeDav::without_root());
         let client = client(&dav).await;
         assert!(list_core(&client, EPOCH).await.is_empty());
-    }
-
-    /// 第一次上传连根目录一起建，不然逐级 MKCOL 的第一级就撞 409；manifest 文件也写得进去。
-    #[tokio::test]
-    async fn the_first_upload_on_a_new_account_creates_the_root() {
-        let dav = Arc::new(FakeDav::without_root());
-        let client = client(&dav).await;
-        client
-            .upsert_by_name("device.me.categories.json", b"[]")
-            .await
-            .unwrap();
-        client.end_push_round().await.unwrap();
-        assert_eq!(
-            dav.file("me/categories.json").await.as_deref(),
-            Some(&b"[]"[..])
-        );
-        assert_eq!(cloud_manifest(&dav, "me").await.files["categories.json"], 1);
     }
 
     // ───── 真机探测 ─────
@@ -1472,35 +943,18 @@ mod tests {
             }
         }
         assert_eq!(dav.get("a/b.json").await.unwrap(), b"new");
-        dav.delete("a/missing.json").await.unwrap();
+        // 删不存在的文件：客户端把 404 当成删成功，服务器回成功也行
+        assert!(matches!(
+            status_of(dav.delete("a/missing.json").await),
+            None | Some(404)
+        ));
 
-        // PROPFIND：href 还原得成相对路径（名字带空格也行），文件带秒级 UTC 时间
+        // 列根目录：只有文件，没有目录 `a`；名字带空格也还原得成相对路径，带秒级 UTC 时间
         dav.put("a b.json", b"{}".to_vec()).await.unwrap();
-        let entries = dav.propfind("").await.unwrap();
-        let mut listed: Vec<(String, bool)> = entries
-            .iter()
-            .map(|e| {
-                // 坚果云的目录 href 不带尾斜杠，根目录也是；`list` 先跳过目录再解析 href，不受影响
-                let href = if e.is_dir && !e.href.ends_with('/') {
-                    format!("{}/", e.href)
-                } else {
-                    e.href.clone()
-                };
-                let path = href_to_relative_path(&href).expect("href 在根目录下");
-                (path.trim_end_matches('/').to_string(), e.is_dir)
-            })
-            .collect();
-        listed.sort();
-        assert_eq!(
-            listed,
-            vec![
-                (String::new(), true),
-                ("a".to_string(), true),
-                ("a b.json".to_string(), false),
-            ]
-        );
-        let file = entries.iter().find(|e| !e.is_dir).unwrap();
-        let modified = file.modified.as_deref().expect("文件有修改时间");
+        let files = Dav::Http(dav).list_root().await.unwrap().unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["a b.json"]);
+        let modified = files[0].modified.as_deref().expect("文件有修改时间");
         assert!(modified.ends_with('Z'), "{modified}");
         let t = chrono::DateTime::parse_from_rfc3339(modified).unwrap();
         let drift = chrono::Utc::now() - t.with_timezone(&chrono::Utc);
@@ -1553,7 +1007,7 @@ mod tests {
         let first = list_core(&b, EPOCH).await;
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].name, "device.probe-a.categories.json");
-        assert_eq!(b.download(&first[0].id).await.unwrap(), b"[]");
+        assert_eq!(b.download(&first[0].id).await.unwrap().unwrap(), b"[]");
 
         // 隔一秒以上再写，服务器时间才会不同
         tokio::time::sleep(Duration::from_millis(1100)).await;
@@ -1566,7 +1020,7 @@ mod tests {
         let second = list_core(&b, &cursor).await;
         assert_eq!(second.len(), 1);
         assert!(second[0].modified_time > first[0].modified_time);
-        assert_eq!(b.download(&second[0].id).await.unwrap(), b"[1]");
+        assert_eq!(b.download(&second[0].id).await.unwrap().unwrap(), b"[1]");
 
         probe_cleanup(&base, &user, &pass).await;
     }
@@ -1579,7 +1033,7 @@ mod tests {
         match r {
             Ok(_) => "ok".to_string(),
             Err(e) => {
-                let kind = failure_kind(e);
+                let kind = super::dav::failure_kind(e);
                 match e {
                     Error::WebDavHttp { status, body, .. } => {
                         let head: String = body.chars().take(300).collect();

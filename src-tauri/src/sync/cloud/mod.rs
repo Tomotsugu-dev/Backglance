@@ -207,15 +207,6 @@ impl CloudBackend {
         .await
     }
 
-    /// 判断一次后端错误是否表示目标文件不存在（404）。
-    /// 加密模式下 pull 遇到对端正在删改的 404 文件时，用来直接跳过并推进游标。
-    pub fn is_not_found(&self, e: &Error) -> bool {
-        match &self.0 {
-            Backend::Drive(c) => c.is_not_found(e),
-            Backend::WebDav(c) => c.is_not_found(e),
-        }
-    }
-
     /// 删除指定设备在云端的全部数据文件（开启/更换口令/关闭加密时清理本机旧文件用）。
     /// 不动其他设备的文件，也保留 WebDAV manifest 和墓碑。
     pub async fn delete_device_files(&self, device_id: &str) -> Result<u64> {
@@ -244,8 +235,10 @@ impl CloudBackend {
         }
     }
 
-    /// Downloads a file's whole content into memory.
-    pub async fn download(&self, file_id: &str) -> Result<Vec<u8>> {
+    /// Downloads a file's whole content into memory. Returns `None` if the file is
+    /// no longer in the cloud: another device can delete it after the listing and
+    /// before the download.
+    pub async fn download(&self, file_id: &str) -> Result<Option<Vec<u8>>> {
         match &self.0 {
             Backend::Drive(c) => c.download(file_id).await,
             Backend::WebDav(c) => c.download(file_id).await,
@@ -402,6 +395,7 @@ mod tests {
             [AiSummaries, Chat, Memory].map(|d| drive.push_fingerprint_name(d)),
             ["push.ai_summaries", "push.chat", "push.memory"]
         );
+        assert_eq!(drive.version_fingerprint_name(), "push.version");
 
         let nutstore = CloudBackend::from(
             WebDavClient::connect(
@@ -418,6 +412,10 @@ mod tests {
         assert_eq!(
             nutstore.push_fingerprint_name(Chat),
             "webdav.dav.jianguoyun.com.push.chat"
+        );
+        assert_eq!(
+            nutstore.version_fingerprint_name(),
+            "webdav.dav.jianguoyun.com.push.version"
         );
         assert_eq!(
             nutstore.pull_cursor_name(SiteRules),
