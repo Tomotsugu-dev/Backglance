@@ -236,7 +236,9 @@ impl Dav {
             .filter(|entry| !entry.is_dir)
             .filter_map(|entry| {
                 Some(RootFile {
-                    path: href_to_relative_path(&entry.href)?,
+                    // The listing has one level, so the file name is the path
+                    // relative to the sync root.
+                    path: href_to_file_name(&entry.href)?,
                     modified: entry.modified,
                 })
             })
@@ -324,15 +326,11 @@ pub(crate) struct RootFile {
     pub modified: Option<String>,
 }
 
-/// Converts the `href` from a `PROPFIND` response into a path relative to the
-/// sync root: percent-decoded, with everything up to and including the root
-/// directory (`/hindsight/`) removed. Returns `None` if the `href` has no root
-/// directory, or if percent-decoding fails.
-fn href_to_relative_path(href: &str) -> Option<String> {
-    let decoded = urlencoding::decode(href).ok()?;
-    let root_in_href = format!("/{ROOT_DIR}"); // "/hindsight/"
-    let path_start = decoded.find(&root_in_href)? + root_in_href.len();
-    Some(decoded[path_start..].to_string())
+/// Returns the last segment of an `href`, percent-decoded. Returns `None` if
+/// decoding fails.
+fn href_to_file_name(href: &str) -> Option<String> {
+    let last_segment = href.rsplit('/').next()?;
+    Some(urlencoding::decode(last_segment).ok()?.into_owned())
 }
 
 /// Classifies an error by its WebDAV status code.
@@ -466,22 +464,18 @@ mod tests {
         );
     }
 
-    /// href 剥前缀、解码；根目录本身是空串；不在根目录下的是 None。
+    /// 只取最后一段，再解码；解码出来不是 UTF-8 的是 None。
     #[test]
-    fn href_to_relative_path_strips_the_server_prefix() {
+    fn href_to_file_name_takes_the_last_segment() {
         assert_eq!(
-            href_to_relative_path("/dav/hindsight/manifest.abc.json").as_deref(),
+            href_to_file_name("/dav/hindsight/manifest.abc.json").as_deref(),
             Some("manifest.abc.json")
         );
         assert_eq!(
-            href_to_relative_path("https://dav.example.com/dav/hindsight/a%20b/").as_deref(),
-            Some("a b/")
+            href_to_file_name("https://dav.example.com/dav/hindsight/a%20b.json").as_deref(),
+            Some("a b.json")
         );
-        assert_eq!(
-            href_to_relative_path("/dav/hindsight/").as_deref(),
-            Some("")
-        );
-        assert_eq!(href_to_relative_path("/dav/other/x.json"), None);
+        assert_eq!(href_to_file_name("/dav/hindsight/%FF.json"), None);
     }
 
     /// 列根目录只给文件，路径相对根目录；根目录自己、子目录、子目录里的文件都不在里面。
@@ -499,6 +493,27 @@ mod tests {
             .map(|f| (f.path, f.modified))
             .collect();
         assert_eq!(listed, [("manifest.abc.json".into(), Some(modified))]);
+    }
+
+    /// 服务器在 `href` 前面加什么都不影响结果：用户填的地址里本来就有 `hindsight`、
+    /// 主机名就叫 `hindsight`、反向代理去掉了一段路径。
+    #[tokio::test]
+    async fn list_root_does_not_depend_on_the_server_prefix() {
+        for prefix in [
+            "/dav/hindsight/",
+            "/hindsight/",
+            "/dav/hindsight/hindsight/",
+            "/hindsight/dav/hindsight/",
+            "https://hindsight/dav/hindsight/",
+        ] {
+            let fake = FakeDav::with_prefix(prefix);
+            fake.seed_file("manifest.a b.json", b"{}").await;
+
+            let files = Dav::Fake(Arc::new(fake)).list_root().await.unwrap();
+
+            let paths: Vec<_> = files.unwrap().into_iter().map(|f| f.path).collect();
+            assert_eq!(paths, ["manifest.a b.json"], "前缀 {prefix}");
+        }
     }
 
     /// 401 是用户名或密码不对；507 是空间满；403 只有响应体里有 AccountExpired 才是账号
