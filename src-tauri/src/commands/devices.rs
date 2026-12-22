@@ -1,6 +1,6 @@
 use tauri::State;
 
-use crate::repo::devices::{self, DeviceRow};
+use crate::repo::sync::devices::{self, DeviceRow};
 use crate::storage::DbPool;
 
 /// 拉所有已知设备（本机 + 同步看到的远端设备）的清单。

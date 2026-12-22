@@ -29,7 +29,7 @@ use layout::path_to_flat_name;
 use manifest::{manifest_to_device_id, Manifest};
 
 use crate::error::{Error, Result};
-use crate::repo::sync_cursor;
+use crate::repo::sync::sync_cursor;
 use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::cloud::{rewind_cursor, FailureKind, FileMeta};
 use crate::sync::file_name::{Dataset, FileName};

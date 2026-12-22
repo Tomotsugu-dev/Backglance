@@ -12,8 +12,9 @@ use crate::capture::idle::{self, IdleSource};
 use crate::capture::{browser_url, ignore, screenshot};
 use crate::error::Result;
 use crate::memory::{frames as memory_frames, MemoryDb, MemoryHandle};
+use crate::repo::classification::{app_groups, categories, site_rules};
 use crate::repo::settings::TimeRange;
-use crate::repo::{activities, app_groups, categories, process_paths, purge, site_rules};
+use crate::repo::{activities, process_paths, purge};
 use crate::storage::DbPool;
 
 const POLL_INTERVAL_SECS: u64 = 5;
@@ -1158,7 +1159,7 @@ fn register_frame(memory: Option<&MemoryDb>, path: &str, at: DateTime<Local>, in
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repo::categories::assign_app;
+    use crate::repo::classification::categories::assign_app;
 
     fn tr(start: &str, end: &str) -> TimeRange {
         TimeRange {
@@ -1760,7 +1761,7 @@ mod tests {
     #[tokio::test]
     async fn private_site_is_not_recorded_but_other_sites_are() {
         let pool = crate::repo::test_util::fresh_test_pool().await;
-        crate::repo::site_rules::set(&pool, "google.com", "private")
+        crate::repo::classification::site_rules::set(&pool, "google.com", "private")
             .await
             .unwrap();
         let (service, focus, _rx) = fake_service(&pool);
@@ -1781,7 +1782,7 @@ mod tests {
     #[tokio::test]
     async fn private_site_is_found_with_host_recording_off() {
         let pool = crate::repo::test_util::fresh_test_pool().await;
-        crate::repo::site_rules::set(&pool, "google.com", "private")
+        crate::repo::classification::site_rules::set(&pool, "google.com", "private")
             .await
             .unwrap();
         let (service, focus, _rx) = fake_service(&pool);
@@ -1800,9 +1801,14 @@ mod tests {
         app_groups::ensure_group(&pool, "Google Chrome")
             .await
             .unwrap();
-        crate::repo::site_rules::set_for_browser(&pool, "google.com", "Google Chrome", "private")
-            .await
-            .unwrap();
+        crate::repo::classification::site_rules::set_for_browser(
+            &pool,
+            "google.com",
+            "Google Chrome",
+            "private",
+        )
+        .await
+        .unwrap();
         let (service, focus, _rx) = fake_service(&pool);
 
         focus.show("chrome.exe", Some("https://google.com/"));
@@ -1870,9 +1876,14 @@ mod tests {
         app_groups::merge(&pool, "Firefox Nightly", "Firefox")
             .await
             .unwrap();
-        crate::repo::site_rules::set_for_browser(&pool, "bank.example", "Firefox", "private")
-            .await
-            .unwrap();
+        crate::repo::classification::site_rules::set_for_browser(
+            &pool,
+            "bank.example",
+            "Firefox",
+            "private",
+        )
+        .await
+        .unwrap();
         delete_app(&pool, "Firefox").await;
         let (service, focus, _rx) = fake_service(&pool);
 
@@ -1929,7 +1940,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_url_counts_as_not_private() {
         let pool = crate::repo::test_util::fresh_test_pool().await;
-        crate::repo::site_rules::set(&pool, "google.com", "private")
+        crate::repo::classification::site_rules::set(&pool, "google.com", "private")
             .await
             .unwrap();
         let (service, focus, _rx) = fake_service(&pool);
@@ -2005,7 +2016,7 @@ mod tests {
     #[tokio::test]
     async fn switching_to_a_private_site_during_the_shot_records_nothing() {
         let pool = crate::repo::test_util::fresh_test_pool().await;
-        crate::repo::site_rules::set(&pool, "bank.example", "private")
+        crate::repo::classification::site_rules::set(&pool, "bank.example", "private")
             .await
             .unwrap();
         let (service, focus, mut rx) = fake_service(&pool);
@@ -2030,7 +2041,7 @@ mod tests {
     #[tokio::test]
     async fn page_turning_unreadable_during_the_shot_drops_it() {
         let pool = crate::repo::test_util::fresh_test_pool().await;
-        crate::repo::site_rules::set(&pool, "bank.example", "private")
+        crate::repo::classification::site_rules::set(&pool, "bank.example", "private")
             .await
             .unwrap();
         let (service, focus, _rx) = fake_service(&pool);
@@ -2049,7 +2060,7 @@ mod tests {
     #[tokio::test]
     async fn unreadable_page_takes_no_screenshot_when_private_sites_are_set() {
         let pool = crate::repo::test_util::fresh_test_pool().await;
-        crate::repo::site_rules::set(&pool, "bank.example", "private")
+        crate::repo::classification::site_rules::set(&pool, "bank.example", "private")
             .await
             .unwrap();
         let (service, focus, _rx) = fake_service(&pool);
@@ -2071,9 +2082,14 @@ mod tests {
         app_groups::ensure_group(&pool, "Google Chrome")
             .await
             .unwrap();
-        crate::repo::site_rules::set_for_browser(&pool, "bank.example", "Google Chrome", "private")
-            .await
-            .unwrap();
+        crate::repo::classification::site_rules::set_for_browser(
+            &pool,
+            "bank.example",
+            "Google Chrome",
+            "private",
+        )
+        .await
+        .unwrap();
         let (service, focus, _rx) = fake_service(&pool);
         let dir = screenshots_on(&service).await;
 

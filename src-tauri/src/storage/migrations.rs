@@ -203,7 +203,7 @@ const CROSS_OS_CLEANUP_SQL: &str = "";
 ///   - payload.localDate 是 [dirty_files] 唯一用到的字段（决定文件名 day 部分）
 ///   - entity_pk 用 MIN(id) 仅满足 NOT NULL 约束；build_activities_day 实际重新查全量
 ///   - next_retry_at 必须跟 chrono::to_rfc3339() 同格式 ("...+00:00") 才能被字典序对比
-///     选中（[repo/outbox.rs:read_due]）。SQLite 的 datetime() 输出 "...Z" 后缀比不过，
+///     选中（[repo/sync/outbox.rs:read_due]）。SQLite 的 datetime() 输出 "...Z" 后缀比不过，
 ///     这里直接写远古时间字面量。
 ///
 /// 副作用：每台老设备启动后会一次性多推几次（每个历史日期一次），其它设备 pull 时会
@@ -637,14 +637,14 @@ const ACTIVITIES_LOCAL_REMOTE_ID_SQL: &str = r#"
 /// 日/周/月统计图表、Top 排行榜、AI 总结都看不到。
 ///
 /// 字段设计：
-/// - `builtin = 1` 让 [`categories::delete`](crate::repo::categories::delete) 现有的
+/// - `builtin = 1` 让 [`categories::delete`](crate::repo::classification::categories::delete) 现有的
 ///   "内置分类不可删"检查生效。v5 把所有旧默认分类的 builtin 置 0，本次是唯一保留 1 的。
 /// - `updated_at = '1970-01-01T00:00:00Z'` epoch 时间戳 → 任何用户改动（rename/换色/换 icon）
 ///   通过 sync LWW 必然覆盖，跨设备一致。
 /// - `sort_order = MAX+1` 排到列表最末（用户主动拖动可改）。
 ///
 /// 不入 outbox：对齐 v5/v6 默认分类的 migration 做法——各端独立 INSERT OR IGNORE 幂等，
-/// 改名等用户操作走正常 [`update`](crate::repo::categories::update) 路径 enqueue 同步。
+/// 改名等用户操作走正常 [`update`](crate::repo::classification::categories::update) 路径 enqueue 同步。
 ///
 /// 软删边界：若用户曾通过非常手段删过 hidden（deleted_at 非空），INSERT OR IGNORE
 /// 跳过 → 不自动复活。这是 acceptable 取舍：正常 API 路径有 builtin 守门，不应有此情况。

@@ -4,7 +4,7 @@ use chrono::Local;
 use tauri::State;
 
 use crate::icons::site::{self, DownloadRound, ReqwestHttp, Store};
-use crate::repo::site_rules;
+use crate::repo::classification::site_rules;
 use crate::storage::DbPool;
 
 /// Returns the downloaded icons as host to file path, for the frontend to turn into image

@@ -1,5 +1,5 @@
 use crate::error::Result;
-use crate::repo::sync_versions;
+use crate::repo::sync::sync_versions;
 use crate::storage::DbPool;
 use crate::sync::payload::VersionPayload;
 

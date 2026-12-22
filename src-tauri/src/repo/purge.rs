@@ -18,9 +18,11 @@ use rusqlite::Connection;
 
 use crate::error::{Error, Result};
 use crate::memory::MemoryDb;
-use crate::repo::app_groups;
-use crate::repo::outbox::{enqueue_days, OutboxEntity};
-use crate::repo::sql::{from_stats_category_sql, matching_rule_host_sql, FROM_MEMBER_GROUP};
+use crate::repo::classification::app_groups;
+use crate::repo::classification::sql::{
+    from_stats_category_sql, matching_rule_host_sql, FROM_MEMBER_GROUP,
+};
+use crate::repo::sync::outbox::{enqueue_days, OutboxEntity};
 use crate::storage::{utc_now_rfc3339, DbPool, DbResult, SqliteResultExt};
 
 /// What to delete.
@@ -679,7 +681,7 @@ fn column<T: rusqlite::types::FromSql>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repo::categories::assign_app;
+    use crate::repo::classification::categories::assign_app;
     use crate::repo::test_util::{fresh_test_pool, TEST_SELF_ID};
 
     async fn seed_vscode_group(pool: &DbPool) {
@@ -1074,7 +1076,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hs-purge-private-{}", std::process::id()));
         assign_app(&pool, "Tor", "private").await.unwrap();
         assign_app(&pool, "Firefox", "browse").await.unwrap();
-        crate::repo::site_rules::set(&pool, "google.com", "private")
+        crate::repo::classification::site_rules::set(&pool, "google.com", "private")
             .await
             .unwrap();
         let day = "2026-11-05";
@@ -1115,7 +1117,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hs-purge-session-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assign_app(&pool, "Firefox", "browse").await.unwrap();
-        crate::repo::site_rules::set(&pool, "google.com", "private")
+        crate::repo::classification::site_rules::set(&pool, "google.com", "private")
             .await
             .unwrap();
         let day = "2026-11-05";
@@ -1291,10 +1293,10 @@ mod tests {
     async fn count_site_data_skips_subdomains_with_own_rules() {
         let pool = fresh_test_pool().await;
         let dir = std::env::temp_dir().join(format!("hs-count-site-{}", std::process::id()));
-        crate::repo::site_rules::set(&pool, "google.com", "browse")
+        crate::repo::classification::site_rules::set(&pool, "google.com", "browse")
             .await
             .unwrap();
-        crate::repo::site_rules::set(&pool, "mail.google.com", "talk")
+        crate::repo::classification::site_rules::set(&pool, "mail.google.com", "talk")
             .await
             .unwrap();
         for host in [
@@ -1323,7 +1325,7 @@ mod tests {
     /// 给几个浏览器各插一行：应用组跟采集时一样建好。
     async fn seed_browser_rows(pool: &DbPool, rows: &[(&str, &str)]) {
         for (app, host) in rows {
-            crate::repo::app_groups::ensure_group(pool, app)
+            crate::repo::classification::app_groups::ensure_group(pool, app)
                 .await
                 .unwrap();
             seed_row(pool, app, Some(host), TEST_SELF_ID, "2026-11-05").await;
@@ -1359,9 +1361,14 @@ mod tests {
             ],
         )
         .await;
-        crate::repo::site_rules::set_for_browser(&pool, "google.com", "Firefox", "private")
-            .await
-            .unwrap();
+        crate::repo::classification::site_rules::set_for_browser(
+            &pool,
+            "google.com",
+            "Firefox",
+            "private",
+        )
+        .await
+        .unwrap();
 
         let report = purge(&pool, None, &dir, TEST_SELF_ID, &PurgeTarget::Private)
             .await
@@ -1390,12 +1397,17 @@ mod tests {
             ],
         )
         .await;
-        crate::repo::site_rules::set(&pool, "mail.google.com", "talk")
+        crate::repo::classification::site_rules::set(&pool, "mail.google.com", "talk")
             .await
             .unwrap();
-        crate::repo::site_rules::set_for_browser(&pool, "google.com", "Firefox", "video")
-            .await
-            .unwrap();
+        crate::repo::classification::site_rules::set_for_browser(
+            &pool,
+            "google.com",
+            "Firefox",
+            "video",
+        )
+        .await
+        .unwrap();
         let google_in = |browser: &str| PurgeTarget::Site {
             host: "google.com".into(),
             browser_group_id: browser.into(),

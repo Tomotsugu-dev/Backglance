@@ -56,7 +56,11 @@ pub(super) async fn merge(pool: &DbPool, body: &[u8]) -> Result<()> {
             let cur_deleted = matches!(cur, Some((_, Some(_))));
             let just_deleted = row.deleted_at.is_some() && !cur_deleted;
             if just_deleted {
-                crate::repo::categories::cascade_category_deletion(conn, &row.id, &row.updated_at)?;
+                crate::repo::classification::categories::cascade_category_deletion(
+                    conn,
+                    &row.id,
+                    &row.updated_at,
+                )?;
             }
             Ok(())
         },

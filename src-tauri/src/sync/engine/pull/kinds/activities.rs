@@ -1,6 +1,6 @@
 use crate::capture::ignore::{is_excluded, IgnoreRule};
 use crate::error::Result;
-use crate::repo::categories::is_private;
+use crate::repo::classification::categories::is_private;
 use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::payload::ActivityPayload;
 
@@ -182,7 +182,7 @@ async fn upsert_remote_activity(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repo::categories::assign_app;
+    use crate::repo::classification::categories::assign_app;
     use crate::repo::test_util::fresh_test_pool;
 
     const DAY: &str = "2026-05-15";
@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(remote_ids_for(&pool, OTHER_DEVICE).await, ["1", "2", "3"]);
 
         assign_app(&pool, "Tor", "private").await.unwrap();
-        crate::repo::site_rules::set(&pool, "google.com", "private")
+        crate::repo::classification::site_rules::set(&pool, "google.com", "private")
             .await
             .unwrap();
         merge(&pool, OTHER_DEVICE, DAY, body.as_bytes(), &[])

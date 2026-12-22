@@ -116,7 +116,7 @@ impl AiDataPolicy {
     /// Returns the WHERE condition to add to a main database query. Use it with
     /// [`from_stats_category_sql`], which gives the aliases `a` and `c`.
     ///
-    /// [`from_stats_category_sql`]: crate::repo::sql::from_stats_category_sql
+    /// [`from_stats_category_sql`]: crate::repo::classification::sql::from_stats_category_sql
     pub fn main_filter(&self) -> String {
         // Category ids and keywords come from the user, so escape them before adding them
         let ids: Vec<String> = self
@@ -220,7 +220,7 @@ fn sql_text(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repo::sql::{from_stats_category_sql, host_rule_with_sql};
+    use crate::repo::classification::sql::{from_stats_category_sql, host_rule_with_sql};
     use crate::repo::test_util::fresh_test_pool;
     use crate::storage::DbPool;
 

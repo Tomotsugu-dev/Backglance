@@ -1,6 +1,6 @@
 use crate::error::Result;
 use crate::memory::MemoryDb;
-use crate::repo::categories::is_private;
+use crate::repo::classification::categories::is_private;
 use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::payload::MemorySessionPayload;
 
@@ -94,7 +94,7 @@ pub(super) async fn merge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repo::categories::assign_app;
+    use crate::repo::classification::categories::assign_app;
     use crate::repo::test_util::fresh_test_pool;
 
     const DAY: &str = "2026-11-05";

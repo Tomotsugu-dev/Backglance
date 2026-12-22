@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Local, Timelike};
 
-use crate::repo::sync_cursor;
+use crate::repo::sync::sync_cursor;
 use crate::repo::test_util::DataDirOverride;
 use crate::storage::{migrations, utc_now_rfc3339, DbPool, SqliteResultExt};
 use crate::sync::backend_switch::{switch_backend, NewBackend};
@@ -496,7 +496,7 @@ async fn clear_data_keeps_other_devices_groups() {
     // 两台都用过 Code：各自建了分组和成员
     let captured = Local::now();
     for dev in [&a, &b] {
-        crate::repo::app_groups::ensure_group(&dev.pool, "Code")
+        crate::repo::classification::app_groups::ensure_group(&dev.pool, "Code")
             .await
             .unwrap();
         insert_sealed(dev, "Code", captured, 30).await;
@@ -1114,7 +1114,7 @@ async fn enqueue_memory_day(dev: &TestDevice, day: &str) {
     dev.pool
         .0
         .call(move |conn| {
-            use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
+            use crate::repo::sync::outbox::{enqueue, OutboxEntity, OutboxOp};
             enqueue(conn, OutboxOp::Upsert, OutboxEntity::Memory, &day, &payload).db()
         })
         .await
@@ -1273,7 +1273,7 @@ async fn pull_purges_private_data_after_merging_groups() {
     b.engine.sync_now().await.unwrap();
     assert_eq!(count_for_device(&b, "device-a").await, 1);
 
-    crate::repo::categories::assign_app(&a.pool, "Tor", "private")
+    crate::repo::classification::categories::assign_app(&a.pool, "Tor", "private")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -1295,7 +1295,7 @@ async fn pull_purges_private_data_after_merging_only_app_groups() {
     insert_sealed(&b, "Code", captured, 30).await;
     // A 先建好 Tor 的分组和成员。updated_at 是秒级、合并用严格 `>`：把分组的时间拨回过去，
     // 后面改分类时就不会和它落在同一秒
-    crate::repo::app_groups::ensure_group(&a.pool, "Tor")
+    crate::repo::classification::app_groups::ensure_group(&a.pool, "Tor")
         .await
         .unwrap();
     a.pool
@@ -1314,7 +1314,7 @@ async fn pull_purges_private_data_after_merging_only_app_groups() {
     b.engine.sync_now().await.unwrap();
     assert_eq!(count_for_device(&b, "device-a").await, 1);
 
-    crate::repo::categories::assign_app(&a.pool, "Tor", "private")
+    crate::repo::classification::categories::assign_app(&a.pool, "Tor", "private")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -1364,7 +1364,7 @@ async fn pull_purges_private_data_after_merging_only_site_rules() {
         .unwrap();
     insert_sealed(&b, "Code", captured, 30).await;
 
-    crate::repo::site_rules::set(&a.pool, "example.com", "private")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "private")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -1402,7 +1402,7 @@ async fn pull_deletes_private_data_when_the_memory_db_is_off() {
     b.engine.sync_now().await.unwrap();
     assert_eq!(count_for_device(&b, "device-a").await, 1);
 
-    crate::repo::categories::assign_app(&a.pool, "Tor", "private")
+    crate::repo::classification::categories::assign_app(&a.pool, "Tor", "private")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -1437,7 +1437,7 @@ async fn pull_deletes_private_data_when_the_migration_fails_during_the_round() {
         )),
         "device-b".into(),
     ));
-    crate::repo::categories::assign_app(&a.pool, "Tor", "private")
+    crate::repo::classification::categories::assign_app(&a.pool, "Tor", "private")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -1465,7 +1465,7 @@ async fn private_app_data_is_deleted_on_every_device() {
     b.engine.sync_now().await.unwrap();
     assert_eq!(count_for_device(&b, "device-a").await, 2);
 
-    crate::repo::categories::assign_app(&a.pool, "Tor", "private")
+    crate::repo::classification::categories::assign_app(&a.pool, "Tor", "private")
         .await
         .unwrap();
     let (tx, _rx) = tokio::sync::mpsc::channel(8);
@@ -1537,8 +1537,8 @@ async fn tick() {
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
 }
 
-fn new_super(name: &str) -> crate::repo::super_categories::SuperCategoryInput {
-    crate::repo::super_categories::SuperCategoryInput {
+fn new_super(name: &str) -> crate::repo::classification::super_categories::SuperCategoryInput {
+    crate::repo::classification::super_categories::SuperCategoryInput {
         name: name.into(),
         color: "#123456".into(),
         icon: "Box".into(),
@@ -1547,7 +1547,7 @@ fn new_super(name: &str) -> crate::repo::super_categories::SuperCategoryInput {
 
 #[tokio::test]
 async fn super_category_create_assign_unassign_syncs_to_peer() {
-    use crate::repo::super_categories as sc;
+    use crate::repo::classification::super_categories as sc;
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive.clone()).await;
     let b = make_device("device-b", drive.clone()).await;
@@ -1579,7 +1579,7 @@ async fn super_category_create_assign_unassign_syncs_to_peer() {
 
 #[tokio::test]
 async fn super_category_rename_stays_local_and_reorder_syncs() {
-    use crate::repo::super_categories as sc;
+    use crate::repo::classification::super_categories as sc;
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive.clone()).await;
     let b = make_device("device-b", drive.clone()).await;
@@ -1627,7 +1627,7 @@ async fn super_category_rename_stays_local_and_reorder_syncs() {
 
 #[tokio::test]
 async fn super_category_delete_syncs_and_detaches_children_on_peer() {
-    use crate::repo::super_categories as sc;
+    use crate::repo::classification::super_categories as sc;
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive.clone()).await;
     let b = make_device("device-b", drive.clone()).await;
@@ -1669,7 +1669,7 @@ async fn super_category_delete_syncs_and_detaches_children_on_peer() {
 /// 老版本对端推的分类文件没有 `superCategoryId`:新设备保留本地归类,不清空。
 #[tokio::test]
 async fn category_file_from_an_old_peer_keeps_local_super_category() {
-    use crate::repo::super_categories as sc;
+    use crate::repo::classification::super_categories as sc;
     let drive = Arc::new(InMemoryDriveStore::new());
     let b = make_device("device-b", drive.clone()).await;
     let sup = sc::create(&b.pool, new_super("甲")).await.unwrap();
@@ -1720,7 +1720,7 @@ async fn category_file_from_an_old_peer_keeps_local_super_category() {
 /// 旧版本不认识大类文件,Core 游标已经越过它。升级后大类走自己的游标,照样拉得到;
 /// 活动历史不重新下载。
 async fn super_category_skipped_by_an_older_version_arrives(a: &TestDevice, b: &TestDevice) {
-    use crate::repo::super_categories as sc;
+    use crate::repo::classification::super_categories as sc;
     insert_sealed(a, "Code", Local::now(), 30).await;
     let sup = sc::create(&a.pool, new_super("甲")).await.unwrap();
     a.engine.sync_now().await.unwrap();
@@ -2931,7 +2931,7 @@ async fn switching_to_webdav_uploads_this_devices_history() {
     let yesterday = today - Duration::days(1);
     insert_sealed(&a, "Code", yesterday, 30).await;
     insert_sealed(&a, "Code", today, 30).await;
-    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -2990,7 +2990,7 @@ async fn stored_site_rule(pool: &DbPool, host: &str) -> (String, Option<String>)
 }
 
 async fn exercise_site_rule_changes(a: &TestDevice, b: &TestDevice) {
-    use crate::repo::site_rules;
+    use crate::repo::classification::site_rules;
     site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
@@ -3026,7 +3026,7 @@ async fn exercise_site_rule_changes(a: &TestDevice, b: &TestDevice) {
         ("code".into(), None)
     );
 
-    crate::repo::categories::delete(&a.pool, "code")
+    crate::repo::classification::categories::delete(&a.pool, "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -3058,7 +3058,7 @@ async fn site_rules_keep_reserved_scopes_when_pushed_by_another_device() {
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive.clone()).await;
     let b = make_device("device-b", drive.clone()).await;
-    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
     a.pool.0.call(|conn| {
@@ -3070,7 +3070,7 @@ async fn site_rules_keep_reserved_scopes_when_pushed_by_another_device() {
     }).await.unwrap();
     a.engine.sync_now().await.unwrap();
     b.engine.sync_now().await.unwrap();
-    crate::repo::site_rules::set(&b.pool, "other.example", "video")
+    crate::repo::classification::site_rules::set(&b.pool, "other.example", "video")
         .await
         .unwrap();
     b.engine.sync_now().await.unwrap();
@@ -3413,7 +3413,7 @@ async fn site_rules_empty_webdav_stream_remembers_the_manifest_until_rules_arriv
     b.engine.sync_now().await.unwrap();
     assert_eq!(&dav.calls().await[before..], &[Call::Propfind("".into())]);
 
-    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -3438,7 +3438,7 @@ async fn site_rules_first_pull_on_webdav_uses_its_own_bookmark_and_retries() {
     let b = make_webdav_device("device-b", dav.clone()).await;
     publish_version_file(&b).await;
     insert_sealed(&a, "Code", Local::now(), 30).await;
-    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -3521,11 +3521,11 @@ async fn site_rules_pull_retries_older_peer_after_a_manifest_download_failure() 
     let a = make_webdav_device("device-a", dav.clone()).await;
     let c = make_webdav_device("device-c", dav.clone()).await;
     let b = make_webdav_device("device-b", dav.clone()).await;
-    crate::repo::site_rules::set(&a.pool, "older.example", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "older.example", "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
-    crate::repo::site_rules::set(&c.pool, "newer.example", "video")
+    crate::repo::classification::site_rules::set(&c.pool, "newer.example", "video")
         .await
         .unwrap();
     c.engine.sync_now().await.unwrap();
@@ -3569,7 +3569,7 @@ async fn site_rules_pull_cursors_are_separate_when_switching_back_to_drive() {
 
     let dav = Arc::new(FakeDav::new());
     let a = make_webdav_device("device-a", dav.clone()).await;
-    crate::repo::site_rules::set(&a.pool, "webdav.example", "video")
+    crate::repo::classification::site_rules::set(&a.pool, "webdav.example", "video")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -4753,7 +4753,7 @@ async fn set_version_file(
 /// 它的版本号和本机一样以后，本机自动恢复，等着的文件照常合并（ADR-0024）。
 #[tokio::test]
 async fn a_newer_peer_stops_sync_until_the_versions_match() {
-    use crate::repo::sync_versions::UpdateRequired;
+    use crate::repo::sync::sync_versions::UpdateRequired;
     use crate::sync::payload::SYNC_VERSION;
 
     let drive = Arc::new(InMemoryDriveStore::new());
@@ -4900,7 +4900,7 @@ async fn a_version_file_that_fails_to_merge_stops_merging_for_the_round() {
     let a = make_device("device-a", drive.clone()).await;
     let b = make_device("device-b", drive.clone()).await;
     insert_sealed(&a, "Code", Local::now(), 60).await;
-    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -4944,7 +4944,7 @@ async fn a_busy_version_file_stops_every_stream_for_the_round() {
     let dav = Arc::new(FakeDav::new());
     let a = make_webdav_device("webdav-a", dav.clone()).await;
     let b = make_webdav_device("webdav-b", dav.clone()).await;
-    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -4968,7 +4968,7 @@ async fn a_missing_version_file_does_not_stop_merging() {
     let dav = Arc::new(FakeDav::new());
     let a = make_webdav_device("webdav-a", dav.clone()).await;
     let b = make_webdav_device("webdav-b", dav.clone()).await;
-    crate::repo::site_rules::set(&a.pool, "example.com", "code")
+    crate::repo::classification::site_rules::set(&a.pool, "example.com", "code")
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
@@ -4980,7 +4980,7 @@ async fn a_missing_version_file_does_not_stop_merging() {
 }
 
 async fn register_self(dev: &TestDevice) {
-    crate::repo::devices::upsert_self(
+    crate::repo::sync::devices::upsert_self(
         &dev.pool,
         dev.self_id.clone(),
         dev.self_id.clone(),
@@ -5020,7 +5020,7 @@ async fn exercise_version_read_after_upgrade(a: &TestDevice, b: &TestDevice) {
     forget_versions_like_0_13(b).await;
 
     b.engine.sync_now().await.unwrap();
-    let a_card = crate::repo::devices::list_all(&b.pool)
+    let a_card = crate::repo::sync::devices::list_all(&b.pool)
         .await
         .unwrap()
         .into_iter()
