@@ -9,11 +9,11 @@ use url::Url;
 
 use super::layout::{parse_multistatus, DavEntry};
 use crate::error::{Error, Result};
-use crate::sync::cloud::http_client;
+use crate::sync::cloud::{http_client, FailureKind};
 
 /// Name of the sync root directory on the server,
 /// appended to the user-provided base URL.
-pub(crate) const ROOT_DIR: &str = "hindsight/";
+const ROOT_DIR: &str = "hindsight/";
 
 /// The server's raw answers: a failure is an [`Error::WebDavHttp`] with its
 /// status code. [`Dav`] decides what each code means; other modules use only
@@ -225,10 +225,23 @@ impl Dav {
         }
     }
 
-    /// Lists the first level of the sync root. `None` means the root does not
-    /// exist yet: no device has uploaded anything.
-    pub(crate) async fn list_root(&self) -> Result<Option<Vec<DavEntry>>> {
-        none_if_missing(self.propfind("").await)
+    /// Lists the files in the sync root, excluding subdirectories.
+    /// `None` means the root does not exist yet: no device has uploaded anything.
+    pub(crate) async fn list_root(&self) -> Result<Option<Vec<RootFile>>> {
+        let Some(entries) = none_if_missing(self.propfind("").await)? else {
+            return Ok(None);
+        };
+        let files = entries
+            .into_iter()
+            .filter(|entry| !entry.is_dir)
+            .filter_map(|entry| {
+                Some(RootFile {
+                    path: href_to_relative_path(&entry.href)?,
+                    modified: entry.modified,
+                })
+            })
+            .collect();
+        Ok(Some(files))
     }
 
     /// Reads a whole file. `None` means the server answered that there is no such
@@ -303,6 +316,46 @@ fn none_if_missing<T>(result: Result<T>) -> Result<Option<T>> {
     }
 }
 
+/// A file in the sync root.
+pub(crate) struct RootFile {
+    /// Percent-decoded path relative to the sync root.
+    pub path: String,
+    /// The last modified time in RFC3339, or `None` if it is missing or invalid.
+    pub modified: Option<String>,
+}
+
+/// Converts the `href` from a `PROPFIND` response into a path relative to the
+/// sync root: percent-decoded, with everything up to and including the root
+/// directory (`/hindsight/`) removed. Returns `None` if the `href` has no root
+/// directory, or if percent-decoding fails.
+fn href_to_relative_path(href: &str) -> Option<String> {
+    let decoded = urlencoding::decode(href).ok()?;
+    let root_in_href = format!("/{ROOT_DIR}"); // "/hindsight/"
+    let path_start = decoded.find(&root_in_href)? + root_in_href.len();
+    Some(decoded[path_start..].to_string())
+}
+
+/// Classifies an error by its WebDAV status code.
+pub(crate) fn failure_kind(e: &Error) -> FailureKind {
+    match e {
+        // WebDAV 401: the user name or app password is wrong or was revoked.
+        // There is no refresh; the user has to enter it again (ADR-0007).
+        Error::WebDavHttp { status: 401, .. } => FailureKind::CredentialInvalid,
+        // 507: the cloud is out of space (ADR-0007 error table).
+        Error::WebDavHttp { status: 507, .. } => FailureKind::OutOfSpace,
+        // An expired Nutstore account answers PUT and DELETE with 403 and
+        // AccountExpired in the body.
+        Error::WebDavHttp {
+            status: 403, body, ..
+        } if body.contains("AccountExpired") => FailureKind::AccountExpired,
+        Error::WebDavHttp {
+            status: 429 | 503, ..
+        } => FailureKind::ServerBusy,
+        // Everything else is retried by the next tick.
+        _ => FailureKind::Transient,
+    }
+}
+
 impl DavOps for Dav {
     async fn propfind(&self, dir: &str) -> Result<Vec<DavEntry>> {
         match self {
@@ -356,6 +409,7 @@ impl DavOps for Dav {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -363,6 +417,7 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
+    use crate::sync::cloud::webdav::FakeDav;
 
     fn dav(base: &str) -> HttpDav {
         HttpDav::new(base).unwrap()
@@ -408,6 +463,75 @@ mod tests {
         assert_eq!(
             d.file_path_to_url("").unwrap().as_str(),
             "https://dav.example.com/dav/hindsight/"
+        );
+    }
+
+    /// href 剥前缀、解码；根目录本身是空串；不在根目录下的是 None。
+    #[test]
+    fn href_to_relative_path_strips_the_server_prefix() {
+        assert_eq!(
+            href_to_relative_path("/dav/hindsight/manifest.abc.json").as_deref(),
+            Some("manifest.abc.json")
+        );
+        assert_eq!(
+            href_to_relative_path("https://dav.example.com/dav/hindsight/a%20b/").as_deref(),
+            Some("a b/")
+        );
+        assert_eq!(
+            href_to_relative_path("/dav/hindsight/").as_deref(),
+            Some("")
+        );
+        assert_eq!(href_to_relative_path("/dav/other/x.json"), None);
+    }
+
+    /// 列根目录只给文件，路径相对根目录；根目录自己、子目录、子目录里的文件都不在里面。
+    #[tokio::test]
+    async fn list_root_returns_only_the_files_in_the_root() {
+        let fake = FakeDav::new();
+        let modified = fake.seed_file("manifest.abc.json", b"{}").await;
+        fake.seed_file("abc/categories.json", b"[]").await;
+
+        let files = Dav::Fake(Arc::new(fake)).list_root().await.unwrap();
+
+        let listed: Vec<_> = files
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.path, f.modified))
+            .collect();
+        assert_eq!(listed, [("manifest.abc.json".into(), Some(modified))]);
+    }
+
+    /// 401 是用户名或密码不对；507 是空间满；403 只有响应体里有 AccountExpired 才是账号
+    /// 过期；429、503 是服务器忙。坚果云限流就回 503，响应体是 BlockedTemporarily。
+    #[test]
+    fn failure_kind_sorts_401_507_403_429_503() {
+        let kind = |status, body: &str| {
+            failure_kind(&Error::WebDavHttp {
+                stage: "put",
+                status,
+                body: body.to_string(),
+            })
+        };
+        assert_eq!(kind(401, ""), FailureKind::CredentialInvalid);
+        assert_eq!(kind(507, ""), FailureKind::OutOfSpace);
+        assert_eq!(
+            kind(403, "<s:exception>AccountExpired</s:exception>"),
+            FailureKind::AccountExpired
+        );
+        assert_eq!(kind(403, ""), FailureKind::Transient);
+        assert_eq!(
+            kind(403, "<s:exception>OperationNotAllowed</s:exception>"),
+            FailureKind::Transient
+        );
+        assert_eq!(kind(429, ""), FailureKind::ServerBusy);
+        assert_eq!(kind(503, ""), FailureKind::ServerBusy);
+        assert_eq!(
+            kind(
+                503,
+                "<s:exception>BlockedTemporarily</s:exception>\
+                 <s:message>Too many requests are received recently</s:message>"
+            ),
+            FailureKind::ServerBusy
         );
     }
 

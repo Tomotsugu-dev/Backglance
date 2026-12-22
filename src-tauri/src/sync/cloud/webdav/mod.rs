@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use account_hash::cursor_name_prefix;
-use dav::{Dav, HttpDav};
+use dav::{Dav, HttpDav, RootFile};
 use layout::path_to_flat_name;
 use manifest::{manifest_to_device_id, Manifest};
 
@@ -52,30 +52,6 @@ pub(crate) enum UploadMethod {
     /// `PUT` to a `.tmp-` name, then `MOVE` onto the file name. For servers
     /// whose `PUT` can leave a half-written file behind, such as Nextcloud.
     TempThenMove,
-}
-
-fn failure_kind(e: &Error) -> FailureKind {
-    match e {
-        // WebDAV 401: the user name or app password is wrong or was revoked.
-        // There is no refresh; the user has to enter it again (ADR-0007).
-        Error::WebDavHttp { status: 401, .. } => FailureKind::CredentialInvalid,
-        // The saved password does not decrypt: the local key has changed (the
-        // database was copied to another machine, or the system was
-        // reinstalled). Entering the password again is the only way out.
-        Error::Crypto(_) => FailureKind::CredentialInvalid,
-        // 507: the cloud is out of space (ADR-0007 error table).
-        Error::WebDavHttp { status: 507, .. } => FailureKind::OutOfSpace,
-        // An expired Nutstore account answers PUT and DELETE with 403 and
-        // AccountExpired in the body.
-        Error::WebDavHttp {
-            status: 403, body, ..
-        } if body.contains("AccountExpired") => FailureKind::AccountExpired,
-        Error::WebDavHttp {
-            status: 429 | 503, ..
-        } => FailureKind::ServerBusy,
-        // Everything else is retried by the next tick.
-        _ => FailureKind::Transient,
-    }
 }
 
 /// Nutstore's WebDAV host.
@@ -201,7 +177,13 @@ impl WebDavClient {
     }
 
     pub(crate) fn failure_kind(&self, e: &Error) -> FailureKind {
-        failure_kind(e)
+        match e {
+            // The saved password does not decrypt: the local key has changed (the
+            // database was copied to another machine, or the system was
+            // reinstalled). Entering the password again is the only way out.
+            Error::Crypto(_) => FailureKind::CredentialInvalid,
+            _ => dav::failure_kind(e),
+        }
     }
 
     pub(crate) fn pull_cursor_name(&self, dataset: Dataset) -> String {
@@ -223,25 +205,19 @@ impl WebDavClient {
     /// manifest, its bookmark records that manifest, and the next round does not
     /// download it for that dataset (ADR-0009 §4).
     pub(crate) async fn list(&self, streams: &[(Dataset, &str)]) -> Result<Vec<FileMeta>> {
-        let Some(entries) = self.dav.list_root().await? else {
+        let Some(root_files) = self.dav.list_root().await? else {
             // A new account: nobody has pushed, so there is nothing to pull.
             return Ok(Vec::new());
         };
         let mut out = Vec::new();
-        for entry in entries {
-            if entry.is_dir {
-                continue;
-            }
-            let Some(path) = href_to_relative_path(&entry.href) else {
-                continue;
-            };
+        for RootFile { path, modified } in root_files {
             let Some(device_id) = manifest_to_device_id(&path) else {
                 continue;
             };
             if device_id == self.self_id {
                 continue;
             }
-            let Some(manifest_time) = entry.modified else {
+            let Some(manifest_time) = modified else {
                 log::warn!("webdav: manifest of {device_id} has no modified time, skipped");
                 continue;
             };
@@ -339,17 +315,6 @@ impl WebDavClient {
     pub(crate) async fn download(&self, file_id: &str) -> Result<Option<Vec<u8>>> {
         self.dav.read(file_id).await
     }
-}
-
-/// Converts the `href` from a `PROPFIND` response into a path relative to the
-/// sync root: percent-decoded, with everything up to and including the root
-/// directory (`/hindsight/`) removed. Returns `None` if the `href` has no root
-/// directory, or if percent-decoding fails.
-fn href_to_relative_path(href: &str) -> Option<String> {
-    let decoded = urlencoding::decode(href).ok()?;
-    let root_in_href = format!("/{}", dav::ROOT_DIR); // "/hindsight/"
-    let path_start = decoded.find(&root_in_href)? + root_in_href.len();
-    Some(decoded[path_start..].to_string())
 }
 
 // ─────────────── Credentials in auth_state ───────────────
@@ -475,24 +440,6 @@ mod tests {
         Manifest::parse(&dav.file(&manifest_path(device)).await.unwrap()).unwrap()
     }
 
-    /// href 剥前缀、解码；根目录本身是空串；不在根目录下的是 None。
-    #[test]
-    fn href_to_relative_path_strips_the_server_prefix() {
-        assert_eq!(
-            href_to_relative_path("/dav/hindsight/manifest.abc.json").as_deref(),
-            Some("manifest.abc.json")
-        );
-        assert_eq!(
-            href_to_relative_path("https://dav.example.com/dav/hindsight/a%20b/").as_deref(),
-            Some("a b/")
-        );
-        assert_eq!(
-            href_to_relative_path("/dav/hindsight/").as_deref(),
-            Some("")
-        );
-        assert_eq!(href_to_relative_path("/dav/other/x.json"), None);
-    }
-
     /// 一台对端一行，里面按数据集各一个书签，写进去读出来一样；没有记录时是空的。
     #[tokio::test]
     async fn bookmarks_roundtrip_in_sync_cursor() {
@@ -588,7 +535,7 @@ mod tests {
             .unwrap();
 
         let err = client.ensure_credential().await.unwrap_err();
-        assert_eq!(failure_kind(&err), FailureKind::CredentialInvalid);
+        assert_eq!(client.failure_kind(&err), FailureKind::CredentialInvalid);
     }
 
     // ───── 读路径 ─────
@@ -867,52 +814,6 @@ mod tests {
         );
     }
 
-    /// 要用户重新填密码的只有两种：401，和存着的密码解不开。别的都等下一轮重试。
-    #[test]
-    fn failure_kind_asks_to_sign_in_only_for_a_dead_credential() {
-        let http = |status| Error::WebDavHttp {
-            stage: "propfind",
-            status,
-            body: String::new(),
-        };
-        assert_eq!(failure_kind(&http(401)), FailureKind::CredentialInvalid);
-        assert_eq!(
-            failure_kind(&Error::Crypto("aes decrypt")),
-            FailureKind::CredentialInvalid
-        );
-        assert_eq!(failure_kind(&http(403)), FailureKind::Transient);
-    }
-
-    /// 507 是空间满；403 只有响应体里有 AccountExpired 才是账号过期；429、503 是服务器忙。
-    /// 坚果云限流就回 503，响应体是 BlockedTemporarily。
-    #[test]
-    fn failure_kind_sorts_507_403_429_503() {
-        let put = |status, body: &str| Error::WebDavHttp {
-            stage: "put",
-            status,
-            body: body.to_string(),
-        };
-        assert_eq!(failure_kind(&put(507, "")), FailureKind::OutOfSpace);
-        assert_eq!(
-            failure_kind(&put(403, "<s:exception>AccountExpired</s:exception>")),
-            FailureKind::AccountExpired
-        );
-        assert_eq!(
-            failure_kind(&put(403, "<s:exception>OperationNotAllowed</s:exception>")),
-            FailureKind::Transient
-        );
-        assert_eq!(failure_kind(&put(429, "")), FailureKind::ServerBusy);
-        assert_eq!(failure_kind(&put(503, "")), FailureKind::ServerBusy);
-        assert_eq!(
-            failure_kind(&put(
-                503,
-                "<s:exception>BlockedTemporarily</s:exception>\
-                 <s:message>Too many requests are received recently</s:message>"
-            )),
-            FailureKind::ServerBusy
-        );
-    }
-
     /// connect 按用户填的地址定上传方式：坚果云直接 PUT，其他一律临时名加 MOVE。
     #[tokio::test]
     async fn connect_picks_the_upload_method_from_the_address() {
@@ -1047,33 +948,12 @@ mod tests {
             None | Some(404)
         ));
 
-        // PROPFIND：href 还原得成相对路径（名字带空格也行），文件带秒级 UTC 时间
+        // 列根目录：只有文件，没有目录 `a`；名字带空格也还原得成相对路径，带秒级 UTC 时间
         dav.put("a b.json", b"{}".to_vec()).await.unwrap();
-        let entries = dav.propfind("").await.unwrap();
-        let mut listed: Vec<(String, bool)> = entries
-            .iter()
-            .map(|e| {
-                // 坚果云的目录 href 不带尾斜杠，根目录也是；`list` 先跳过目录再解析 href，不受影响
-                let href = if e.is_dir && !e.href.ends_with('/') {
-                    format!("{}/", e.href)
-                } else {
-                    e.href.clone()
-                };
-                let path = href_to_relative_path(&href).expect("href 在根目录下");
-                (path.trim_end_matches('/').to_string(), e.is_dir)
-            })
-            .collect();
-        listed.sort();
-        assert_eq!(
-            listed,
-            vec![
-                (String::new(), true),
-                ("a".to_string(), true),
-                ("a b.json".to_string(), false),
-            ]
-        );
-        let file = entries.iter().find(|e| !e.is_dir).unwrap();
-        let modified = file.modified.as_deref().expect("文件有修改时间");
+        let files = Dav::Http(dav).list_root().await.unwrap().unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["a b.json"]);
+        let modified = files[0].modified.as_deref().expect("文件有修改时间");
         assert!(modified.ends_with('Z'), "{modified}");
         let t = chrono::DateTime::parse_from_rfc3339(modified).unwrap();
         let drift = chrono::Utc::now() - t.with_timezone(&chrono::Utc);
@@ -1152,7 +1032,7 @@ mod tests {
         match r {
             Ok(_) => "ok".to_string(),
             Err(e) => {
-                let kind = failure_kind(e);
+                let kind = super::dav::failure_kind(e);
                 match e {
                     Error::WebDavHttp { status, body, .. } => {
                         let head: String = body.chars().take(300).collect();
