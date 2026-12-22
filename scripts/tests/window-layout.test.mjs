@@ -50,20 +50,27 @@ test("main-window controls, lifecycle and fluid page widths", async (t) => {
       await page.screenshot({ path: path.join(screenshotDir, name), animations: "disabled" });
     };
 
+    // global.css 在"减少动画"时把所有过渡设成 1 ms，刚切换时读到的可能还是旧圆角，所以等它变
+    const waitForCorners = (rounded) =>
+      page.waitForFunction((want) => {
+        const shell = document.querySelector('[data-part="app"]');
+        return (getComputedStyle(shell).borderRadius !== "0px") === want;
+      }, rounded);
+
     await t.test("maximize and restore update the button and shell corners", async () => {
       await page.waitForFunction(() => document.querySelector("main")?.textContent.length > 100);
       await screenshot("normal-window.png");
       await maximize.click();
       await restore.waitFor();
       assert.equal(await shell.getAttribute("data-maximized"), "true");
-      assert.equal(await shell.evaluate((el) => getComputedStyle(el).borderRadius), "0px");
+      await waitForCorners(false);
       await page.setViewportSize({ width: 1920, height: 1080 });
       await screenshot("maximized-window.png");
       await restore.click();
       await maximize.waitFor();
       await page.setViewportSize({ width: 960, height: 720 });
       assert.equal(await shell.getAttribute("data-maximized"), "false");
-      assert.notEqual(await shell.evaluate((el) => getComputedStyle(el).borderRadius), "0px");
+      await waitForCorners(true);
       assert.equal(await page.evaluate(() => window.windowLayoutTest.toggleCount()), 2);
     });
 
@@ -125,7 +132,7 @@ test("main-window controls, lifecycle and fluid page widths", async (t) => {
       "/chat",
     ]) {
       await page.goto(`${base}&route=${encodeURIComponent(route)}`);
-      const content = page.locator('[data-part="content"]');
+      const content = page.locator('[data-part="content"] > main');
       const view = content.locator(':scope > [class*="_page_"]').first();
       await view.waitFor();
       for (const theme of ["minimal", "flat", "dark"]) {

@@ -74,7 +74,6 @@
 .swipeTrack {
   display: flex;
   width: 100%;
-  will-change: transform;
 }
 
 .swipeAnimated {
