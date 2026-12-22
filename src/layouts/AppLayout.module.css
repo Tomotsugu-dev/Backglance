@@ -47,15 +47,22 @@
   -webkit-user-select: none;
 }
 
-/* 主内容：left 锁在侧栏宽度（侧栏不再收起，无需 transition） */
-.content {
+/* 主内容的外框：left 锁在侧栏宽度（侧栏不再收起，无需 transition）。
+   背景画在这层，不画在滚动的 .content 上：滚动容器自己有背景时，WebKit 会为背景
+   多建一个和窗口一样大的图层，约 8 MB */
+.contentFrame {
   position: absolute;
   top: 0;
   bottom: 0;
   left: var(--sb-current-width);
   right: 0;
-  overflow: auto;
   background: var(--surface-card);
+}
+
+.content {
+  position: relative;
+  height: 100%;
+  overflow: auto;
   /* 隐藏滚动条（功能保留） */
   scrollbar-width: none;
 }

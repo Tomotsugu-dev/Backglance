@@ -132,7 +132,7 @@ test("main-window controls, lifecycle and fluid page widths", async (t) => {
       "/chat",
     ]) {
       await page.goto(`${base}&route=${encodeURIComponent(route)}`);
-      const content = page.locator('[data-part="content"]');
+      const content = page.locator('[data-part="content"] > main');
       const view = content.locator(':scope > [class*="_page_"]').first();
       await view.waitFor();
       for (const theme of ["minimal", "flat", "dark"]) {
