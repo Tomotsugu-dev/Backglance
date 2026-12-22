@@ -3,6 +3,7 @@ import "../../../web/demo-src/ui-state-demo";
 import { StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { api } from "../../../src/api/hindsight";
 import { AppLayout } from "../../../src/layouts/AppLayout";
 import TodayPage from "../../../src/pages/Today/TodayPage";
 import { SettingsProvider } from "../../../src/state/settings";
@@ -25,6 +26,14 @@ let maximized = false;
 let deferRead = false;
 let deferSubscriptions = false;
 let toggleCalls = 0;
+
+// ?memory=off：屏幕记忆库这次打不开，页面顶部出现提示
+if (new URLSearchParams(location.search).get("memory") === "off") {
+  api.memoryStatus = async () => ({
+    state: "off",
+    failure: { step: "open", kind: "busy", detail: "database is locked", appVersion: null },
+  });
+}
 
 function resize(value: boolean) {
   maximized = value;
