@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use chrono::{DateTime, Duration, Local, Timelike};
+use image::RgbImage;
 use serde::Serialize;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
@@ -12,7 +13,7 @@ use crate::capture::{browser_url, ignore, screenshot};
 use crate::error::Result;
 use crate::memory::{frames as memory_frames, MemoryDb, MemoryHandle};
 use crate::repo::settings::TimeRange;
-use crate::repo::{activities, app_groups, categories, process_paths, purge};
+use crate::repo::{activities, app_groups, categories, process_paths, purge, site_rules};
 use crate::storage::DbPool;
 
 const POLL_INTERVAL_SECS: u64 = 5;
@@ -95,7 +96,8 @@ pub struct FocusedWindow {
     /// The same domain as the activity row stores. None if the window matches a privacy keyword,
     /// or if the user turned off recording website domains
     pub url_host: Option<String>,
-    /// The title or the URL matches a privacy keyword
+    /// No screenshots: the title or the URL matches a privacy keyword, or the URL cannot be read
+    /// and a URL keyword or a private website might match it
     pub private: bool,
     /// Matches an ignore rule, so it is not counted in the statistics
     pub excluded: bool,
@@ -696,16 +698,17 @@ async fn tick(inner: &Inner) -> Result<()> {
         // 继承来的 URL 按 None 处理（fail-closed）：它只证明"焦点大概率没变"，
         // 不能证明"当前页面安全"。
         let privacy_url = if url_inherited { None } else { url.as_deref() };
-        // Nothing is recorded for apps and websites in the `private` category, and plugins get
-        // "away". The domain for this check is read whether or not "record website domains" is
-        // on. It is used only here and never written to the database.
-        let host = stats_host(privacy_url, is_browser, true);
-        if categories::is_private(&inner.pool, &info.app_name, host.as_deref()).await? {
+        // Must run before the privacy check: both app and per-browser site privacy rules live on
+        // app groups (e.g. a synced rule on "Google Chrome" applies to "chrome.exe" via alias
+        // grouping). Fail closed (`?`) if group creation fails so nothing is recorded unverified.
+        app_groups::ensure_group(&inner.pool, &info.app_name).await?;
+        // Skip recording private apps/sites and report "away" to plugins.
+        let privacy = check_privacy(inner, &info, privacy_url, is_browser).await?;
+        if privacy == Privacy::NoRecord {
             inner.focus_tx.lock().await.away(now);
             return Ok(());
         }
-        // 隐私过滤：标题或 URL（如果有）命中关键词 → 不截图，但活动行照常落库。
-        let skip = should_skip_for_privacy(inner, &info, privacy_url, is_browser).await;
+        let skip = privacy == Privacy::NoScreenshot;
         if skip && shoot {
             log::debug!(
                 "隐私过滤命中，跳过截图 app={} title={:?} url={:?} (inherited={url_inherited})",
@@ -719,22 +722,24 @@ async fn tick(inner: &Inner) -> Result<()> {
         }
         let shot = if skip || !shoot {
             None
-        } else {
-            match take_screenshot(inner, info.pid).await {
-                Some(path) => {
-                    // TOCTOU 复核：隐私判断用的是 tick 开始时的标题/URL，截图在几百 ms
-                    // 后才拍；同一浏览器进程内切 tab 不换 PID，pre-capture 的 PID 校验
-                    // 挡不住。拍完按"现在"的焦点再判一次，命中就丢图（活动行照常落库）。
-                    if recheck_privacy_after_shot(inner, &info, is_browser).await {
-                        log::info!("隐私复核命中，丢弃截图 app={}", info.app_name);
-                        let _ = tokio::fs::remove_file(&path).await;
-                        None
-                    } else {
-                        Some(path)
-                    }
+        } else if let Some(img) = grab_screenshot(inner, info.pid).await {
+            // The check before the grab used the window read at the start of the tick, and the
+            // grab comes a few hundred milliseconds later. Switching tabs in the same browser
+            // keeps the PID, so the PID check before the grab misses it. Check the window again
+            // after the grab, before saving.
+            match recheck_privacy_after_shot(inner, &info, is_browser).await? {
+                Privacy::NoRecord => {
+                    inner.focus_tx.lock().await.away(now);
+                    return Ok(());
                 }
-                None => None,
+                Privacy::NoScreenshot => {
+                    log::info!("隐私复核命中，丢弃截图 app={}", info.app_name);
+                    None
+                }
+                Privacy::Ok => save_screenshot(inner, img).await,
             }
+        } else {
+            None
         };
         // Register the screenshot in the memory database. OCR reads the screenshots to recognize
         // from there.
@@ -761,7 +766,7 @@ async fn tick(inner: &Inner) -> Result<()> {
             None
         } else {
             let enabled = *inner.record_browser_host.lock().await;
-            stats_host(privacy_url, is_browser, enabled)
+            extract_site_host(privacy_url, is_browser, enabled)
         };
         inner.focus_tx.lock().await.window(FocusedWindow {
             at: now,
@@ -773,10 +778,6 @@ async fn tick(inner: &Inner) -> Result<()> {
             focus: new_focus.clone(),
         });
         let id = activities::insert_new(&inner.pool, &info, now, shot, excluded, url_host).await?;
-        // 保证这个 process_name 有对应的 app_group / member（首次见到的应用建单成员组）
-        if let Err(e) = app_groups::ensure_group(&inner.pool, &info.app_name).await {
-            log::warn!("ensure_group 失败 ({}): {e}", info.app_name);
-        }
         // A path only changes with the app, so record it once per new activity,
         // not every tick.
         if let Some(path) = info.app_path.as_ref().filter(|p| !p.is_empty()) {
@@ -972,10 +973,13 @@ fn idle_seal_end(
     media_end.map_or(input_end, |t| t.max(input_end))
 }
 
-/// 活动行该落哪个网站域名：仅浏览器 + 开关开时取 [`browser_url::host_for_stats`]，
-/// 其余一律 None。隐私关键词命中与"继承的 URL 视为未知"两道闸在调用方
-/// （与截图共用同一个 skip 判定、同一个 privacy_url），这里不重复实现。
-fn stats_host(url: Option<&str>, is_browser: bool, enabled: bool) -> Option<String> {
+/// Extracts the normalized website host from `url` via [`browser_url::host_for_stats`].
+///
+/// - `url`: candidate URL to parse (callers should pass `None` if privacy rules withhold it).
+/// - `is_browser`: whether the foreground app is a browser; returns `None` if `false`.
+/// - `enabled`: whether host extraction is active for this call (e.g. the website-recording
+///   setting when persisting, or `true` for private-site checks); returns `None` if `false`.
+fn extract_site_host(url: Option<&str>, is_browser: bool, enabled: bool) -> Option<String> {
     let u = url?;
     if !is_browser || !enabled {
         return None;
@@ -999,54 +1003,89 @@ fn inherit_url(
     }
 }
 
-/// 隐私关键词是否命中本次焦点。
+/// The result of the privacy check. Privacy has two levels: not recorded, or recorded without
+/// screenshots.
+#[derive(Debug, PartialEq, Eq)]
+enum Privacy {
+    /// A private app or website: not recorded, and no screenshot
+    NoRecord,
+    /// Recorded as usual, but no screenshot: a privacy keyword matches, or the URL cannot be read,
+    /// so URL keywords and private websites cannot be ruled out
+    NoScreenshot,
+    /// Recorded, with a screenshot
+    Ok,
+}
+
+/// Decides whether the window `info` may be recorded and screenshotted. See [`Privacy`] for the
+/// results.
 ///
-/// fail-closed：浏览器在前台、配置了 URL 关键词、但这次没拿到 URL（连继承都没有，
-/// 比如浏览器刚启动的第一个 tick）→ 视为命中跳过截图。没法判定就不拍。
-async fn should_skip_for_privacy(
+/// `url` is the browser URL read just now, or `None` if it cannot be read. Pass `None` for apps
+/// that are not browsers.
+async fn check_privacy(
     inner: &Inner,
     info: &WindowInfo,
     url: Option<&str>,
     is_browser: bool,
-) -> bool {
+) -> Result<Privacy> {
+    // Extract the host even when "record website domains" is off—it is used only for this check
+    // and never persisted.
+    let host = extract_site_host(url, is_browser, true);
+    if categories::is_private(&inner.pool, &info.app_name, host.as_deref()).await? {
+        return Ok(Privacy::NoRecord);
+    }
     let url_kw = inner.privacy_url_keywords.lock().await.clone();
     let app_kw = inner.privacy_app_keywords.lock().await.clone();
-    if url_kw.is_empty() && app_kw.is_empty() {
-        return false;
+    // The URL cannot be read, so URL keywords and private websites cannot be ruled out: record as
+    // usual (ADR-0019), but take no screenshot
+    if is_browser
+        && url.is_none()
+        && (!url_kw.is_empty()
+            || site_rules::has_private_sites(&inner.pool, &info.app_name).await?)
+    {
+        return Ok(Privacy::NoScreenshot);
     }
-    if is_browser && url.is_none() && !url_kw.is_empty() {
-        return true;
+    if screenshot::policy::is_privacy_keyword_hit(
+        &info.app_name,
+        &info.title,
+        url,
+        &url_kw,
+        &app_kw,
+    ) {
+        return Ok(Privacy::NoScreenshot);
     }
-    screenshot::policy::should_skip_screenshot(&info.app_name, &info.title, url, &url_kw, &app_kw)
+    Ok(Privacy::Ok)
 }
 
-/// 截图后的隐私复核：按"现在"的窗口标题（浏览器再抓一次 URL）重跑同一套隐私规则。
-/// 返回 true = 应丢弃这张图。判定不了（窗口解析失败 / 前台进程已换）也返回 true——
-/// 无法证明安全就不留。没配任何关键词时直接 false，零开销。
+/// Checks privacy again with the focused window now, after the grab and before saving (with
+/// [`check_privacy`]).
+///
+/// This stops a screenshot from being saved when the check before the grab passed, but the user
+/// switched to a private page or another app at the moment of the grab:
+/// - If the focused window cannot be read, or another process is now in the foreground (`pid` or
+///   `app_name` differs from `expected`), it is unclear whose window was grabbed. Returns
+///   [`Privacy::NoScreenshot`] to drop the screenshot; the activity of `expected` is still
+///   recorded.
+/// - If it is still the same process, the window now (with the URL read again for a browser)
+///   goes to [`check_privacy`].
 async fn recheck_privacy_after_shot(
     inner: &Inner,
     expected: &WindowInfo,
     is_browser: bool,
-) -> bool {
-    let url_kw = inner.privacy_url_keywords.lock().await.clone();
-    let app_kw = inner.privacy_app_keywords.lock().await.clone();
-    if url_kw.is_empty() && app_kw.is_empty() {
-        return false;
-    }
-    let now_info = match inner.focus.focused_window() {
-        Ok(i) => i,
-        Err(_) => return true,
+) -> Result<Privacy> {
+    // TODO: if `focused_window()` returns an empty title here, it is not recovered as at the start
+    // of the tick, so a title keyword may be missed.
+    let Ok(now_info) = inner.focus.focused_window() else {
+        return Ok(Privacy::NoScreenshot);
     };
     if now_info.pid != expected.pid || now_info.app_name != expected.app_name {
-        // 前台已换进程：这张图的归属都不确定了，丢弃
-        return true;
+        return Ok(Privacy::NoScreenshot);
     }
-    let url = if is_browser && !url_kw.is_empty() {
+    let url = if is_browser {
         read_url_in_background(inner, &now_info).await
     } else {
         None
     };
-    should_skip_for_privacy(inner, &now_info, url.as_deref(), is_browser).await
+    check_privacy(inner, &now_info, url.as_deref(), is_browser).await
 }
 
 /// Reads the address of the browser window `window` on a background thread, see
@@ -1059,27 +1098,40 @@ async fn read_url_in_background(inner: &Inner, window: &WindowInfo) -> Option<St
         .flatten()
 }
 
-async fn take_screenshot(inner: &Inner, expected_pid: u32) -> Option<String> {
+/// The screenshot settings if screenshots are on and a folder is set, otherwise `None`.
+async fn screenshot_config(inner: &Inner) -> Option<ScreenshotConfig> {
     let cfg = inner.screenshot.lock().await.clone();
-    if !cfg.enabled || cfg.dir.trim().is_empty() {
-        return None;
-    }
-    let path = std::path::PathBuf::from(&cfg.dir);
-    match screenshot::capture_active_window(
-        path,
+    (cfg.enabled && !cfg.dir.trim().is_empty()).then_some(cfg)
+}
+
+/// Grabs the focused window, see [`screenshot::grab_focused`]. `None` if screenshots are off or
+/// nothing was grabbed.
+async fn grab_screenshot(inner: &Inner, expected_pid: u32) -> Option<RgbImage> {
+    screenshot_config(inner).await?;
+    screenshot::grab_focused(expected_pid)
+        .await
+        .unwrap_or_else(|e| {
+            log::warn!("截图失败: {e}");
+            None
+        })
+}
+
+/// Saves `img` as a JPEG with the screenshot settings and returns the path. `None` if screenshots
+/// are off or it was not saved.
+async fn save_screenshot(inner: &Inner, img: RgbImage) -> Option<String> {
+    let cfg = screenshot_config(inner).await?;
+    screenshot::save(
+        std::path::PathBuf::from(&cfg.dir),
+        img,
         cfg.target_width,
         cfg.target_height,
         cfg.jpeg_quality,
-        expected_pid,
     )
     .await
-    {
-        Ok(p) => p,
-        Err(e) => {
-            log::warn!("截图失败: {e}");
-            None
-        }
-    }
+    .unwrap_or_else(|e| {
+        log::warn!("截图失败: {e}");
+        None
+    })
 }
 
 /// Registers a screenshot in the memory database in a background task, without waiting for it to
@@ -1269,18 +1321,18 @@ mod tests {
     /// 域名落盘的闸：非浏览器 / 开关关 / 内部页 / 无 URL（未抓到或继承，调用方
     /// 传 None）→ None；正常网页取规范化域名。隐私关键词那道闸在调用方的 skip 判定里。
     #[test]
-    fn stats_host_gates() {
+    fn extract_site_host_gates() {
         let u = Some("https://www.GitHub.com/Tomotsugu-dev/Hindsight");
-        assert_eq!(stats_host(u, true, true), Some("github.com".into()));
-        assert_eq!(stats_host(u, false, true), None, "非浏览器不记");
-        assert_eq!(stats_host(u, true, false), None, "开关关不记");
+        assert_eq!(extract_site_host(u, true, true), Some("github.com".into()));
+        assert_eq!(extract_site_host(u, false, true), None, "非浏览器不记");
+        assert_eq!(extract_site_host(u, true, false), None, "开关关不记");
         assert_eq!(
-            stats_host(Some("chrome://settings"), true, true),
+            extract_site_host(Some("chrome://settings"), true, true),
             None,
             "内部页不是网站"
         );
         assert_eq!(
-            stats_host(None, true, true),
+            extract_site_host(None, true, true),
             None,
             "继承/未抓到的 URL 由调用方传 None"
         );
@@ -1537,27 +1589,58 @@ mod tests {
 
     /// 测试用的焦点来源：前台窗口和浏览器的网址由测试随时换。窗口标题就是应用名。
     #[derive(Default)]
-    struct FakeFocus(std::sync::Mutex<(String, Option<String>)>);
+    struct FakeFocus {
+        /// 接下来读到的窗口（应用名、网址）：每读一次前台窗口取走一个，最后一个一直留着
+        queue: std::sync::Mutex<std::collections::VecDeque<(String, Option<String>)>>,
+        /// 上一次读到的窗口，浏览器网址从这里读
+        shown: std::sync::Mutex<(String, Option<String>)>,
+        /// 读了几次前台窗口
+        reads: std::sync::atomic::AtomicUsize,
+    }
 
     impl FakeFocus {
+        /// 之后读前台窗口，都是这个。
         fn show(&self, app: &str, url: Option<&str>) {
-            *self.0.lock().unwrap() = (app.into(), url.map(Into::into));
+            *self.queue.lock().unwrap() = [(app.into(), url.map(Into::into))].into();
+        }
+
+        /// 下一次读前台窗口还是 `show` 的那个，再往后读都是这个。tick 截图前读一次、
+        /// 截图后复查再读一次，所以就是「拍照那一刻换成了这个」。
+        fn then_show(&self, app: &str, url: Option<&str>) {
+            self.queue
+                .lock()
+                .unwrap()
+                .push_back((app.into(), url.map(Into::into)));
+        }
+
+        fn reads(&self) -> usize {
+            self.reads.load(std::sync::atomic::Ordering::SeqCst)
         }
     }
 
     impl FocusSource for FakeFocus {
         fn focused_window(&self) -> Result<WindowInfo> {
-            let app = self.0.lock().unwrap().0.clone();
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut queue = self.queue.lock().unwrap();
+            let next = if queue.len() > 1 {
+                queue.pop_front()
+            } else {
+                queue.front().cloned()
+            };
+            let mut shown = self.shown.lock().unwrap();
+            if let Some(next) = next {
+                *shown = next;
+            }
             Ok(WindowInfo {
-                title: app.clone(),
-                app_name: app,
+                title: shown.0.clone(),
+                app_name: shown.0.clone(),
                 app_path: None,
                 pid: 1,
             })
         }
 
         fn read_url(&self, _window: &WindowInfo) -> Option<String> {
-            self.0.lock().unwrap().1.clone()
+            self.shown.lock().unwrap().1.clone()
         }
     }
 
@@ -1709,6 +1792,139 @@ mod tests {
         assert_eq!(recorded(&pool).await, []);
     }
 
+    /// 这台设备第一次记录这个进程名：规则是别的设备设好同步过来的，存在应用组
+    /// Google Chrome 上。第一段就要认出来，不能等记完一段、建好组以后才生效。
+    #[tokio::test]
+    async fn first_capture_of_a_browser_obeys_private_rules() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        app_groups::ensure_group(&pool, "Google Chrome")
+            .await
+            .unwrap();
+        crate::repo::site_rules::set_for_browser(&pool, "google.com", "Google Chrome", "private")
+            .await
+            .unwrap();
+        let (service, focus, _rx) = fake_service(&pool);
+
+        focus.show("chrome.exe", Some("https://google.com/"));
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(recorded(&pool).await, []);
+    }
+
+    /// 同上，整个应用是隐私的。
+    #[tokio::test]
+    async fn first_capture_of_a_private_app_under_another_name_is_not_recorded() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        assign_app(&pool, "Google Chrome", "private").await.unwrap();
+        let (service, focus, _rx) = fake_service(&pool);
+
+        focus.show("chrome.exe", None);
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(recorded(&pool).await, []);
+    }
+
+    /// 在应用页面对 `app` 所在的组点「删除」。
+    async fn delete_app(pool: &DbPool, app: &str) {
+        use crate::repo::purge::{purge, PurgeTarget};
+        let group_id = app_groups::group_id_for(pool, app).await.unwrap().unwrap();
+        let no_screenshots = std::env::temp_dir().join("hs-delete-app-no-screenshots");
+        purge(
+            pool,
+            None,
+            &no_screenshots,
+            crate::repo::test_util::TEST_SELF_ID,
+            &PurgeTarget::AppGroup { group_id },
+        )
+        .await
+        .unwrap();
+    }
+
+    /// 合并进隐私组的应用：删除这个组以后再运行，还是不记录。
+    #[tokio::test]
+    async fn app_merged_into_a_private_group_is_not_recorded_after_delete() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        for app in ["Signal", "Signal Beta"] {
+            app_groups::ensure_group(&pool, app).await.unwrap();
+        }
+        app_groups::merge(&pool, "Signal Beta", "Signal")
+            .await
+            .unwrap();
+        assign_app(&pool, "Signal", "private").await.unwrap();
+        delete_app(&pool, "Signal").await;
+        let (service, focus, _rx) = fake_service(&pool);
+
+        focus.show("Signal Beta", None);
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(recorded(&pool).await, []);
+    }
+
+    /// 合并进来的浏览器：删除这个组以后再运行，给这个组设的隐私网站还是不记录。
+    #[tokio::test]
+    async fn merged_browser_keeps_its_private_sites_after_delete() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        for app in ["Firefox", "Firefox Nightly"] {
+            app_groups::ensure_group(&pool, app).await.unwrap();
+        }
+        app_groups::merge(&pool, "Firefox Nightly", "Firefox")
+            .await
+            .unwrap();
+        crate::repo::site_rules::set_for_browser(&pool, "bank.example", "Firefox", "private")
+            .await
+            .unwrap();
+        delete_app(&pool, "Firefox").await;
+        let (service, focus, _rx) = fake_service(&pool);
+
+        focus.show("Firefox Nightly", Some("https://bank.example/"));
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(recorded(&pool).await, []);
+    }
+
+    /// 从默认组拆出来、单独设成隐私的应用：删除以后再运行，不能回到默认组被记录。
+    #[tokio::test]
+    async fn private_app_split_from_its_default_group_is_not_recorded_after_delete() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        for app in ["Google Chrome", "chrome.exe"] {
+            app_groups::ensure_group(&pool, app).await.unwrap();
+        }
+        app_groups::unmerge(&pool, "chrome.exe").await.unwrap();
+        assign_app(&pool, "chrome.exe", "private").await.unwrap();
+        delete_app(&pool, "chrome.exe").await;
+        let (service, focus, _rx) = fake_service(&pool);
+
+        focus.show("chrome.exe", None);
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(recorded(&pool).await, []);
+    }
+
+    /// 建组失败时判断不了是不是隐私，所以不记录。
+    #[tokio::test]
+    async fn nothing_is_recorded_when_the_group_cannot_be_created() {
+        use crate::storage::SqliteResultExt;
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        assign_app(&pool, "Google Chrome", "private").await.unwrap();
+        pool.0
+            .call(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER no_new_members BEFORE INSERT ON app_group_members
+                     BEGIN SELECT RAISE(ABORT, 'no new members'); END;",
+                )
+                .db()
+            })
+            .await
+            .unwrap();
+        let (service, focus, _rx) = fake_service(&pool);
+
+        focus.show("chrome.exe", None);
+        let result = tick(&service.inner).await;
+
+        assert_eq!(recorded(&pool).await, []);
+        assert!(result.is_err());
+    }
+
     /// 读不到网址时只看应用：浏览器不是隐私的，就照常记录。
     #[tokio::test]
     async fn unknown_url_counts_as_not_private() {
@@ -1722,6 +1938,200 @@ mod tests {
         tick(&service.inner).await.unwrap();
 
         assert_eq!(recorded(&pool).await, [("Firefox".to_string(), None)]);
+    }
+
+    // ───────────── 截图后复查：拍照那一刻窗口可能已经换了 ─────────────
+
+    /// 打开截图，存进一个新的临时文件夹，返回这个文件夹。
+    async fn screenshots_on(service: &CaptureService) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hindsight-capture-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        service
+            .set_screenshot_config(true, dir.to_string_lossy().into_owned(), 1280, 800, 80)
+            .await;
+        dir
+    }
+
+    /// 截图文件夹里有几张图。截图按日期放在子文件夹里。
+    fn screenshots_in(dir: &std::path::Path) -> usize {
+        let Ok(days) = std::fs::read_dir(dir) else {
+            return 0;
+        };
+        days.flatten()
+            .map(|day| std::fs::read_dir(day.path()).map_or(0, Iterator::count))
+            .sum()
+    }
+
+    /// 每一行活动记下的截图路径，按先后排。
+    async fn recorded_screenshots(pool: &DbPool) -> Vec<Option<String>> {
+        use crate::storage::SqliteResultExt;
+        pool.0
+            .call(|conn| {
+                let mut stmt = conn
+                    .prepare("SELECT screenshot_path FROM activities ORDER BY id")
+                    .db()?;
+                let rows = stmt
+                    .query_map([], |r| r.get(0))
+                    .db()?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .db()?;
+                Ok(rows)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// 拍照前后是同一个页面：截图留下，记在这一段上。
+    #[tokio::test]
+    async fn screenshot_is_kept_when_the_page_stays() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        let (service, focus, _rx) = fake_service(&pool);
+        let dir = screenshots_on(&service).await;
+
+        focus.show("Firefox", Some("https://github.com/"));
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(screenshots_in(&dir), 1);
+        assert!(matches!(
+            recorded_screenshots(&pool).await.as_slice(),
+            [Some(_)]
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 没设关键词，拍照那一刻切到了隐私网站：丢掉截图，这一段也不记，插件收到「离开」。
+    #[tokio::test]
+    async fn switching_to_a_private_site_during_the_shot_records_nothing() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        crate::repo::site_rules::set(&pool, "bank.example", "private")
+            .await
+            .unwrap();
+        let (service, focus, mut rx) = fake_service(&pool);
+        focus.show("Code", None);
+        tick(&service.inner).await.unwrap();
+        let dir = screenshots_on(&service).await;
+        let reads_before = focus.reads();
+
+        focus.show("Firefox", Some("https://github.com/"));
+        focus.then_show("Firefox", Some("https://bank.example/login"));
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(screenshots_in(&dir), 0);
+        assert_eq!(recorded(&pool).await, [("Code".to_string(), None)]);
+        assert!(service.inner.current.lock().await.is_none());
+        assert_eq!(received(&mut rx), ["Code", "away"]);
+        assert_eq!(focus.reads() - reads_before, 2, "拦下它的是复查");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 设了隐私网站，拍照那一刻读不到网址了：丢掉截图，这一段照常记。
+    #[tokio::test]
+    async fn page_turning_unreadable_during_the_shot_drops_it() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        crate::repo::site_rules::set(&pool, "bank.example", "private")
+            .await
+            .unwrap();
+        let (service, focus, _rx) = fake_service(&pool);
+        let dir = screenshots_on(&service).await;
+
+        focus.show("Firefox", Some("https://github.com/"));
+        focus.then_show("Firefox", None);
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(screenshots_in(&dir), 0);
+        assert_eq!(recorded_screenshots(&pool).await, [None]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 设了隐私网站，读不到网址：可能就在隐私网站上，所以不拍；这一段照常记。
+    #[tokio::test]
+    async fn unreadable_page_takes_no_screenshot_when_private_sites_are_set() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        crate::repo::site_rules::set(&pool, "bank.example", "private")
+            .await
+            .unwrap();
+        let (service, focus, _rx) = fake_service(&pool);
+        let dir = screenshots_on(&service).await;
+
+        focus.show("Firefox", None);
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(screenshots_in(&dir), 0);
+        assert_eq!(focus.reads(), 1, "截图前就拦下了，没有复查");
+        assert_eq!(recorded_screenshots(&pool).await, [None]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 只有别的浏览器设了隐私网站：读不到网址也照常截图。
+    #[tokio::test]
+    async fn unreadable_page_is_shot_when_only_another_browser_has_private_sites() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        app_groups::ensure_group(&pool, "Google Chrome")
+            .await
+            .unwrap();
+        crate::repo::site_rules::set_for_browser(&pool, "bank.example", "Google Chrome", "private")
+            .await
+            .unwrap();
+        let (service, focus, _rx) = fake_service(&pool);
+        let dir = screenshots_on(&service).await;
+
+        focus.show("Firefox", None);
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(screenshots_in(&dir), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 没设隐私网站，也没设关键词：读不到网址也照常截图。
+    #[tokio::test]
+    async fn unreadable_page_is_shot_without_private_sites_or_keywords() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        let (service, focus, _rx) = fake_service(&pool);
+        let dir = screenshots_on(&service).await;
+
+        focus.show("Firefox", None);
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(screenshots_in(&dir), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 没设关键词，拍照那一刻换了应用：说不清拍的是谁，丢掉截图；原来那一段照常记。
+    #[tokio::test]
+    async fn switching_apps_during_the_shot_drops_it() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        let (service, focus, _rx) = fake_service(&pool);
+        let dir = screenshots_on(&service).await;
+
+        focus.show("Code", None);
+        focus.then_show("Signal", None);
+        tick(&service.inner).await.unwrap();
+
+        assert_eq!(screenshots_in(&dir), 0);
+        assert_eq!(recorded(&pool).await, [("Code".to_string(), None)]);
+        assert_eq!(recorded_screenshots(&pool).await, [None]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 复查丢掉的截图从没写进硬盘：截图文件夹连日期子文件夹都没有。
+    #[tokio::test]
+    async fn a_dropped_screenshot_never_reaches_the_disk() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        let (service, focus, _rx) = fake_service(&pool);
+        service
+            .set_privacy_keywords(vec!["/login".into()], Vec::new())
+            .await;
+        let dir = screenshots_on(&service).await;
+
+        focus.show("Firefox", Some("https://github.com/"));
+        focus.then_show("Firefox", Some("https://github.com/login"));
+        tick(&service.inner).await.unwrap();
+
+        assert!(!dir.exists(), "截图文件夹不该被建出来");
+        assert_eq!(recorded_screenshots(&pool).await, [None]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ───────────── 截图间隔：记录每 30 秒封口，截图另外计时 ─────────────

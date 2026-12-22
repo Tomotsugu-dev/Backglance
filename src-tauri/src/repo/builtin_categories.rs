@@ -174,4 +174,34 @@ mod tests {
             assert_eq!(match_builtin_category(name), Some(category), "{name}");
         }
     }
+
+    #[test]
+    fn gecko_browsers_have_builtin_browse_category() {
+        for name in [
+            "Firefox",
+            "firefox.exe",
+            "firefox-esr",
+            "Firefox Developer Edition",
+            "Firefox Nightly",
+            "org.mozilla.firefoxdeveloperedition",
+            "Zen",
+            "zen.exe",
+            "Zen Browser",
+            "zen-browser",
+            "app.zen_browser.zen",
+            "LibreWolf",
+            "librewolf.exe",
+            "io.gitlab.librewolf-community",
+            "Waterfox",
+            "waterfox.exe",
+            "net.waterfox.waterfox",
+            "Floorp",
+            "floorp.exe",
+            "one.ablaze.floorp",
+            "Tor Browser",
+            "tor browser.exe",
+        ] {
+            assert_eq!(match_builtin_category(name), Some("browse"), "{name}");
+        }
+    }
 }

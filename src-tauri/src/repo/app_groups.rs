@@ -28,7 +28,9 @@ use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 use crate::error::{Error, Result};
+use crate::repo::categories::PRIVATE_CATEGORY_ID;
 use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
+use crate::repo::site_rules::{copy_browser_rules, move_browser_rules};
 use crate::repo::sql::FROM_MEMBER_GROUP;
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 
@@ -196,11 +198,11 @@ pub async fn list_groups(pool: &DbPool) -> Result<Vec<AppGroup>> {
 /// devices. The tombstones still hold `display_name` and `category_id`.
 ///
 /// Only [`crate::repo::purge::purge`] calls this, as its last step after the app's
-/// activities, screenshots and OCR text were physically removed. Capturing the
-/// same process name again revives it through [`ensure_group`]'s `ON CONFLICT`
-/// as its own (or canonical) group: the category stored on that row comes back,
-/// a manual merge into another group does not — hence the remove dialog's
-/// "may reappear" warning.
+/// activities, screenshots and OCR text were physically removed.
+///
+/// This clears history, not settings: when the app is captured again, [`ensure_group`] uses the
+/// rows left here to put it back in its old group. Its category, per-browser website rules,
+/// manual merges and splits are all kept.
 ///
 /// Idempotent: a repeat call matches zero rows and enqueues nothing. Members,
 /// group and their outbox rows commit in one transaction.
@@ -303,9 +305,10 @@ pub(crate) async fn active_member_names(pool: &DbPool, group_id: &str) -> Result
 }
 
 /// Backend of the pairing page's drag: make `source_process_name` a member of
-/// `target_group_id`. Only the member row's `group_id` changes; activities are
-/// untouched, and the source's old solo group stays as a live empty group
-/// (`unmerge` puts the process back).
+/// `target_group_id`. The member row's `group_id` changes, and the website rules
+/// of the old group go along ([`move_browser_rules`]). Activities are untouched,
+/// and the source's old solo group stays as a live empty group (`unmerge` puts
+/// the process back).
 /// Target missing or deleted → `InvalidInput`; already a member → no-op
 /// (idempotent); member row missing or tombstoned → created / revived. The
 /// change is queued for sync.
@@ -370,6 +373,11 @@ pub async fn merge(pool: &DbPool, source_process_name: &str, target_group_id: &s
             )
             .db()?;
 
+            // Carry over per-browser website rules from the previous group.
+            if let Some(cur) = &cur_group_id {
+                move_browser_rules(&tx, cur, &tgt, &updated_at).db()?;
+            }
+
             tx.commit().db()?;
 
             Ok(Ok(()))
@@ -378,18 +386,19 @@ pub async fn merge(pool: &DbPool, source_process_name: &str, target_group_id: &s
     outcome.map_err(Error::InvalidInput)
 }
 
-/// Removes `process_name` from its current app group and restores it to its
-/// own single-member group (`id = process_name`).
+/// Removes `process_name` from its current app group and moves it into its own
+/// single-member group (ID from [`split_group_id`]).
 ///
-/// The restored group inherits the category of the group it came from and is
-/// revived if it was soft-deleted. Does nothing if the process has no active
-/// membership.
+/// The restored group inherits the category and website rules of the group it
+/// came from, and is revived if it was soft-deleted. Does nothing if the process
+/// has no active membership.
 ///
-/// A group’s anchor member (`process_name == group_id`) cannot be unmerged:
-/// it already represents that group’s original single-member identity. Unmerge
-/// another member instead, or move the anchor member into a different group.
+/// A group's anchor member (`group_id == process_name` or [`split_group_id`])
+/// cannot be unmerged because it is already in its own group; unmerge the other
+/// members instead, or move it into another group.
 pub async fn unmerge(pool: &DbPool, process_name: &str) -> Result<()> {
     let p = process_name.to_string();
+    let split_id = split_group_id(process_name);
     let updated_at = utc_now_rfc3339();
 
     let result = pool
@@ -412,14 +421,15 @@ pub async fn unmerge(pool: &DbPool, process_name: &str) -> Result<()> {
             let Some((cur_group, cur_cat)) = cur else {
                 return Ok(Ok(()));
             };
-            if cur_group == p {
+            if cur_group == p || cur_group == split_id {
                 return Ok(Err(
                     "cannot unmerge the process the group is named after; unmerge the other members, or move it into another group",
                 ));
             }
 
             let tx = conn.transaction().db()?;
-            restore_solo_group(&tx, &p, cur_cat.as_deref(), &updated_at)?;
+            restore_solo_group(&tx, &p, &split_id, cur_cat.as_deref(), &updated_at)?;
+            copy_browser_rules(&tx, &cur_group, &split_id, &updated_at).db()?;
             tx.commit().db()?;
             Ok(Ok(()))
         })
@@ -427,8 +437,26 @@ pub async fn unmerge(pool: &DbPool, process_name: &str) -> Result<()> {
     result.map_err(Error::InvalidInput)
 }
 
-/// Restores `process_name`'s standalone single-member group and repoints the
-/// member to it.
+/// Returns the single-member group ID that `process_name` moves into when split
+/// out of its current group.
+///
+/// - If the process is in the cross-OS alias table
+///   ([`lookup_canonical`](super::cross_os_aliases::lookup_canonical) returns `Some`),
+///   returns `"{process_name}#split"` to distinguish it from its default group ID
+///   (`process_name`). Startup [`pair_existing`](super::cross_os_aliases::pair_existing)
+///   only merges default groups, so this prevents manually split processes from
+///   being re-merged on restart.
+/// - Otherwise returns `process_name`, reusing the empty original group left
+///   behind on merge and avoiding duplicate groups with the same name.
+fn split_group_id(process_name: &str) -> String {
+    if super::cross_os_aliases::lookup_canonical(process_name).is_some() {
+        format!("{process_name}#split")
+    } else {
+        process_name.to_string()
+    }
+}
+
+/// Restores single-member group `group_id` and repoints `process_name` to it.
 ///
 /// If the group does not exist, creates it with `process_name` as its default
 /// display name. If it already exists, including as a soft-deleted row, keeps
@@ -436,11 +464,12 @@ pub async fn unmerge(pool: &DbPool, process_name: &str) -> Result<()> {
 /// deletion state.
 ///
 /// Both the group and member changes are queued for sync. Takes a transaction
-/// rather than a connection: the two rows and their two outbox entries have to
-/// land together or not at all, and the parameter type is what enforces it.
+/// rather than a connection so both rows and their outbox entries commit
+/// atomically.
 fn restore_solo_group(
     tx: &rusqlite::Transaction<'_>,
     process_name: &str,
+    group_id: &str,
     category_id: Option<&str>,
     updated_at: &str,
 ) -> rusqlite::Result<()> {
@@ -455,15 +484,15 @@ fn restore_solo_group(
            deleted_at   = NULL
          WHERE app_groups.deleted_at IS NOT NULL
             OR app_groups.category_id IS NOT excluded.category_id",
-        rusqlite::params![process_name, process_name, category_id, updated_at],
+        rusqlite::params![group_id, process_name, category_id, updated_at],
     )?;
     if n > 0 {
         enqueue(
             tx,
             OutboxOp::Upsert,
             OutboxEntity::AppGroup,
-            process_name,
-            &serde_json::json!({ "groupId": process_name }).to_string(),
+            group_id,
+            &serde_json::json!({ "groupId": group_id }).to_string(),
         )?;
     }
 
@@ -476,7 +505,7 @@ fn restore_solo_group(
            deleted_at = NULL
          WHERE app_group_members.deleted_at IS NOT NULL
             OR app_group_members.group_id IS NOT excluded.group_id",
-        rusqlite::params![process_name, process_name, updated_at],
+        rusqlite::params![process_name, group_id, updated_at],
     )?;
     if n > 0 {
         enqueue(
@@ -634,29 +663,32 @@ pub async fn group_id_for(pool: &DbPool, process_name: &str) -> Result<Option<St
     Ok(id)
 }
 
-/// Called on every capture tick: guarantees the process name has a live group
-/// and member row. If it already does, returns at once, so almost every call is
-/// one lookup and no writes.
+/// Ensures `process_name` belongs to an active app group (no-op for empty or `"Unknown"`).
 ///
-/// Otherwise creates them: the group id is the canonical name from the alias
-/// table (or the process name itself), the category comes from the built-in
-/// rules, and both rows are queued for sync. A tombstoned member row (the app
-/// was deleted) is revived here, which is why a deleted app reappears when it
-/// is captured again. An existing group keeps its name and category.
+/// Categories live on app groups, so every process needs a group first:
+/// - **Already in a group**: returns immediately without writing.
+/// - **First seen**: goes into its default group. This is the shared group from the cross-OS
+///   alias table when listed (e.g. `chrome.exe` → `Google Chrome`), otherwise a group of its own
+///   named `process_name`.
+/// - **Seen again after its data was deleted (soft-deleted)**: goes back to the group it was in
+///   before, which keeps merges, splits, privacy and website rules. The only exception is an app
+///   that was in a group of its own (not merged, not split) and not Private: it goes into its
+///   default group. This way, a process newly added to the alias table is paired at once, and a
+///   Private app is never moved into an alias group that is not Private.
+///
+/// When it writes, it creates a missing group with its built-in category, or revives a
+/// soft-deleted group with its name and category unchanged, and queues the changes for sync.
 pub async fn ensure_group(pool: &DbPool, process_name: &str) -> Result<()> {
     let p: String = process_name.to_string();
     if p.is_empty() || p == "Unknown" {
         return Ok(());
     }
     let now = utc_now_rfc3339();
-    // Alias table: if this process name belongs to a known app, the group id is
-    // its canonical name rather than the process name, so every name of that
-    // app lands in the same group.
+    // Map cross-OS process aliases to one canonical group ID (e.g. `chrome.exe` -> `Google Chrome`).
     let canonical = super::cross_os_aliases::lookup_canonical(&p);
-    let group_id = canonical.map(String::from).unwrap_or_else(|| p.clone());
+    let default_group = canonical.map(String::from).unwrap_or_else(|| p.clone());
     let display_name = canonical.unwrap_or(&p).to_string();
-    // Built-in category looked up by the canonical name, so an alias inherits
-    // its app's category; only used when the group is created here.
+    // Built-in default category, applied only if the group is newly inserted below.
     let builtin_cat = super::builtin_categories::match_builtin_category(canonical.unwrap_or(&p));
 
     pool.0
@@ -671,12 +703,36 @@ pub async fn ensure_group(pool: &DbPool, process_name: &str) -> Result<()> {
                 .optional()
                 .db()?
                 .unwrap_or(false);
-            // Fast path: the process already has a live member row, which is where
-            // almost every capture tick ends.
             if exists {
                 return Ok(());
             }
             let tx = conn.transaction().db()?;
+            // Active members returned above, so a row found here was soft-deleted when the app's
+            // data was deleted. Read the group it was in, and whether that group is Private.
+            let before_delete: Option<(String, bool)> = tx
+                .query_row(
+                    "SELECT g.id, g.category_id IS ?2
+                       FROM app_group_members m
+                       JOIN app_groups g ON g.id = m.group_id
+                      WHERE m.process_name = ?1",
+                    rusqlite::params![p, PRIVATE_CATEGORY_ID],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .db()?;
+            let group_id = match before_delete {
+                // The group ID differs from the process name: the app was merged into another
+                // group, paired with its alias group, or split out by hand (`#split`). It goes
+                // back there, so its grouping and website rules are kept.
+                Some((group, _)) if group != p => group,
+                // The app was in a group of its own, set as Private: it also goes back. If the
+                // process was added to the alias table later, the alias group may not be Private,
+                // and the app would be recorded again.
+                Some((group, true)) => group,
+                // First seen, or in a group of its own that was not Private: the default group
+                // (the alias group when listed, otherwise its own).
+                _ => default_group,
+            };
             // If the group exists, only revive a tombstone; leave name and category
             // alone, the user may have changed them.
             // A rule's category that no longer exists is stored as NULL, so the
@@ -1001,13 +1057,14 @@ mod tests {
         pool.0
             .call(|conn| {
                 let now = "2026-05-15T10:00:00Z";
-                // vscode 组（分类 code）里有 3 个成员；其中 Code.exe 的单成员组
+                // vscode 组（分类 code）里有 3 个成员；其中 Code.exe 以前拆出来过的组
                 // 之前被软删过，且用户改过名（"我的编辑器"）、挂过旧分类 old-cat ——
                 // 复活时名字必须保住，分类必须换成现组的 code。
+                // Code.exe 在别名表里，拆出来的组 id 带 #split。
                 conn.execute(
                     "INSERT INTO app_groups(id, display_name, category_id, updated_at, deleted_at)
-                     VALUES('vscode',   'vscode',     'code',    ?1, NULL),
-                           ('Code.exe', '我的编辑器', 'old-cat', ?1, ?1)",
+                     VALUES('vscode',         'vscode',     'code',    ?1, NULL),
+                           ('Code.exe#split', '我的编辑器', 'old-cat', ?1, ?1)",
                     rusqlite::params![now],
                 )
                 .db()?;
@@ -1027,7 +1084,7 @@ mod tests {
         // 1) 复活软删组的路径
         unmerge(&pool, "Code.exe").await.unwrap();
 
-        let (name, cat, deleted) = group_state(&pool, "Code.exe").await.unwrap();
+        let (name, cat, deleted) = group_state(&pool, "Code.exe#split").await.unwrap();
         assert!(!deleted, "软删的单成员组应被复活");
         assert_eq!(name, "我的编辑器", "复活不应覆盖用户改过的 display_name");
         assert_eq!(
@@ -1037,7 +1094,7 @@ mod tests {
         );
         assert_eq!(
             active_group_of(&pool, "Code.exe").await.as_deref(),
-            Some("Code.exe"),
+            Some("Code.exe#split"),
             "成员应回到自己的单成员组"
         );
         let ob = outbox_summary(&pool).await;
@@ -1065,6 +1122,126 @@ mod tests {
             outbox_total(&pool).await,
             before,
             "未知 process_name 的 unmerge 应是 no-op"
+        );
+    }
+
+    /// 还在用的浏览器规则，写成「网站 浏览器 分类」。
+    async fn browser_rules(pool: &DbPool) -> Vec<String> {
+        pool.0
+            .call(|conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT host || ' ' || browser || ' ' || category_id FROM site_rules
+                          WHERE browser <> '' AND deleted_at IS NULL ORDER BY 1",
+                    )
+                    .db()?;
+                let rows = stmt
+                    .query_map([], |r| r.get(0))
+                    .db()?
+                    .collect::<rusqlite::Result<Vec<String>>>()
+                    .db()?;
+                Ok(rows)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn rule_outbox_count(pool: &DbPool) -> i64 {
+        pool.0
+            .call(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM sync_outbox WHERE entity = 'site_rule'",
+                    [],
+                    |r| r.get(0),
+                )
+                .db()
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn set_browser_rules(pool: &DbPool, rules: &[(&str, &str, &str)]) {
+        for (host, browser, category) in rules {
+            crate::repo::site_rules::set_for_browser(pool, host, browser, category)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// 合并：原来那个浏览器的规则搬到目标组，同一网站两边都有时用目标组的；
+    /// 目标组删掉过的规则不算有。搬动要同步，重复合并不再写。
+    #[tokio::test]
+    async fn merge_moves_browser_rules_and_keeps_the_targets() {
+        let pool = fresh_test_pool().await;
+        for app in ["MyBrowser", "Firefox"] {
+            ensure_group(&pool, app).await.unwrap();
+        }
+        set_browser_rules(
+            &pool,
+            &[
+                ("bank.example", "MyBrowser", "private"),
+                ("google.com", "MyBrowser", "video"),
+                ("google.com", "Firefox", "code"),
+                ("github.com", "MyBrowser", "code"),
+                ("github.com", "Firefox", "talk"),
+            ],
+        )
+        .await;
+        crate::repo::site_rules::remove_for_browser(&pool, "github.com", "Firefox")
+            .await
+            .unwrap();
+        let before = rule_outbox_count(&pool).await;
+
+        merge(&pool, "MyBrowser", "Firefox").await.unwrap();
+
+        assert_eq!(
+            browser_rules(&pool).await,
+            [
+                "bank.example Firefox private",
+                "github.com Firefox code",
+                "google.com Firefox code",
+            ]
+        );
+        let after = rule_outbox_count(&pool).await;
+        assert!(after > before, "搬动要同步");
+        merge(&pool, "MyBrowser", "Firefox").await.unwrap();
+        assert_eq!(rule_outbox_count(&pool).await, after);
+    }
+
+    /// 原来的组还有别的成员：规则复制到目标组，原来的组自己的留着。
+    #[tokio::test]
+    async fn merge_keeps_the_rules_of_a_group_that_still_has_members() {
+        let pool = fresh_test_pool().await;
+        for app in ["chrome.exe", "Google Chrome", "Firefox"] {
+            ensure_group(&pool, app).await.unwrap();
+        }
+        set_browser_rules(&pool, &[("google.com", "Google Chrome", "video")]).await;
+
+        merge(&pool, "chrome.exe", "Firefox").await.unwrap();
+
+        assert_eq!(
+            browser_rules(&pool).await,
+            ["google.com Firefox video", "google.com Google Chrome video"]
+        );
+    }
+
+    /// 拆分：拆出来的浏览器复制一份规则，原来的组自己的留着。
+    #[tokio::test]
+    async fn unmerge_copies_browser_rules() {
+        let pool = fresh_test_pool().await;
+        for app in ["chrome.exe", "Google Chrome"] {
+            ensure_group(&pool, app).await.unwrap();
+        }
+        set_browser_rules(&pool, &[("bank.example", "Google Chrome", "private")]).await;
+
+        unmerge(&pool, "chrome.exe").await.unwrap();
+
+        assert_eq!(
+            browser_rules(&pool).await,
+            [
+                "bank.example Google Chrome private",
+                "bank.example chrome.exe#split private",
+            ]
         );
     }
 
@@ -1434,6 +1611,27 @@ mod tests {
         assert_eq!(outbox_total(&pool).await, before, "拒绝不该写任何 outbox");
     }
 
+    /// 已经拆出来的进程再点拆分：它就是自己那个组的来源，同样拒绝，不再建新组。
+    #[tokio::test]
+    async fn unmerge_rejects_a_process_already_split_out() {
+        let pool = fresh_test_pool().await;
+        for app in ["Google Chrome", "chrome.exe"] {
+            ensure_group(&pool, app).await.unwrap();
+        }
+        unmerge(&pool, "chrome.exe").await.unwrap();
+        let split = active_group_of(&pool, "chrome.exe").await.unwrap();
+        let before = outbox_total(&pool).await;
+
+        let err = unmerge(&pool, "chrome.exe").await.unwrap_err();
+
+        assert!(matches!(err, Error::InvalidInput(_)), "实际: {err:?}");
+        assert_eq!(
+            active_group_of(&pool, "chrome.exe").await.as_deref(),
+            Some(split.as_str())
+        );
+        assert_eq!(outbox_total(&pool).await, before, "拒绝不该写任何 outbox");
+    }
+
     // ───────────── ensure_group:抓屏入口 ─────────────
 
     /// 测 [`ensure_group`]：抓屏每 tick 调一次的入口，覆盖它的四条路径。
@@ -1502,6 +1700,58 @@ mod tests {
             cat.as_deref(),
             Some("browse"),
             "内置分类按 canonical 名查，别名也能拿到"
+        );
+    }
+
+    /// 别名表还没收录 `chrome.exe` 时留下的数据：它自己一组，分类是 `category`，已经删除。
+    async fn seed_deleted_solo_chrome(pool: &DbPool, category: &'static str) {
+        pool.0
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO app_groups(id, display_name, category_id, updated_at)
+                     VALUES('chrome.exe', 'chrome.exe', ?1, '2026-05-15T10:00:00Z')",
+                    [category],
+                )
+                .db()?;
+                conn.execute(
+                    "INSERT INTO app_group_members(process_name, group_id, updated_at)
+                     VALUES('chrome.exe', 'chrome.exe', '2026-05-15T10:00:00Z')",
+                    [],
+                )
+                .db()?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        purge_with_members(pool, "chrome.exe").await.unwrap();
+    }
+
+    /// 单独一组、设成隐私的应用，后来才被别名表收录：删除后再出现，回到自己的隐私组，
+    /// 不进别名组。和启动时的配对一致：配对也不动隐私的应用。
+    #[tokio::test]
+    async fn ensure_group_returns_a_private_solo_app_to_its_own_group() {
+        let pool = fresh_test_pool().await;
+        seed_deleted_solo_chrome(&pool, "private").await;
+
+        ensure_group(&pool, "chrome.exe").await.unwrap();
+
+        assert_eq!(
+            active_group_of(&pool, "chrome.exe").await.as_deref(),
+            Some("chrome.exe")
+        );
+    }
+
+    /// 同上，但不是隐私的：直接进别名组，不用等下次启动配对。
+    #[tokio::test]
+    async fn ensure_group_pairs_a_deleted_solo_app_with_its_alias_group() {
+        let pool = fresh_test_pool().await;
+        seed_deleted_solo_chrome(&pool, "browse").await;
+
+        ensure_group(&pool, "chrome.exe").await.unwrap();
+
+        assert_eq!(
+            active_group_of(&pool, "chrome.exe").await.as_deref(),
+            Some("Google Chrome")
         );
     }
 }

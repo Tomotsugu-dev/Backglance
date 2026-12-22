@@ -39,30 +39,41 @@ pub const FROM_ACTIVITY_GROUP_CATEGORY: &str = "FROM activities a
 pub const FROM_MEMBER_GROUP: &str = "FROM app_group_members gm
      JOIN app_groups g ON g.id = gm.group_id";
 
-/// Finds the category each website counts toward, that is, the website rule that applies
-/// to it: its own rule if it has one, otherwise the nearest parent domain's
-/// (`live.bilibili.com` without a rule falls under `bilibili.com`).
+/// 查每个网站在每个浏览器里用哪条规则（ADR-0025）。
 ///
-/// Usage: `hosts_sql` gives the websites to look up (one column, no duplicates); the result
-/// is `host_rule(host, rule_host, category_id)`, without the websites no rule applies to.
-/// Put the returned SQL after `WITH RECURSIVE`.
+/// 1. 浏览器自己的规则：网站自己的，没有就用最近的上级域名的（`live.bilibili.com`
+///    没有规则就用 `bilibili.com` 的）。
+/// 2. 浏览器没有规则适用，就按同样的办法用通用设置的（`browser` 为空）。
+///
+/// 通用设置里是隐私的网站，在每个浏览器里都是隐私。
+///
+/// 用法：`hosts_sql` 给出要查的网站（一列，不重复）；返回的 SQL 放在 `WITH RECURSIVE` 后面，
+/// 结果是 `host_rule(host, browser, rule_host, category_id)`。调用方连两次：`browser` 等于
+/// 应用组 id 的叫 `own`，等于空的叫 `general`，取 `COALESCE(own, general)`。
 pub fn matching_rule_host_sql(hosts_sql: &str) -> String {
     format!(
         "hosts(host) AS ({hosts_sql}),
+         -- 网站自己和它的每一级上级域名
          up(host, cand) AS (
              SELECT host, host FROM hosts
              UNION ALL
              SELECT host, substr(cand, instr(cand, '.') + 1) FROM up
               WHERE instr(cand, '.') > 0
-                AND NOT EXISTS (SELECT 1 FROM site_rules r
-                                 WHERE r.host = up.cand AND r.browser = '' AND r.device = ''
-                                   AND r.deleted_at IS NULL)
          ),
-         host_rule(host, rule_host, category_id) AS (
-             SELECT up.host, r.host, r.category_id
+         -- 通用设置和每个浏览器，各自离网站最近的规则。有 MAX 时，SQLite 让其余的列取自
+         -- 域名最长的那一行
+         nearest(host, browser, rule_host, category_id, host_len) AS (
+             SELECT up.host, r.browser, r.host, r.category_id, MAX(length(r.host))
                FROM up JOIN site_rules r
-                 ON r.host = up.cand AND r.browser = '' AND r.device = ''
-                AND r.deleted_at IS NULL
+                 ON r.host = up.cand AND r.device = '' AND r.deleted_at IS NULL
+              GROUP BY up.host, r.browser
+         ),
+         -- 通用设置里是隐私的，去掉浏览器自己的规则
+         host_rule(host, browser, rule_host, category_id) AS (
+             SELECT n.host, n.browser, n.rule_host, n.category_id
+               FROM nearest n
+               LEFT JOIN nearest general ON general.host = n.host AND general.browser = ''
+              WHERE n.browser = '' OR general.category_id IS NOT 'private'
          )"
     )
 }
@@ -70,10 +81,10 @@ pub fn matching_rule_host_sql(hosts_sql: &str) -> String {
 /// Generates the leading `WITH RECURSIVE` clause for statistics queries.
 ///
 /// It takes the websites seen in the date range from the `source` table (`activities` or
-/// `daily_usage`), finds the website rule that applies to each (an exact match first, then the
-/// nearest parent domain), and defines `host_rule(host, rule_host, category_id)` for
-/// [`from_stats_category_sql`] to join. The condition is `url_host <> ''`, which leaves out both
-/// NULL and '': rows without a website in `daily_usage` store ''.
+/// `daily_usage`), finds the website rule that applies to each, and defines `host_rule` for
+/// [`from_stats_category_sql`] to join (see [`matching_rule_host_sql`]). The condition is
+/// `url_host <> ''`, which leaves out both NULL and '': rows without a website in `daily_usage`
+/// store ''.
 ///
 /// The returned SQL has two `?` parameters: the start date, then the end date.
 pub fn host_rule_with_sql(source: &str) -> String {
@@ -105,9 +116,10 @@ pub fn from_stats_category_sql(source: &str) -> String {
          LEFT JOIN categories ac
            ON ac.id = g.category_id AND ac.deleted_at IS NULL
          -- Join the precomputed matching website rule and its live category.
-         LEFT JOIN host_rule hr ON hr.host = a.url_host
+         LEFT JOIN host_rule own ON own.host = a.url_host AND own.browser = gm.group_id
+         LEFT JOIN host_rule general ON general.host = a.url_host AND general.browser = ''
          LEFT JOIN categories rc
-           ON rc.id = hr.category_id AND rc.deleted_at IS NULL
+           ON rc.id = COALESCE(own.category_id, general.category_id) AND rc.deleted_at IS NULL
          -- Resolve the effective category: private wins over everything (ADR-0019); then
          -- hidden apps stay hidden; otherwise prefer a live website-rule category and fall
          -- back to the app group's category.

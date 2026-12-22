@@ -152,7 +152,8 @@ export interface AppGroup {
 /** 要删谁的数据。同后端 `repo::purge::PurgeTarget`。 */
 export type PurgeTarget =
   | { kind: "appGroup"; groupId: string }
-  | { kind: "site"; host: string }
+  /** "" as `browserGroupId` means every browser */
+  | { kind: "site"; host: string; browserGroupId: string }
   | { kind: "private" };
 
 /** 删除前统计出来会删多少。 */
@@ -181,6 +182,27 @@ export interface SiteRow {
   categoryId: string | null;
   /** The parent domain the category is inherited from; null for an own rule or no rule */
   follows: string | null;
+  /** One browser is listed, and the rule comes from the settings for all browsers */
+  fromAllBrowsers: boolean;
+  /** The rules single browsers have for this website; only when all browsers are listed */
+  browserRules: BrowserRule[];
+}
+
+/** A rule that one browser has for a website. */
+export interface BrowserRule {
+  browserGroupId: string;
+  name: string;
+  categoryId: string;
+}
+
+/** A browser that can be picked on the website classification tab. */
+export interface SiteBrowser {
+  /** App group id */
+  id: string;
+  name: string;
+  /** The process whose icon to show */
+  iconProcess: string;
+  minutes30d: number;
 }
 
 /** Local website icon paths, keyed by host. */
@@ -924,14 +946,18 @@ export const api = {
   countTargetData: (target: PurgeTarget) => invoke<DataCount>("count_target_data", { target }),
   /** 删掉「隐私」分类里所有应用和网站的数据。设置存好、删除失败以后，给「重试」用。 */
   purgePrivateData: () => invoke<PurgeReport>("purge_private_data"),
-  listSites: () => invoke<SiteRow[]>("list_sites"),
-  /** Assigns a website and its subdomains to a category, on all browsers and devices. */
-  setSiteRule: (host: string, categoryId: string) =>
-    invoke<void>("set_site_rule", { host, categoryId }),
+  /** In these calls, "" as `browserGroupId` means the settings for all browsers. */
+  listSites: (browserGroupId: string) => invoke<SiteRow[]>("list_sites", { browserGroupId }),
+  listSiteBrowsers: () => invoke<SiteBrowser[]>("list_site_browsers"),
+  /** Assigns a website and its subdomains to a category, on all devices. */
+  setSiteRule: (host: string, categoryId: string, browserGroupId: string) =>
+    invoke<void>("set_site_rule", { host, categoryId, browserGroupId }),
   /** Removes the website's own rule; a parent domain's rule or the browser's category applies again. */
-  removeSiteRule: (host: string) => invoke<void>("remove_site_rule", { host }),
+  removeSiteRule: (host: string, browserGroupId: string) =>
+    invoke<void>("remove_site_rule", { host, browserGroupId }),
   /** Deletes a website's data and that of the subdomains that follow it, here and in the cloud. The website's own rule stays. */
-  purgeSiteData: (host: string) => invoke<void>("purge_site_data", { host }),
+  purgeSiteData: (host: string, browserGroupId: string) =>
+    invoke<void>("purge_site_data", { host, browserGroupId }),
   getSiteIcons: () => invoke<SiteIconPaths>("get_site_icons"),
   downloadSiteIcons: (hosts: string[]) =>
     invoke<SiteIconDownloadRound>("download_site_icons", { hosts }),
@@ -941,6 +967,10 @@ export const api = {
   getGnomeExtensionStatus: () => invoke<GnomeExtensionStatus>("get_gnome_extension_status"),
   /** 打开 Hindsight 的 GNOME 扩展，返回打开后的状态。 */
   enableGnomeExtension: () => invoke<GnomeExtensionStatus>("enable_gnome_extension"),
+  /** Returns whether macOS Accessibility permission is granted (always true on non-macOS). */
+  getAccessibilityPermission: () => invoke<boolean>("get_accessibility_permission"),
+  /** Prompts for macOS Accessibility permission if needed and opens System Settings. */
+  openAccessibilitySettings: () => invoke<void>("open_accessibility_settings"),
   getAppIcon: (processName: string) => invoke<string | null>("get_app_icon", { processName }),
   /** 导出 HTML 报告用：图标直接返回 base64 data URL，不用再经过文件路径。 */
   getAppIconDataUrl: (processName: string) =>

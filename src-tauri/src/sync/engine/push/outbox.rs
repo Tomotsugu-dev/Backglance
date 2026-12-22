@@ -56,7 +56,7 @@ impl PushRound<'_> {
             log::debug!("sync push skipped: self_id is empty (device not initialized)");
             return Ok(dropped);
         }
-        let mut succeeded_ids: Vec<i64> = Vec::new();
+        let mut uploaded = 0;
         let mut failed_ids: Vec<i64> = Vec::new();
         let mut last_err: Option<Error> = None;
 
@@ -73,7 +73,14 @@ impl PushRound<'_> {
             };
             let upsert_res = cloud.upsert_by_name(&name, &content).await;
             match upsert_res {
-                Ok(_) => succeeded_ids.extend(&ids),
+                Ok(_) => {
+                    // Delete the rows of each file right after its upload, not after
+                    // the whole batch: the re-upload progress is counted from the
+                    // rows left, and if the app quits halfway, the files already
+                    // uploaded are not uploaded again.
+                    outbox::delete(&inner.pool, &ids).await?;
+                    uploaded += ids.len();
+                }
                 Err(e) => {
                     log::warn!("failed to upload {}: {e}", name);
                     failed_ids.extend(&ids);
@@ -90,8 +97,7 @@ impl PushRound<'_> {
             }
         }
 
-        if !succeeded_ids.is_empty() {
-            outbox::delete(&inner.pool, &succeeded_ids).await?;
+        if uploaded > 0 {
             let mut s = inner.status.write().await;
             s.last_pushed_at = Some(utc_now_rfc3339());
             s.last_error = None;
@@ -107,11 +113,8 @@ impl PushRound<'_> {
             return Err(e);
         }
 
-        log::info!(
-            "sync push done, dequeued {} outbox rows",
-            succeeded_ids.len()
-        );
-        Ok(succeeded_ids.len() + dropped)
+        log::info!("sync push done, dequeued {uploaded} outbox rows");
+        Ok(uploaded + dropped)
     }
 }
 

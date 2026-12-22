@@ -21,13 +21,23 @@ pub(in crate::plugins::api) struct SiteCategory {
     inherited_from: Option<String>,
 }
 
-/// `categories.site.list`: lists every website and the rule it uses, most used in the last
-/// 30 days first. Leaves out websites in Private.
+/// `categories.site.list`: lists websites with their global category rules, ordered by usage over
+/// the last 30 days (most used first).
+///
+/// Per-browser overrides are omitted; any website marked Private globally or in any individual
+/// browser is excluded so plugins cannot observe private sites.
 pub(in crate::plugins::api) async fn list(pool: &DbPool) -> Result<Vec<SiteCategory>> {
     Ok(site_rules::list(pool, Local::now().date_naive())
         .await?
         .into_iter()
-        .filter(|r| r.category_id.as_deref() != Some(PRIVATE_CATEGORY_ID))
+        .filter(|r| {
+            let in_browsers = r.browser_rules.iter().map(|b| b.category_id.as_str());
+            !r.category_id
+                .as_deref()
+                .into_iter()
+                .chain(in_browsers)
+                .any(|id| id == PRIVATE_CATEGORY_ID)
+        })
         .map(|r| SiteCategory {
             host: r.host,
             category_id: r.category_id,
@@ -140,6 +150,34 @@ mod tests {
                 { "host": "github.com", "categoryId": "code", "inheritedFrom": null },
                 { "host": "youtube.com", "categoryId": "hidden", "inheritedFrom": null },
             ])
+        );
+    }
+
+    /// 只在某个浏览器里是隐私的网站也不列，哪怕别的浏览器照常记录它。浏览器单独设的其他
+    /// 规则不影响列出来的分类。
+    #[tokio::test]
+    async fn list_leaves_out_websites_private_in_one_browser() {
+        let pool = fresh_test_pool().await;
+        crate::repo::app_groups::ensure_group(&pool, "Firefox")
+            .await
+            .unwrap();
+        visit(&pool, "bank.example", 600).await;
+        visit(&pool, "github.com", 60).await;
+        for (host, category) in [
+            ("bank.example", PRIVATE_CATEGORY_ID),
+            ("unseen.example", PRIVATE_CATEGORY_ID),
+            ("github.com", "code"),
+        ] {
+            site_rules::set_for_browser(&pool, host, "Firefox", category)
+                .await
+                .unwrap();
+        }
+
+        let got = serde_json::to_value(list(&pool).await.unwrap()).unwrap();
+
+        assert_eq!(
+            got,
+            json!([{ "host": "github.com", "categoryId": null, "inheritedFrom": null }])
         );
     }
 

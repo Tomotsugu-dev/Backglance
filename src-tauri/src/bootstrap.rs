@@ -44,7 +44,7 @@ fn config_file() -> Option<PathBuf> {
 }
 
 /// The data folder when none is chosen: [`platform::APP_DIR`] in the system data folder.
-fn default_data_root() -> PathBuf {
+pub(crate) fn default_data_root() -> PathBuf {
     dirs::data_dir()
         .map(|p| p.join(platform::APP_DIR))
         .unwrap_or_else(|| PathBuf::from("hindsight-data"))
@@ -281,7 +281,7 @@ pub async fn init_capture_service(
         .await;
     svc.set_screenshot_config(
         // screenshot_enabled 独立开关——capture_enabled=true 控整 service 跑不跑，
-        // screenshot_enabled=false 时窗口活动照常落库，仅跳过 take_screenshot
+        // with screenshot_enabled=false, activity is still recorded, only without screenshots
         cfg.screenshot_enabled,
         cfg.screenshot_path.clone(),
         // 存档规格(screen-memory.md L2 定案):上限 2880、q85、Lanczos3。

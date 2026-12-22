@@ -520,7 +520,13 @@
         "addLabel": "添加 URL 后缀",
         "placeholder": "如 /login",
         "hostLabel": "记录网站域名",
-        "hostInfo": "记录访问的网站域名（如 github.com），用于按网站统计。"
+        "hostInfo": "记录访问的网站域名（如 github.com），用于按网站统计。",
+        "firefoxAccessLabel": "Firefox 辅助功能权限",
+        "firefoxAccessInfo": "在 macOS 上读取 Firefox、Zen Browser、LibreWolf、Waterfox、Floorp 和 Tor Browser 的网页地址需要此权限；Safari 与 Chromium 系浏览器使用「自动化」权限。",
+        "firefoxAccessGranted": "已授权",
+        "firefoxAccessMissing": "未授权",
+        "firefoxAccessOpen": "打开系统设置",
+        "firefoxAccessOpenFailed": "无法打开系统设置，请手动前往「系统设置 → 隐私与安全性 → 辅助功能」授权。"
       },
       "app": {
         "title": "应用过滤",
@@ -825,8 +831,8 @@
     "sites": {
       "title": "按网站",
       "unknown": "未识别网站",
-      "unknownHint": "升级前的记录、未授权读取地址栏，或 Firefox / Linux 等暂不支持读取网址的情况",
-      "noHost": "这段时间没有识别出网站：升级前的记录不含域名；读取地址栏需要授权（macOS：系统设置 · 隐私与安全性 · 自动化）；Firefox 与 Linux 暂不支持。"
+      "unknownHint": "升级前的记录、未授权读取地址栏，或 Linux 等暂不支持读取网址的情况",
+      "noHost": "这段时间没有识别出网站：升级前的记录不含域名；在 macOS 上读取地址栏需要授权（Safari / Chromium 系在「自动化」中授权，Firefox 系在「辅助功能」中授权）；Linux 暂不支持。"
     }
   },
   "today": {
@@ -1097,6 +1103,8 @@
         "siteEffect": "以后不再记录这个网站和它的子域名。",
         "appEffectMany": "以后不再记录它们。",
         "siteEffectMany": "以后不再记录这些网站和它们的子域名。",
+        "siteEffectInBrowser": "以后在 {{browser}} 里不再记录这个网站和它的子域名，别的浏览器不受影响。",
+        "siteEffectInBrowserMany": "以后在 {{browser}} 里不再记录这些网站和它们的子域名，别的浏览器不受影响。",
         "counting": "正在统计要删多少…",
         "countFailed": "没能统计出要删多少：{{error}}",
         "noData": "本机还没有它的记录。",
@@ -1104,7 +1112,7 @@
         "willDelete": "本机{{data}}会被删掉。",
         "everyDevice": "同步的其他设备也会删掉。（此操作不可恢复）",
         "siteLimit": "没存域名的旧记录删不掉。",
-        "sitePermission": "macOS 要在「自动化」里授权才认得出网站；Firefox 和 Linux 认不出，会照常记录。",
+        "sitePermission": "macOS 需在「自动化」（Safari / Chromium）或「辅助功能」（Firefox 系）里授权才认得出网站；Linux 认不出，会照常记录。",
         "waitForSync": "正在同步的话，要等同步结束再删，可能要一会儿。",
         "saveFailed": "没能保存：{{error}}",
         "purgeFailed": "已停止记录，但旧数据没有删完：{{error}}",
@@ -1142,6 +1150,11 @@
       "confirm": "删除"
     },
     "pairing": {
+      "mergePrivate": {
+        "title": "将 {{name}} 合并到 {{target}}？",
+        "body": "合并后会共用网站隐私规则，冲突时以 {{target}} 为准。部分网站的已有记录可能被永久删除，部分网站的隐私设置也可能被取消。",
+        "confirm": "合并"
+      },
       "sectionTitle": "应用分类，多设备设置",
       "infoTipAria": "详细说明",
       "infoTipBody": "同一个应用在不同系统上的进程名可能不一样（macOS 上叫 “Code”，Windows 上叫 “Visual Studio Code”），如果不配对，时长会被算成两个独立应用、分类也得在每台设备上单独绑定。配对后，名字、分类、图标、时长全部统一。",
@@ -1186,7 +1199,9 @@
     "sites": {
       "intro": "给浏览器中的每个域名单独指定分类。",
       "infoTipAria": "网站归类说明",
-      "infoTipBody": "未设置的域名默认沿用浏览器所属的分类，未设置的子域名默认沿用母域名的分类。",
+      "infoTipBody": "未设置的域名默认沿用浏览器所属的分类，未设置的子域名默认沿用母域名的分类。选一个浏览器，可以给它单独设置。它的设置优先于通用设置；通用设置里是隐私的网站，在每个浏览器里都是隐私。",
+      "browsersAria": "浏览器",
+      "allBrowsers": "通用设置",
       "searchPlaceholder": "搜索网站",
       "header": {
         "site": "网站",
@@ -1196,6 +1211,12 @@
         "category": "分类"
       },
       "follows": "沿用 {{host}}",
+      "followsGeneral": "沿用通用设置",
+      "followsGeneralHost": "沿用通用设置里的 {{host}}",
+      "lockedPrivate": "通用设置里是隐私，每个浏览器都不记录",
+      "browserRule": "{{browser}}：{{category}}",
+      "nameInBrowser": "{{name}}（{{browser}}）",
+      "emptyInBrowser": "这个浏览器还没有网站记录。",
       "expand": "展开子域名",
       "collapse": "收起子域名",
       "subdomains_other": "{{count}} 个子域名",

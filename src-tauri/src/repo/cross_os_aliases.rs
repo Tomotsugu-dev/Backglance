@@ -18,7 +18,9 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use crate::error::Result;
+use crate::repo::categories::PRIVATE_CATEGORY_ID;
 use crate::repo::outbox::{enqueue, OutboxEntity, OutboxOp};
+use crate::repo::site_rules::move_browser_rules;
 use crate::storage::{utc_now_rfc3339, DbPool, SqliteResultExt};
 
 const ALIASES_JSON: &str = include_str!("../../data/cross_os_app_aliases.json");
@@ -67,15 +69,16 @@ pub fn lookup_canonical(process_name: &str) -> Option<&'static str> {
         .map(|s| s.as_str())
 }
 
-/// Runs once at startup. The alias table only applies when a process name first
-/// appears, so members that existed before the table (or before their entry was
-/// added) each got a solo group; this moves them into their canonical group.
-/// Returns how many were moved.
+/// Moves existing solo-group processes that match the alias table into their canonical groups,
+/// returning the number of moved members.
 ///
-/// Only touches members still in their own solo group; anything the user
-/// dragged into another group is left alone. Members already in the canonical
-/// group are skipped, so re-running costs nothing. One failure is logged and
-/// the rest of the batch continues.
+/// The alias table normally applies when a process first appears, so members created before an
+/// entry was added remain in solo groups until this startup pass runs.
+///
+/// Leaves a member alone when it is already in its canonical group, when the user moved it into
+/// another group, or when its solo group is in the Private category. Pairing a Private member
+/// would give it the canonical group's category, and its activity would be recorded again.
+/// Per-member errors are logged without aborting the batch.
 pub async fn pair_existing(pool: &DbPool) -> Result<u64> {
     let members: Vec<(String, String)> = pool
         .0
@@ -111,28 +114,27 @@ pub async fn pair_existing(pool: &DbPool) -> Result<u64> {
             // The user moved it into a group of their own; leave it alone.
             continue;
         }
-        if let Err(e) = pair_one(pool, &process_name, canonical).await {
+        match pair_one(pool, &process_name, canonical).await {
+            Ok(true) => merged += 1,
+            Ok(false) => {}
             // One failure must not stop the batch; log it and move on.
-            log::warn!("cross_os pair 失败 process_name={process_name} canonical={canonical}: {e}");
-            continue;
+            Err(e) => log::warn!(
+                "cross_os pair 失败 process_name={process_name} canonical={canonical}: {e}"
+            ),
         }
-        merged += 1;
     }
     Ok(merged)
 }
 
-/// Moves one process from its solo group into its canonical group; called per
-/// member by `pair_existing`.
+/// Moves one process from its solo group into its canonical group, returning `true` if moved.
 ///
-/// One transaction, three writes: create the canonical group or revive it if
-/// tombstoned (a live one is left alone, so the user's rename and category
-/// survive); point the member at it; tombstone the old solo group if it is now
-/// empty. All three are queued for sync.
+/// Performs these writes in one transaction, all queued for sync: creates or revives the
+/// canonical group, reassigns the member, moves its website rules along, and tombstones the
+/// old solo group if it is empty. A live canonical group keeps its name and category.
 ///
-/// Re-checks inside the transaction that the member is still in its solo group
-/// and does nothing otherwise (already paired, moved by the user, or deleted),
-/// so a repeated call or a change made in between is never overwritten.
-async fn pair_one(pool: &DbPool, process_name: &str, canonical: &str) -> Result<()> {
+/// Re-checks inside the transaction that the member is still in a solo group that is not
+/// Private, so a change made in between, or a repeated call, is never overwritten.
+async fn pair_one(pool: &DbPool, process_name: &str, canonical: &str) -> Result<bool> {
     let pn = process_name.to_string();
     let canon = canonical.to_string();
     let updated_at = utc_now_rfc3339();
@@ -140,24 +142,32 @@ async fn pair_one(pool: &DbPool, process_name: &str, canonical: &str) -> Result<
     // group keeps its own.
     let builtin_cat = super::builtin_categories::match_builtin_category(canonical);
 
-    pool.0
+    let moved = pool
+        .0
         .call(move |conn| {
-            // Step 0: re-check inside the transaction that the member is still in its
-            // solo group; capture or sync may have moved it since `pair_existing` read it.
+            // Step 0: re-check inside the transaction that the member is still in its solo group
+            // and fetch its category; capture or sync may have changed it since `pair_existing`
+            // read the list.
             let tx = conn.transaction().db()?;
-            let current_gid: Option<String> = tx
+            let current: Option<(String, Option<String>)> = tx
                 .query_row(
-                    "SELECT group_id FROM app_group_members
-                     WHERE process_name = ?1 AND deleted_at IS NULL",
+                    "SELECT m.group_id, g.category_id
+                       FROM app_group_members m
+                       LEFT JOIN app_groups g ON g.id = m.group_id AND g.deleted_at IS NULL
+                      WHERE m.process_name = ?1 AND m.deleted_at IS NULL",
                     rusqlite::params![pn],
-                    |r| r.get::<_, String>(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
                 .db()?;
-            if current_gid.as_deref() != Some(pn.as_str()) {
+            let Some((_, category)) = current.filter(|(gid, _)| *gid == pn) else {
                 // No longer in its solo group (already paired, moved by the user,
                 // or tombstoned): nothing to pair.
-                return Ok(());
+                return Ok(false);
+            };
+            if category.as_deref() == Some(PRIVATE_CATEGORY_ID) {
+                // See `pair_existing` for why Private members are skipped.
+                return Ok(false);
             }
 
             // Step 1: create the canonical group, or revive it if tombstoned; a live one
@@ -200,6 +210,7 @@ async fn pair_one(pool: &DbPool, process_name: &str, canonical: &str) -> Result<
                 &serde_json::json!({ "processName": pn }).to_string(),
             )
             .db()?;
+            move_browser_rules(&tx, &pn, &canon, &updated_at).db()?;
 
             // Step 3: tombstone the member's old solo group if nothing else is left in
             // it; if other members remain (the user dragged them in), it stays.
@@ -233,10 +244,10 @@ async fn pair_one(pool: &DbPool, process_name: &str, canonical: &str) -> Result<
                 }
             }
             tx.commit().db()?;
-            Ok(())
+            Ok(true)
         })
         .await?;
-    Ok(())
+    Ok(moved)
 }
 
 #[cfg(test)]
@@ -262,6 +273,31 @@ mod tests {
             crate::repo::builtin_categories::match_builtin_category("Google Chrome"),
             Some("browse")
         );
+    }
+
+    #[test]
+    fn gecko_browser_aliases_map_to_canonical_browse_apps() {
+        for (raw, canonical) in [
+            ("firefox-esr", "Firefox"),
+            ("zen", "Zen Browser"),
+            ("zen.exe", "Zen Browser"),
+            ("zen-browser", "Zen Browser"),
+            ("app.zen_browser.zen", "Zen Browser"),
+            ("librewolf.exe", "LibreWolf"),
+            ("io.gitlab.librewolf-community", "LibreWolf"),
+            ("waterfox.exe", "Waterfox"),
+            ("net.waterfox.waterfox", "Waterfox"),
+            ("floorp.exe", "Floorp"),
+            ("one.ablaze.floorp", "Floorp"),
+            ("tor browser.exe", "Tor Browser"),
+        ] {
+            assert_eq!(lookup_canonical(raw), Some(canonical), "{raw}");
+            assert_eq!(
+                crate::repo::builtin_categories::match_builtin_category(canonical),
+                Some("browse"),
+                "canonical {canonical} must match browse"
+            );
+        }
     }
 
     /// 测 [`pair_existing`]：把两个跨 OS 别名（默认 solo 组）合并到 canonical 组。
@@ -340,6 +376,179 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cat, None, "code 已删，canonical 组的分类应留空");
+    }
+
+    /// Private solo processes are skipped during startup pairing so recording stays disabled.
+    #[tokio::test]
+    async fn pair_existing_leaves_private_processes_alone() {
+        let pool = fresh_test_pool().await;
+        seed_group(&pool, "Code.exe", Some(PRIVATE_CATEGORY_ID)).await;
+        seed_member(&pool, "Code.exe", "Code.exe").await;
+
+        let merged = pair_existing(&pool).await.unwrap();
+
+        assert_eq!(merged, 0);
+        assert_eq!(
+            category_of(&pool, "Code.exe").await.as_deref(),
+            Some("private")
+        );
+    }
+
+    /// Even when a non-private canonical group already exists, a private solo process is left alone.
+    #[tokio::test]
+    async fn pair_existing_leaves_private_processes_alone_when_the_app_group_exists() {
+        let pool = fresh_test_pool().await;
+        seed_group(&pool, "Visual Studio Code", Some("code")).await;
+        seed_member(&pool, "Code", "Visual Studio Code").await;
+        seed_group(&pool, "Code.exe", Some(PRIVATE_CATEGORY_ID)).await;
+        seed_member(&pool, "Code.exe", "Code.exe").await;
+
+        pair_existing(&pool).await.unwrap();
+
+        assert_eq!(
+            category_of(&pool, "Code.exe").await.as_deref(),
+            Some("private")
+        );
+        assert_eq!(category_of(&pool, "Code").await.as_deref(), Some("code"));
+    }
+
+    /// Non-private categories are still replaced by the canonical group's category upon pairing.
+    #[tokio::test]
+    async fn pair_existing_replaces_categories_other_than_private() {
+        let pool = fresh_test_pool().await;
+        seed_group(&pool, "Code.exe", Some("browse")).await;
+        seed_member(&pool, "Code.exe", "Code.exe").await;
+
+        let merged = pair_existing(&pool).await.unwrap();
+
+        assert_eq!(merged, 1);
+        assert_eq!(
+            category_of(&pool, "Code.exe").await.as_deref(),
+            Some("code")
+        );
+    }
+
+    /// 启动时自动配对也带走浏览器规则：在单独的组里设过的隐私网站，配对以后还是隐私。
+    #[tokio::test]
+    async fn pair_existing_moves_browser_rules() {
+        let pool = fresh_test_pool().await;
+        seed_group(&pool, "chrome.exe", Some("browse")).await;
+        seed_member(&pool, "chrome.exe", "chrome.exe").await;
+        crate::repo::site_rules::set_for_browser(&pool, "bank.example", "chrome.exe", "private")
+            .await
+            .unwrap();
+
+        assert_eq!(pair_existing(&pool).await.unwrap(), 1);
+
+        assert_eq!(
+            group_id_of_member(&pool, "chrome.exe").await.as_deref(),
+            Some("Google Chrome")
+        );
+        let private =
+            crate::repo::categories::is_private(&pool, "chrome.exe", Some("bank.example"))
+                .await
+                .unwrap();
+        assert!(private);
+    }
+
+    // 用户在「归类应用」里把 chrome.exe 从 Google Chrome 组拆出来以后，启动配对不能再把它合回去。
+    // 拆出来的组跟从没配对过的默认组要分得开（TODO：重启会撤销用户的拆分）。
+
+    /// 把 chrome.exe 和 Google Chrome 放进同一组，再像用户那样把 chrome.exe 拆出来。
+    async fn seed_chrome_split_by_user(pool: &DbPool) {
+        seed_group(pool, "Google Chrome", Some("browse")).await;
+        seed_member(pool, "Google Chrome", "Google Chrome").await;
+        seed_member(pool, "chrome.exe", "Google Chrome").await;
+        crate::repo::app_groups::unmerge(pool, "chrome.exe")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pair_existing_keeps_a_split_made_by_the_user() {
+        let pool = fresh_test_pool().await;
+        seed_chrome_split_by_user(&pool).await;
+        let split = group_id_of_member(&pool, "chrome.exe").await.unwrap();
+        assert_ne!(split, "Google Chrome", "拆分本身要成功");
+
+        assert_eq!(pair_existing(&pool).await.unwrap(), 0);
+
+        assert_eq!(
+            group_id_of_member(&pool, "chrome.exe").await.as_deref(),
+            Some(split.as_str())
+        );
+        assert_eq!(
+            group_id_of_member(&pool, "Google Chrome").await.as_deref(),
+            Some("Google Chrome")
+        );
+    }
+
+    /// 拆出来的组单独设了隐私网站，Google Chrome 组对同一网站有普通规则：
+    /// 重启以后 chrome.exe 上这个网站还得是隐私。
+    #[tokio::test]
+    async fn pair_existing_keeps_private_sites_of_a_split() {
+        let pool = fresh_test_pool().await;
+        seed_chrome_split_by_user(&pool).await;
+        let split = group_id_of_member(&pool, "chrome.exe").await.unwrap();
+        crate::repo::site_rules::set_for_browser(&pool, "bank.example", &split, "private")
+            .await
+            .unwrap();
+        crate::repo::site_rules::set_for_browser(&pool, "bank.example", "Google Chrome", "code")
+            .await
+            .unwrap();
+
+        pair_existing(&pool).await.unwrap();
+
+        let private =
+            crate::repo::categories::is_private(&pool, "chrome.exe", Some("bank.example"))
+                .await
+                .unwrap();
+        assert!(private, "chrome.exe 上的隐私网站不能因为重启失效");
+    }
+
+    /// 拆出来的组单独设了隐私网站，Google Chrome 组对这个网站没有规则：
+    /// 重启以后隐私不能扩大到 Google Chrome 组（扩大以后清理会删掉 Mac 上的历史）。
+    #[tokio::test]
+    async fn pair_existing_does_not_spread_private_sites_of_a_split() {
+        let pool = fresh_test_pool().await;
+        seed_chrome_split_by_user(&pool).await;
+        let split = group_id_of_member(&pool, "chrome.exe").await.unwrap();
+        crate::repo::site_rules::set_for_browser(&pool, "bank.example", &split, "private")
+            .await
+            .unwrap();
+
+        pair_existing(&pool).await.unwrap();
+
+        let private =
+            crate::repo::categories::is_private(&pool, "Google Chrome", Some("bank.example"))
+                .await
+                .unwrap();
+        assert!(!private, "隐私不能扩大到用户没设过的 Google Chrome");
+    }
+
+    async fn seed_group(pool: &DbPool, id: &str, category: Option<&str>) {
+        let id = id.to_string();
+        let category = category.map(str::to_string);
+        pool.0
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO app_groups(id, display_name, category_id, updated_at, deleted_at)
+                     VALUES(?1, ?1, ?2, '2026-05-15T10:00:00Z', NULL)",
+                    rusqlite::params![id, category],
+                )
+                .db()?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Returns the effective category ID for `process_name` using the same classification path as capture.
+    async fn category_of(pool: &DbPool, process_name: &str) -> Option<String> {
+        crate::repo::categories::classify(pool, process_name, None)
+            .await
+            .unwrap()
+            .map(|c| c.id)
     }
 
     async fn seed_solo_groups(pool: &DbPool, groups: &[(&str, &str)]) {

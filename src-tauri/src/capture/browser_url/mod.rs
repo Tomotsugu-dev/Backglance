@@ -1,18 +1,25 @@
-//! Browser addresses: whether an app is a browser, and the address shown in the focused browser
-//! window.
+//! Browser URL detection: identifies browser applications and reads the active URL of a focused
+//! browser window.
 //!
-//! One implementation per system, chosen at compile time, all with the same interface:
+//! One platform implementation is selected at compile time behind a shared interface:
 //! - Windows → [`windows`]
 //! - macOS → [`macos`]
 //! - Linux → [`linux`]
 //!
-//! The browser name list is in [`browsers`], and the URL string helpers are in [`url`](self::url).
-//! Each system's implementation only reads the text in the address bar.
+//! [`read_url`] classifies the browser engine from the application name ([`BrowserKind`]) and
+//! delegates to the active platform implementation.
+//!
+//! Browser name matching lives in [`browsers`], URL normalization and stats host extraction live
+//! in [`url`](self::url), and shared Firefox/Gecko accessibility rules live in [`gecko`].
 
 use crate::capture::focus::WindowInfo;
 
 mod browsers;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod gecko;
 mod url;
+
+use browsers::BrowserKind;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -29,12 +36,14 @@ use macos as imp;
 use windows as imp;
 
 pub use self::url::host_for_stats;
+pub(crate) use self::url::url_to_unicode;
 pub use browsers::is_browser_app;
 
-/// Returns the address in the address bar of the focused window `window`, or None when it cannot
-/// be read.
+/// Returns the URL of the page shown in the focused browser window `window`, or None when it
+/// cannot be read.
 ///
 /// It blocks for tens to hundreds of milliseconds, so callers must run it on a background thread.
 pub fn read_url(window: &WindowInfo) -> Option<String> {
-    imp::read_url(window)
+    let kind = BrowserKind::from_app_name(&window.app_name)?;
+    imp::read_url(window, kind)
 }

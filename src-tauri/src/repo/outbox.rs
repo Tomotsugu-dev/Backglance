@@ -15,12 +15,16 @@ const RETRY_MAX_SECS: i64 = 60 * 60;
 #[derive(Debug, Clone, Copy)]
 pub enum OutboxOp {
     Upsert,
+    /// A row to upload again because the encryption settings changed. The
+    /// re-upload progress on the Devices page counts only these rows.
+    Reupload,
 }
 
 impl OutboxOp {
     pub fn as_str(self) -> &'static str {
         match self {
             OutboxOp::Upsert => "upsert",
+            OutboxOp::Reupload => "reupload",
         }
     }
 }
@@ -143,6 +147,15 @@ pub fn enqueue_every_file(conn: &Connection, self_id: &str) -> rusqlite::Result<
         enqueue(conn, OutboxOp::Upsert, entity, "*", "{}")?;
     }
     Ok(())
+}
+
+/// Marks every row now in the outbox as [`OutboxOp::Reupload`] and returns the
+/// number of rows.
+pub fn mark_all_as_reupload(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE sync_outbox SET op = ?1",
+        [OutboxOp::Reupload.as_str()],
+    )
 }
 
 /// A due row from `sync_outbox` with only the columns push needs.
@@ -294,6 +307,23 @@ pub async fn count_dead_letter(pool: &DbPool) -> Result<u64> {
         })
         .await?;
     Ok(n.max(0) as u64)
+}
+
+/// Returns how many [`OutboxOp::Reupload`] rows are not uploaded yet, including
+/// rows that have failed.
+pub async fn count_reupload(pool: &DbPool) -> Result<u64> {
+    let n: i64 = pool
+        .0
+        .call(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM sync_outbox WHERE op = ?1",
+                [OutboxOp::Reupload.as_str()],
+                |r| r.get(0),
+            )
+            .db()
+        })
+        .await?;
+    Ok(n as u64)
 }
 
 #[cfg(test)]

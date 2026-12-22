@@ -192,7 +192,7 @@ fn place_in(root: &Path, path: &Path) -> Option<PathBuf> {
 }
 
 /// Extracts `<root>` from a `<root>/<YYYY-MM-DD>/<file>` path, or returns `None` if it does not match.
-fn root_of(path: &Path) -> Option<&Path> {
+pub(crate) fn root_of(path: &Path) -> Option<&Path> {
     path.file_name()?;
     let date_dir = path.parent()?;
     NaiveDate::parse_from_str(date_dir.file_name()?.to_str()?, "%Y-%m-%d").ok()?;

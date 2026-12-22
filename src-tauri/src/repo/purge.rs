@@ -39,7 +39,13 @@ pub enum PurgeTarget {
     /// The activity records of one website: rows whose host is `host`, and rows of subdomains
     /// that follow the rule of `host`. A subdomain does not count when it has its own rule, or
     /// follows a rule nearer to it than `host`.
-    Site { host: String },
+    ///
+    /// With `browser_group_id`, only the records of that browser; without it, those of all browsers.
+    Site {
+        host: String,
+        #[serde(default)]
+        browser_group_id: String,
+    },
     /// The activity records of apps and websites in the `private` category. The same SQL as the
     /// reports decides which rows are private (ADR-0019).
     Private,
@@ -424,7 +430,10 @@ async fn find(pool: &DbPool, target: &PurgeTarget) -> Result<ToDelete> {
                   WHERE process_name IN (SELECT value FROM json_each(?1))",
                 [processes_json],
             ),
-            PurgeTarget::Site { host } => column(conn, &site_rows_sql(), [host]),
+            PurgeTarget::Site {
+                host,
+                browser_group_id,
+            } => column(conn, &site_rows_sql(), [host, browser_group_id]),
             PurgeTarget::Private => column(conn, &private_rows_sql(), ()),
         })
         .await?;
@@ -458,15 +467,21 @@ async fn screenshots_only_used_by(pool: &DbPool, rows: &[i64]) -> Result<Vec<Str
     Ok(screenshots)
 }
 
-/// IDs of the activity rows of website `?1`.
+/// IDs of the activity rows of website `?1` in browser `?2`. An empty `?2` means all browsers, and
+/// the global rules decide which subdomains follow `?1`.
 fn site_rows_sql() -> String {
     let of_site = "(url_host = ?1 OR substr(url_host, -length(?1) - 1) = '.' || ?1)";
     // A rule that a subdomain follows and that is not longer than `?1` is `?1` itself or a
     // parent domain. So once `?1` is set, the subdomain follows `?1`.
     format!(
         "WITH RECURSIVE {}
-         SELECT a.id FROM activities a LEFT JOIN host_rule hr ON hr.host = a.url_host
-          WHERE {of_site} AND (hr.rule_host IS NULL OR length(hr.rule_host) <= length(?1))",
+         SELECT a.id FROM activities a
+           LEFT JOIN app_group_members gm
+             ON gm.process_name = a.process_name AND gm.deleted_at IS NULL
+           LEFT JOIN host_rule own ON own.host = a.url_host AND own.browser = ?2
+           LEFT JOIN host_rule general ON general.host = a.url_host AND general.browser = ''
+          WHERE {of_site} AND (?2 = '' OR gm.group_id = ?2)
+            AND COALESCE(length(COALESCE(own.rule_host, general.rule_host)), 0) <= length(?1)",
         matching_rule_host_sql(&format!(
             "SELECT DISTINCT url_host FROM activities WHERE {of_site}"
         )),
@@ -1224,6 +1239,7 @@ mod tests {
         }
         let site = PurgeTarget::Site {
             host: "example.com".into(),
+            browser_group_id: String::new(),
         };
 
         let report = purge(&pool, None, &dir, TEST_SELF_ID, &site).await.unwrap();
@@ -1292,13 +1308,129 @@ mod tests {
         ] {
             seed_row(&pool, "Firefox", Some(host), TEST_SELF_ID, "2026-11-05").await;
         }
-        let site = |host: &str| PurgeTarget::Site { host: host.into() };
+        let site = |host: &str| PurgeTarget::Site {
+            host: host.into(),
+            browser_group_id: String::new(),
+        };
 
         let google = count(&pool, &dir, &site("google.com")).await.unwrap();
         let github = count(&pool, &dir, &site("github.com")).await.unwrap();
 
         assert_eq!(google.activities, 2, "google.com 有规则");
         assert_eq!(github.activities, 2, "github.com 没有规则");
+    }
+
+    /// 给几个浏览器各插一行：应用组跟采集时一样建好。
+    async fn seed_browser_rows(pool: &DbPool, rows: &[(&str, &str)]) {
+        for (app, host) in rows {
+            crate::repo::app_groups::ensure_group(pool, app)
+                .await
+                .unwrap();
+            seed_row(pool, app, Some(host), TEST_SELF_ID, "2026-11-05").await;
+        }
+    }
+
+    /// 还剩的活动行，写成「进程 网站」。
+    async fn browser_rows(pool: &DbPool) -> Vec<String> {
+        pool.0
+            .call(|conn| {
+                column(
+                    conn,
+                    "SELECT process_name || ' ' || url_host FROM activities ORDER BY 1",
+                    (),
+                )
+            })
+            .await
+            .unwrap()
+    }
+
+    /// 只在 Firefox 里设成隐私：清理只删 Firefox 的行，别的浏览器看同一个网站的行留着。
+    #[tokio::test]
+    async fn private_in_one_browser_deletes_only_its_data() {
+        let pool = fresh_test_pool().await;
+        let dir = std::env::temp_dir().join(format!("hs-purge-browser-{}", std::process::id()));
+        seed_browser_rows(
+            &pool,
+            &[
+                ("firefox.exe", "google.com"),
+                ("firefox.exe", "gemini.google.com"),
+                ("firefox.exe", "github.com"),
+                ("chrome.exe", "google.com"),
+            ],
+        )
+        .await;
+        crate::repo::site_rules::set_for_browser(&pool, "google.com", "Firefox", "private")
+            .await
+            .unwrap();
+
+        let report = purge(&pool, None, &dir, TEST_SELF_ID, &PurgeTarget::Private)
+            .await
+            .unwrap();
+
+        assert_eq!(report.activities, 2);
+        assert_eq!(
+            browser_rows(&pool).await,
+            ["chrome.exe google.com", "firefox.exe github.com"]
+        );
+    }
+
+    /// 在一个浏览器里删网站：只删它的行。跟不跟随按这个浏览器看到的规则算：通用设置里有
+    /// 自己规则的子域名不删；浏览器自己有上级域名的规则时，子域名跟随它，一起删。
+    #[tokio::test]
+    async fn site_purge_in_one_browser_follows_its_rules() {
+        let pool = fresh_test_pool().await;
+        let dir = std::env::temp_dir().join(format!("hs-purge-in-{}", std::process::id()));
+        seed_browser_rows(
+            &pool,
+            &[
+                ("firefox.exe", "google.com"),
+                ("firefox.exe", "mail.google.com"),
+                ("chrome.exe", "google.com"),
+                ("chrome.exe", "mail.google.com"),
+            ],
+        )
+        .await;
+        crate::repo::site_rules::set(&pool, "mail.google.com", "talk")
+            .await
+            .unwrap();
+        crate::repo::site_rules::set_for_browser(&pool, "google.com", "Firefox", "video")
+            .await
+            .unwrap();
+        let google_in = |browser: &str| PurgeTarget::Site {
+            host: "google.com".into(),
+            browser_group_id: browser.into(),
+        };
+
+        let in_chrome = count(&pool, &dir, &google_in("Google Chrome"))
+            .await
+            .unwrap();
+        assert_eq!(in_chrome.activities, 1, "mail.google.com 有通用的规则");
+
+        let report = purge(&pool, None, &dir, TEST_SELF_ID, &google_in("Firefox"))
+            .await
+            .unwrap();
+        assert_eq!(report.activities, 2);
+        assert_eq!(
+            browser_rows(&pool).await,
+            ["chrome.exe google.com", "chrome.exe mail.google.com"]
+        );
+    }
+
+    /// 前端传来的删除目标：写了 `browserGroupId` 就只删这个浏览器的，不写就是所有浏览器。
+    /// 名字对不上会被当成没写，变成删所有浏览器的。
+    #[test]
+    fn a_site_target_names_its_browser_or_means_all_browsers() {
+        let browser_of = |json: &str| match serde_json::from_str(json).unwrap() {
+            PurgeTarget::Site {
+                browser_group_id, ..
+            } => browser_group_id,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(browser_of(r#"{"kind":"site","host":"google.com"}"#), "");
+        assert_eq!(
+            browser_of(r#"{"kind":"site","host":"google.com","browserGroupId":"Firefox"}"#),
+            "Firefox"
+        );
     }
 
     // ───────────── truncate_at：从截断点起的记录不算 ─────────────

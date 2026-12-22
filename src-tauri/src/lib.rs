@@ -51,6 +51,10 @@ pub fn run() {
                 .and_then(|s| s.parse().ok());
             ai::ocr_worker::run_worker(fast, parent_pid);
         }
+        // Invoked by the uninstaller with cleanup flags: delete selected data and exit without opening a window.
+        if let Some(scope) = storage::delete_all::DeleteScope::from_args(&argv) {
+            std::process::exit(storage::delete_all::run_for_uninstaller(scope));
+        }
     }
 
     // 默认开 hindsight=info（用户可用 RUST_LOG 覆盖）。隐私命中 / 同步错误 / 启动信息
@@ -314,6 +318,8 @@ pub fn run() {
             commands::gnome_extension::get_gnome_extension_status,
             #[cfg(target_os = "linux")]
             commands::gnome_extension::enable_gnome_extension,
+            commands::permissions::get_accessibility_permission,
+            commands::permissions::open_accessibility_settings,
             // --- data: 报表查询 ---
             commands::data::get_day_hours,
             commands::data::get_day_apps,
@@ -339,8 +345,9 @@ pub fn run() {
             commands::categories::translate_default_category_names,
             commands::categories::purge_private_data,
             commands::categories::count_target_data,
-            // --- site_rules: website rules (ADR-0013) ---
+            // --- site_rules: website rules (ADR-0013, ADR-0025) ---
             commands::site_rules::list_sites,
+            commands::site_rules::list_site_browsers,
             commands::site_rules::set_site_rule,
             commands::site_rules::remove_site_rule,
             commands::site_rules::purge_site_data,

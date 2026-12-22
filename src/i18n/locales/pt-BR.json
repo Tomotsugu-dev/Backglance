@@ -520,7 +520,13 @@
         "addLabel": "Adicionar fragmento de URL",
         "placeholder": "ex.: /login",
         "hostLabel": "Registrar domínios dos sites",
-        "hostInfo": "Registra os domínios dos sites que você visita (ex.: github.com), para as estatísticas por site."
+        "hostInfo": "Registra os domínios dos sites que você visita (ex.: github.com), para as estatísticas por site.",
+        "firefoxAccessLabel": "Acesso de Acessibilidade para Firefox",
+        "firefoxAccessInfo": "No macOS, é necessário para ler URLs no Firefox, Zen Browser, LibreWolf, Waterfox, Floorp e Tor Browser. Safari e navegadores Chromium usam a permissão de Automação.",
+        "firefoxAccessGranted": "Permitido",
+        "firefoxAccessMissing": "Sem permissão",
+        "firefoxAccessOpen": "Abrir Ajustes do Sistema",
+        "firefoxAccessOpenFailed": "Não foi possível abrir os Ajustes do Sistema. Abra manualmente Ajustes do Sistema · Privacidade e Segurança · Acessibilidade."
       },
       "app": {
         "title": "Filtro de aplicativos",
@@ -825,8 +831,8 @@
     "sites": {
       "title": "Por site",
       "unknown": "Sites não identificados",
-      "unknownHint": "Registros anteriores à atualização, navegadores sem acesso à barra de endereços ou configurações sem suporte, como Firefox / Linux",
-      "noHost": "Nenhum site foi identificado neste período: registros anteriores à atualização não têm domínio; ler a barra de endereços exige permissão (macOS: Ajustes do Sistema · Privacidade e Segurança · Automação); Firefox e Linux ainda não são suportados."
+      "unknownHint": "Registros anteriores à atualização, navegadores sem acesso à barra de endereços ou configurações sem suporte, como Linux",
+      "noHost": "Nenhum site foi identificado neste período: registros anteriores à atualização não têm domínio; ler a barra de endereços exige permissão no macOS (Automação para Safari/Chromium e Acessibilidade para navegadores baseados em Firefox); Linux ainda não é suportado."
     }
   },
   "today": {
@@ -1099,6 +1105,8 @@
         "siteEffect": "O Backglance para de registrar este site e seus subdomínios.",
         "appEffectMany": "O Backglance para de registrá-los.",
         "siteEffectMany": "O Backglance para de registrar estes sites e seus subdomínios.",
+        "siteEffectInBrowser": "O Backglance para de registrar este site e seus subdomínios no {{browser}}. Os outros navegadores não são afetados.",
+        "siteEffectInBrowserMany": "O Backglance para de registrar estes sites e seus subdomínios no {{browser}}. Os outros navegadores não são afetados.",
         "counting": "Contando o que será excluído…",
         "countFailed": "Não foi possível contar o que será excluído: {{error}}",
         "noData": "Ainda não há nada registrado neste dispositivo.",
@@ -1106,7 +1114,7 @@
         "willDelete": "Neste dispositivo, será excluído {{data}}.",
         "everyDevice": "Seus outros dispositivos sincronizados também excluem os registros deles. (Esta ação não pode ser desfeita.)",
         "siteLimit": "Registros antigos sem domínio não podem ser excluídos.",
-        "sitePermission": "No macOS, permita em Automação para reconhecer sites. No Firefox e no Linux, os sites não são reconhecidos e são registrados normalmente.",
+        "sitePermission": "No macOS, permita em Automação (Safari/Chromium) ou Acessibilidade (navegadores baseados em Firefox) para reconhecer sites. No Linux, os sites não são reconhecidos e são registrados normalmente.",
         "waitForSync": "Se houver uma sincronização em andamento, a exclusão começa quando ela terminar. Pode demorar um pouco.",
         "saveFailed": "Não foi possível salvar: {{error}}",
         "purgeFailed": "O registro parou, mas os dados antigos não foram excluídos por completo: {{error}}",
@@ -1144,6 +1152,11 @@
       "confirm": "Excluir"
     },
     "pairing": {
+      "mergePrivate": {
+        "title": "Mesclar {{name}} em {{target}}?",
+        "body": "Após mesclar, as regras de privacidade de sites serão compartilhadas, prevalecendo as de {{target}} em caso de conflito. Registros existentes de alguns sites podem ser excluídos permanentemente, e outros podem deixar de ser privados.",
+        "confirm": "Mesclar"
+      },
       "sectionTitle": "Emparelhamento de aplicativos entre dispositivos",
       "infoTipAria": "Detalhes",
       "infoTipBody": "O mesmo aplicativo pode ter nomes de processo diferentes em sistemas diferentes (\"Code\" no macOS, \"Visual Studio Code\" no Windows). Sem o emparelhamento, o tempo é contado como dois aplicativos separados e a categoria precisa ser definida em cada dispositivo. Uma vez emparelhados, o nome, a categoria, o ícone e o tempo são unificados.",
@@ -1188,7 +1201,9 @@
     "sites": {
       "intro": "Dê a cada domínio do navegador uma categoria própria.",
       "infoTipAria": "Como funcionam as categorias de sites",
-      "infoTipBody": "Um domínio sem categoria segue a categoria do navegador. Um subdomínio sem categoria segue a categoria do domínio pai.",
+      "infoTipBody": "Um domínio sem categoria segue a categoria do navegador. Um subdomínio sem categoria segue a categoria do domínio pai. Escolha um navegador para dar a ele configurações próprias. Elas têm prioridade sobre as configurações gerais, mas um site privado nas configurações gerais é privado em todos os navegadores.",
+      "browsersAria": "Navegador",
+      "allBrowsers": "Geral",
       "searchPlaceholder": "Pesquisar sites",
       "header": {
         "site": "Site",
@@ -1199,6 +1214,12 @@
         "category": "Categoria"
       },
       "follows": "Segue {{host}}",
+      "followsGeneral": "Segue as configurações gerais",
+      "followsGeneralHost": "Segue {{host}} nas configurações gerais",
+      "lockedPrivate": "Privado nas configurações gerais e, por isso, em todos os navegadores",
+      "browserRule": "{{browser}}: {{category}}",
+      "nameInBrowser": "{{name}} ({{browser}})",
+      "emptyInBrowser": "Nenhum tempo em sites registrado neste navegador ainda.",
       "expand": "Mostrar subdomínios",
       "collapse": "Ocultar subdomínios",
       "subdomains_one": "{{count}} subdomínio",

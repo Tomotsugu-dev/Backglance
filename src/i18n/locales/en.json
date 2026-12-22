@@ -520,7 +520,13 @@
         "addLabel": "Add URL fragment",
         "placeholder": "e.g. /login",
         "hostLabel": "Record website domains",
-        "hostInfo": "Records the domains of the sites you visit (e.g. github.com), for the By site statistics."
+        "hostInfo": "Records the domains of the sites you visit (e.g. github.com), for the By site statistics.",
+        "firefoxAccessLabel": "Firefox Accessibility access",
+        "firefoxAccessInfo": "Required on macOS to read website URLs in Firefox, Zen Browser, LibreWolf, Waterfox, Floorp, and Tor Browser. Safari and Chromium browsers use Automation permission instead.",
+        "firefoxAccessGranted": "Granted",
+        "firefoxAccessMissing": "Not granted",
+        "firefoxAccessOpen": "Open System Settings",
+        "firefoxAccessOpenFailed": "Couldn't open System Settings. Open System Settings -> Privacy & Security -> Accessibility manually."
       },
       "app": {
         "title": "App filter",
@@ -825,8 +831,8 @@
     "sites": {
       "title": "By site",
       "unknown": "Unidentified sites",
-      "unknownHint": "Records from before the upgrade, browsers without address-bar access, or unsupported setups such as Firefox / Linux",
-      "noHost": "No websites were identified in this period: records from before the upgrade have no domain; reading the address bar needs permission (macOS: System Settings · Privacy & Security · Automation); Firefox and Linux are not supported yet."
+      "unknownHint": "Records from before the upgrade, browsers without address-bar access, or unsupported setups such as Linux",
+      "noHost": "No websites were identified in this period: records from before the upgrade have no domain; reading the address bar needs permission on macOS (Automation for Safari/Chromium, Accessibility for Firefox-based browsers); Linux is not supported yet."
     }
   },
   "today": {
@@ -1099,6 +1105,8 @@
         "siteEffect": "Backglance stops recording this website and its subdomains.",
         "appEffectMany": "Backglance stops recording them.",
         "siteEffectMany": "Backglance stops recording these websites and their subdomains.",
+        "siteEffectInBrowser": "Backglance stops recording this website and its subdomains in {{browser}}. Other browsers are not affected.",
+        "siteEffectInBrowserMany": "Backglance stops recording these websites and their subdomains in {{browser}}. Other browsers are not affected.",
         "counting": "Counting what will be deleted…",
         "countFailed": "Could not count what will be deleted: {{error}}",
         "noData": "Nothing is recorded for it on this device yet.",
@@ -1106,7 +1114,7 @@
         "willDelete": "On this device, {{data}} will be deleted.",
         "everyDevice": "Your other synced devices delete their records too. (This cannot be undone.)",
         "siteLimit": "Old records without a domain cannot be deleted.",
-        "sitePermission": "On macOS, allow Backglance under Automation so it can recognize websites. In Firefox and on Linux, websites are not recognized and are recorded as usual.",
+        "sitePermission": "On macOS, allow Backglance under Automation (Safari/Chromium) or Accessibility (Firefox-based browsers) so it can recognize websites. On Linux, websites are not recognized and are recorded as usual.",
         "waitForSync": "If a sync is running, the deletion starts after it ends. This can take a while.",
         "saveFailed": "Could not save: {{error}}",
         "purgeFailed": "Recording has stopped, but the old data is not all deleted: {{error}}",
@@ -1144,6 +1152,11 @@
       "confirm": "Delete"
     },
     "pairing": {
+      "mergePrivate": {
+        "title": "Merge {{name}} into {{target}}?",
+        "body": "Website privacy rules will be shared after merging, with {{target}} taking precedence on conflicts. Existing records for some websites may be permanently deleted, and others may no longer be private.",
+        "confirm": "Merge"
+      },
       "sectionTitle": "App pairing across devices",
       "infoTipAria": "Details",
       "infoTipBody": "The same app may have different process names on different systems (\"Code\" on macOS, \"Visual Studio Code\" on Windows). Without pairing, time is counted as two separate apps and the category has to be set on each device. Once paired, the name, category, icon, and time are unified.",
@@ -1188,7 +1201,9 @@
     "sites": {
       "intro": "Give each domain in your browser its own category.",
       "infoTipAria": "How website categories work",
-      "infoTipBody": "A domain without a category follows its browser's category. A subdomain without a category follows its parent domain's category.",
+      "infoTipBody": "A domain without a category follows its browser's category. A subdomain without a category follows its parent domain's category. Pick a browser to give it its own settings. They come before the general settings, but a website that is private in the general settings is private in every browser.",
+      "browsersAria": "Browser",
+      "allBrowsers": "General",
       "searchPlaceholder": "Search websites",
       "header": {
         "site": "Website",
@@ -1199,6 +1214,12 @@
         "category": "Category"
       },
       "follows": "Follows {{host}}",
+      "followsGeneral": "Follows the general settings",
+      "followsGeneralHost": "Follows {{host}} in the general settings",
+      "lockedPrivate": "Private in the general settings, so private in every browser",
+      "browserRule": "{{browser}}: {{category}}",
+      "nameInBrowser": "{{name}} ({{browser}})",
+      "emptyInBrowser": "No website time recorded in this browser yet.",
       "expand": "Show subdomains",
       "collapse": "Hide subdomains",
       "subdomains_one": "{{count}} subdomain",

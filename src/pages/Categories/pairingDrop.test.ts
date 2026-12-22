@@ -32,6 +32,10 @@ describe("canMakeOwnGroup", () => {
     expect(canMakeOwnGroup("chrome", "chrome")).toBe(false);
   });
 
+  it("does not let an app that was already split out leave for a new group", () => {
+    expect(canMakeOwnGroup("chrome.exe", "chrome.exe#split")).toBe(false);
+  });
+
   it("lets another member of the group get a group of its own", () => {
     expect(canMakeOwnGroup("chrome.exe", "chrome")).toBe(true);
   });

@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { SiteRow } from "../../api/hindsight";
-import { filterGroups, groupSites, purgeHosts, ruleSource, sortGroups } from "./siteRows";
+import {
+  filterGroups,
+  groupSites,
+  hasPrivateBrowserRules,
+  isLocked,
+  privateHosts,
+  purgeHosts,
+  ruleSource,
+  sortGroups,
+} from "./siteRows";
 
 const row = (host: string, patch: Partial<SiteRow> = {}): SiteRow => ({
   host,
@@ -8,7 +17,41 @@ const row = (host: string, patch: Partial<SiteRow> = {}): SiteRow => ({
   minutesTotal: 0,
   categoryId: null,
   follows: null,
+  fromAllBrowsers: false,
+  browserRules: [],
   ...patch,
+});
+
+describe("privateHosts", () => {
+  const general = { categoryId: "talk", fromAllBrowsers: true };
+
+  it("in one browser, also covers subdomains with a rule for all browsers", () => {
+    const rows = [row("google.com"), row("mail.google.com", general), row("github.com")];
+    expect(privateHosts(rows, ["google.com"], true)).toEqual(["google.com", "mail.google.com"]);
+  });
+
+  it("leaves out subdomains with a rule in that browser", () => {
+    const rows = [row("google.com"), row("mail.google.com", { categoryId: "talk" })];
+    expect(privateHosts(rows, ["google.com"], true)).toEqual(["google.com"]);
+  });
+
+  it("for all browsers, gives the same hosts as deleting", () => {
+    const rows = [
+      row("google.com"),
+      row("docs.google.com"),
+      row("mail.google.com", { categoryId: "talk" }),
+    ];
+    expect(privateHosts(rows, ["google.com"], false)).toEqual(["google.com"]);
+  });
+});
+
+describe("isLocked", () => {
+  it("only a website that is private for all browsers is locked in one browser", () => {
+    const priv = { categoryId: "private" };
+    expect(isLocked(row("a.com", { ...priv, fromAllBrowsers: true }))).toBe(true);
+    expect(isLocked(row("a.com", priv))).toBe(false);
+    expect(isLocked(row("a.com", { categoryId: "code", fromAllBrowsers: true }))).toBe(false);
+  });
 });
 
 describe("ruleSource", () => {
@@ -261,5 +304,28 @@ describe("purgeHosts", () => {
       "google.com",
       "notgoogle.com",
     ]);
+  });
+});
+
+describe("hasPrivateBrowserRules", () => {
+  const rule = (browserGroupId: string, categoryId: string) => ({
+    browserGroupId,
+    name: browserGroupId,
+    categoryId,
+  });
+  const rows = [
+    row("bank.example", { categoryId: "code", browserRules: [rule("Nightly", "private")] }),
+    row("github.com", { browserRules: [rule("Firefox", "code")] }),
+  ];
+
+  it("finds a website one of the browsers made private", () => {
+    expect(hasPrivateBrowserRules(rows, ["Nightly", "Firefox"])).toBe(true);
+    expect(hasPrivateBrowserRules(rows, ["Firefox", "Nightly"])).toBe(true);
+  });
+
+  it("ignores other rules, those of other browsers, and private ones for all browsers", () => {
+    const general = [row("bank.example", { categoryId: "private" })];
+    expect(hasPrivateBrowserRules(rows, ["Firefox", "Safari"])).toBe(false);
+    expect(hasPrivateBrowserRules(general, ["Firefox", "Nightly"])).toBe(false);
   });
 });

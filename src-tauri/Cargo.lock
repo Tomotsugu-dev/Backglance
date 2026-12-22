@@ -1852,7 +1852,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hindsight"
-version = "0.14.0"
+version = "0.14.2"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1872,6 +1872,7 @@ dependencies = [
  "ndarray",
  "objc2",
  "objc2-app-kit",
+ "objc2-core-foundation",
  "objc2-foundation",
  "objc2-quartz-core",
  "objc2-vision",

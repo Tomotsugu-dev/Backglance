@@ -174,6 +174,7 @@ mod tests {
         let (engine, svc) = engine_and_capture(&pool);
         let site = PurgeTarget::Site {
             host: "example.com".into(),
+            browser_group_id: String::new(),
         };
 
         let report = purge_with_sync_paused(&pool, None, &svc, &engine, &site)

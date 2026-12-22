@@ -245,3 +245,45 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.accessWrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: calc(var(--space-1) * var(--density));
+}
+
+.accessControl {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--space-2) * var(--density));
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.accessPill {
+  display: inline-flex;
+  align-items: center;
+  height: calc(var(--control-height-sm) * var(--size-density, var(--density)));
+  padding: 0 calc(var(--space-2) * var(--density));
+  border-radius: var(--radius-pill);
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+
+.accessGranted {
+  background: var(--status-ok-soft);
+  color: var(--status-ok-strong);
+}
+
+.accessMissing {
+  background: var(--status-pending-soft);
+  color: var(--status-pending-strong);
+}
+
+.accessError {
+  margin: 0;
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--status-error-strong);
+}
