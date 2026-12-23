@@ -83,6 +83,7 @@ sequenceDiagram
 
 - At install, every permission is checked by default, and the user can uncheck any. After install, the user can change them in the plugin list.
 - The checked permissions must meet the same dependency rules as the manifest check.
+- Checking a permission also checks every one under it. When not all under it are checked, its box shows a dash.
 - On an update, a permission the user turned down stays turned down, and a new permission is checked by default.
 
 ## Updating

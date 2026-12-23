@@ -4,6 +4,7 @@ import { ChevronRight } from "lucide-react";
 import { Checkbox } from "../../../components/Checkbox/Checkbox";
 import {
   HIGH_RISK,
+  checkState,
   permissionKey,
   permissionTree,
   permissionsUnder,
@@ -13,8 +14,9 @@ import {
 import styles from "./PluginsTab.module.css";
 
 /** The permissions a plugin asks for, as a tree that opens and closes. Each has a box, and
- * checking follows setChecked. A row with permissions under it starts closed. When closed, it
- * shows how many under it are checked, and marks high risk if any under it is high risk. */
+ * checking follows setChecked. The box shows a dash when not all under it are checked. A row
+ * with permissions under it starts closed. When closed, it shows how many under it are checked,
+ * and marks high risk if any under it is high risk. */
 export function PermissionTree({
   asked,
   dependsOn,
@@ -46,6 +48,7 @@ export function PermissionTree({
 
   const row = (node: PermissionNode, depth: number) => {
     const under = permissionsUnder(node);
+    const state = checkState(node, checked);
     const isOpen = open.has(node.name);
     const hasChildren = under.length > 0;
     const risky = [node.name, ...(isOpen ? [] : under)].some((p) => HIGH_RISK.has(p));
@@ -76,7 +79,8 @@ export function PermissionTree({
           )}
           <Checkbox
             className={styles.treeLabel}
-            checked={checked.includes(node.name)}
+            checked={state === "all"}
+            indeterminate={state === "some"}
             disabled={disabled}
             onChange={(e) =>
               onChange(setChecked(checked, node.name, e.target.checked, asked, dependsOn))

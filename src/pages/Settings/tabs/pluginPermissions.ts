@@ -45,11 +45,16 @@ export function permissionsUnder(node: PermissionNode): string[] {
   return node.children.flatMap((c) => [c.name, ...permissionsUnder(c)]);
 }
 
+/** How much of a permission and the ones under it is checked. */
+export function checkState(node: PermissionNode, checked: string[]): "all" | "some" | "none" {
+  if (!checked.includes(node.name)) return "none";
+  return permissionsUnder(node).every((p) => checked.includes(p)) ? "all" : "some";
+}
+
 /** Checks or unchecks a permission, and returns the new checked list in the manifest's order.
  *
- * Checking one also checks the one it depends on. Checking stats.read with no range checked
- * checks every range. Unchecking one also unchecks the ones that depend on it. Unchecking the
- * last range also unchecks stats.read. */
+ * Checking one also checks the one it depends on and every one under it. Unchecking one also
+ * unchecks the ones that depend on it. Unchecking the last range also unchecks stats.read. */
 export function setChecked(
   checked: string[],
   permission: string,
@@ -60,10 +65,9 @@ export function setChecked(
   const next = new Set(checked);
   if (on) {
     for (let p: string | undefined = permission; p; p = dependsOn[p]) next.add(p);
-    const ranges = asked.filter((p) => dependsOn[p] === NEEDS_A_RANGE);
-    if (next.has(NEEDS_A_RANGE) && !ranges.some((r) => next.has(r))) {
-      ranges.forEach((r) => next.add(r));
-    }
+    const isUnder = (p: string): boolean =>
+      dependsOn[p] !== undefined && (dependsOn[p] === permission || isUnder(dependsOn[p]));
+    asked.filter(isUnder).forEach((p) => next.add(p));
   } else {
     next.delete(permission);
   }
