@@ -115,5 +115,6 @@ backglance-plugins counts the downloads of each plugin once a day and writes the
 - If an installed plugin can be updated, the update shows in "Installed".
 - Sorting: plugins with more downloads come first. Plugins with the same count, or with no count, keep the order of plugins.json.
 - Filter: "Most downloaded" shows every plugin and is the default. "Official" shows only official plugins.
+- Official plugins: the repo is under `Tomotsugu-dev`, or is listed in `OFFICIAL_REPOS` in `market.rs`, such as Time Garden, whose repo is under its author, Yoshino2000. All others are third-party, and the user is warned before installing one.
 - Search: looks in the name, author, repository name and the description in the interface language. It ignores case and runs only on this computer.
 - Cards and installed plugins have one more line: the download count and a link to the repository. The link shows only the repository name, because the author is shown above it. A plugin that is not in the online list shows neither this line nor a description.

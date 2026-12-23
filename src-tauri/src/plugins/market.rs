@@ -32,6 +32,10 @@ const ICONS_URL: &str =
 /// The GitHub account that holds the code of official plugins.
 const OFFICIAL_ACCOUNT: &str = "Tomotsugu-dev";
 
+/// The repositories of official plugins under other accounts. The maintainer of Backglance is a
+/// co-author of each.
+const OFFICIAL_REPOS: &[&str] = &["Yoshino2000/hindsight-garden"];
+
 /// The current plugins.json format version.
 const PLUGINS_JSON_FORMAT_VERSION: u32 = 2;
 
@@ -283,9 +287,9 @@ pub struct OnlinePlugin {
     /// has no such image, the frontend shows the default icon
     #[serde(skip_deserializing)]
     pub icon_url: Option<String>,
-    /// Whether this is an official Hindsight plugin: its `repo` is under the official account. It
-    /// is not in plugins.json; it is set when the list is parsed. `repo` is checked in PR review,
-    /// so an author cannot set it alone
+    /// Whether this is an official Backglance plugin, see [`is_official`]. It is not in
+    /// plugins.json; it is set when the list is parsed. `repo` is checked in PR review, so an
+    /// author cannot set it alone
     #[serde(skip_deserializing)]
     pub official: bool,
     /// How many times the plugin was downloaded. It is not in plugins.json; [`list`] fills it in
@@ -383,13 +387,20 @@ fn parse_plugins_json(json: &[u8]) -> Result<Vec<OnlinePlugin>> {
         plugin.icon_url = check_id(&plugin.id)
             .is_ok()
             .then(|| format!("{ICONS_URL}{}.png", plugin.id));
-        // GitHub account names ignore case
-        plugin.official = plugin
-            .repo
-            .split_once('/')
-            .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(OFFICIAL_ACCOUNT));
+        plugin.official = is_official(&plugin.repo);
     }
     Ok(plugins)
+}
+
+/// Whether the plugin in `repo` is official. GitHub ignores case in account and repository names.
+fn is_official(repo: &str) -> bool {
+    let under_official_account = repo
+        .split_once('/')
+        .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(OFFICIAL_ACCOUNT));
+    under_official_account
+        || OFFICIAL_REPOS
+            .iter()
+            .any(|official| repo.eq_ignore_ascii_case(official))
 }
 
 /// Parses downloads.json: plugin id → download count.
@@ -985,9 +996,10 @@ mod tests {
         );
     }
 
-    /// `repo` 在官方账号下才算官方插件，账号名不分大小写；名字只是像官方账号的不算。
+    /// A plugin is official if its `repo` is under the official account or in [`OFFICIAL_REPOS`].
+    /// Case does not matter. A name that only looks like an official one does not count.
     #[test]
-    fn official_comes_from_the_repo_account() {
+    fn official_comes_from_the_repo() {
         let plugin = |repo: &str| {
             serde_json::json!({ "id": "p", "name": "", "author": "", "description": {},
                                 "repo": repo, "versions": [] })
@@ -1000,13 +1012,20 @@ mod tests {
                 plugin("someone/hindsight-focus"),
                 plugin("Tomotsugu-dev-fake/hindsight-focus"),
                 plugin("Tomotsugu-dev"),
+                plugin("Yoshino2000/hindsight-garden"),
+                plugin("yoshino2000/Hindsight-Garden"),
+                plugin("Yoshino2000/hindsight-reminder"),
+                plugin("someone/hindsight-garden"),
             ]
         });
 
         let plugins = parse_plugins_json(json.to_string().as_bytes()).unwrap();
 
         let official: Vec<bool> = plugins.iter().map(|p| p.official).collect();
-        assert_eq!(official, [true, true, false, false, false]);
+        assert_eq!(
+            official,
+            [true, true, false, false, false, true, true, false, false]
+        );
     }
 
     /// 一个插件的条目解析不了，只跳过这一个，前后的照样按顺序列出来。

@@ -52,7 +52,7 @@ export interface OnlinePlugin {
   versions: OnlineVersion[];
   /** The icon in the official repository. It may not exist; show the default icon then */
   icon_url: string | null;
-  /** Made by Hindsight: `repo` is under the official account */
+  /** An official plugin: the backend decides from `repo` */
   official: boolean;
   /** 下载次数，来自 downloads.json。读不到或者里面没有这个插件时是 null */
   download_count: number | null;
