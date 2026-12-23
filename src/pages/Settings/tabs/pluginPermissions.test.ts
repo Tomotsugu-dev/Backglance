@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { keptChoices, permissionTree, permissionsUnder, setChecked } from "./pluginPermissions";
+import {
+  checkState,
+  keptChoices,
+  permissionTree,
+  permissionsUnder,
+  setChecked,
+} from "./pluginPermissions";
 
 // 后端 permission_depends_on 返回的一部分
 const dependsOn: Record<string, string> = {
@@ -39,6 +45,22 @@ describe("permissionTree", () => {
   });
 });
 
+describe("checkState", () => {
+  const focus = permissionTree(asked, dependsOn)[3];
+
+  it("它和下面的都勾了才算全选，没勾全的是部分，它自己没勾就是没选", () => {
+    expect(checkState(focus, ["focus.changed", "focus.app", "focus.title"])).toBe("all");
+    expect(checkState(focus, ["focus.changed", "focus.app"])).toBe("some");
+    expect(checkState(focus, ["focus.changed"])).toBe("some");
+    expect(checkState(focus, ["notifications"])).toBe("none");
+  });
+
+  it("下面没有别的权限时，勾了就是全选", () => {
+    const notifications = permissionTree(asked, dependsOn)[2];
+    expect(checkState(notifications, ["notifications"])).toBe("all");
+  });
+});
+
 describe("setChecked", () => {
   it("取消一个，依赖它的也取消，包括下面的下面", () => {
     expect(setChecked(asked, "categories.read", false, asked, dependsOn)).toEqual(
@@ -53,6 +75,19 @@ describe("setChecked", () => {
       "categories.app.write",
       "notifications",
     ]);
+  });
+
+  it("取消再勾上一个，它下面的也都勾上，包括下面的下面", () => {
+    for (const parent of ["focus.changed", "categories.read", "stats.read"]) {
+      const off = setChecked(asked, parent, false, asked, dependsOn);
+      expect(setChecked(off, parent, true, asked, dependsOn)).toEqual(asked);
+    }
+  });
+
+  it("下面只勾了一部分时勾上它，补齐剩下的", () => {
+    expect(
+      setChecked(["focus.changed", "focus.app"], "focus.changed", true, asked, dependsOn),
+    ).toEqual(["focus.changed", "focus.app", "focus.title"]);
   });
 
   it("取消最后一档时间范围，stats.read 也取消", () => {
