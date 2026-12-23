@@ -114,6 +114,13 @@ pub enum Error {
         body: String,
     },
 
+    /// The sync folder cannot be created at the address the user entered: the
+    /// folder in the address does not exist, or creating folders is not allowed
+    /// there. `status` is the server's answer to `MKCOL`. The frontend recognizes
+    /// the code in square brackets.
+    #[error("[WEBDAV_CANNOT_CREATE_FOLDER] webdav mkcol returned {status}")]
+    WebDavCannotCreateFolder { status: u16 },
+
     /// 对端清单的 `version` 不认识：那台设备跑的是更新的版本。不按现在的格式硬解。
     #[error("webdav manifest version {0} is not supported")]
     WebDavManifestVersion(u32),

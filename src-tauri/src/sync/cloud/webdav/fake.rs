@@ -43,6 +43,10 @@ struct State {
     hold_clock: bool,
     /// `PUT` 的父目录不存在时回的状态码，默认 409。
     missing_parent_status: u16,
+    /// 设了就让 `MKCOL` 同步根目录回这个状态码和响应体，并且不建。
+    refuse_root: Option<(u16, String)>,
+    /// 下一次 `MKCOL` 同步根目录之前，别的设备抢先建好了它。
+    root_appears_first: bool,
     /// 像坚果云那样，`MOVE` 到已存在的文件回 409。
     refuse_move_overwrite: bool,
     /// 设了就让每个 `PUT` 回这个状态码和响应体，比如空间满的 507。
@@ -78,6 +82,8 @@ impl FakeDav {
                 clock: 0,
                 hold_clock: false,
                 missing_parent_status: 409,
+                refuse_root: None,
+                root_appears_first: false,
                 refuse_move_overwrite: false,
                 fail_puts: None,
                 fail_gets_under: None,
@@ -135,6 +141,16 @@ impl FakeDav {
     /// 之后 `PUT` 的父目录不存在时回这个状态码：飞牛是 403，旧的 Go 服务器是 404。
     pub(crate) async fn answer_missing_parent_with(&self, status: u16) {
         self.state.lock().await.missing_parent_status = status;
+    }
+
+    /// 之后建同步根目录都这样失败：飞牛的地址只填到端口时是 405，没有写权限的账号是 403。
+    pub(crate) async fn refuse_root(&self, status: u16, body: &str) {
+        self.state.lock().await.refuse_root = Some((status, body.to_string()));
+    }
+
+    /// 下一次建同步根目录时，别的设备刚好抢先建了它，所以回 405。
+    pub(crate) async fn let_another_device_create_root_first(&self) {
+        self.state.lock().await.root_appears_first = true;
     }
 
     /// 像坚果云那样不许 `MOVE` 覆盖已有的文件。
@@ -305,6 +321,14 @@ impl DavOps for FakeDav {
         let dir = dir.trim_matches('/');
         let mut st = self.state.lock().await;
         st.calls.push(Call::Mkcol(dir.to_string()));
+        if dir.is_empty() {
+            if let Some((status, body)) = &st.refuse_root {
+                return Err(http_err("mkcol", *status, body));
+            }
+            if std::mem::take(&mut st.root_appears_first) {
+                st.dirs.insert(String::new());
+            }
+        }
         if st.dirs.contains(dir) || st.files.contains_key(dir) {
             return Err(http_err("mkcol", 405, dir));
         }

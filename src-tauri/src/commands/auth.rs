@@ -88,7 +88,7 @@ pub async fn connect_webdav(
     user: String,
     password: String,
 ) -> Result<(), String> {
-    webdav::test_login(&server_url, &user, &password).await?;
+    webdav::prepare_sync_root(&server_url, &user, &password).await?;
     let self_id = engine.self_id().to_string();
     let client = WebDavClient::connect(&server_url, (*pool).clone(), self_id)?;
     let cloud = CloudBackend::from(client);

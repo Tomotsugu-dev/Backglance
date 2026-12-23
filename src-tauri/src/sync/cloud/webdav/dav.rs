@@ -246,6 +246,31 @@ impl Dav {
         Ok(Some(files))
     }
 
+    /// Checks that the sync root exists, and creates it if it is missing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WebDavCannotCreateFolder`]: the server does not create a folder
+    /// at the address the user entered.
+    pub(crate) async fn ensure_root(&self) -> Result<()> {
+        if self.list_root().await?.is_some() {
+            return Ok(());
+        }
+        match self.mkcol("").await {
+            // 405 has two meanings: another device has just created the root, or
+            // folders are not allowed here (fnOS, when the address ends at the
+            // port). Listing again tells which one it is.
+            Err(Error::WebDavHttp { status: 405, .. }) => match self.list_root().await? {
+                Some(_) => Ok(()),
+                None => Err(Error::WebDavCannotCreateFolder { status: 405 }),
+            },
+            Err(ref e @ Error::WebDavHttp { status, .. }) if parent_may_be_missing(e) => {
+                Err(Error::WebDavCannotCreateFolder { status })
+            }
+            result => result,
+        }
+    }
+
     /// Reads a whole file. `None` means the server answered that there is no such
     /// file. A failed connection or a timeout is an error, not `None`.
     pub(crate) async fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
@@ -307,9 +332,10 @@ impl Dav {
     }
 }
 
-/// Whether a `PUT` may have failed because the parent directory does not exist.
-/// The standard answer is 409, but fnOS returns 403 (siyuan-note/siyuan#12961),
-/// and the Go WebDAV library returned 404 before May 2024.
+/// Whether a `PUT` or `MKCOL` may have failed because the parent directory does
+/// not exist. The standard answer is 409, but fnOS returns 403
+/// (siyuan-note/siyuan#12961), and the Go WebDAV library returned 404 before
+/// May 2024.
 fn parent_may_be_missing(e: &Error) -> bool {
     let status_fits = matches!(
         e,
@@ -428,7 +454,7 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
-    use crate::sync::cloud::webdav::FakeDav;
+    use crate::sync::cloud::webdav::{Call, FakeDav};
 
     fn dav(base: &str) -> HttpDav {
         HttpDav::new(base).unwrap()
@@ -755,6 +781,77 @@ mod tests {
             Err(Error::WebDavHttp { status: 507, .. })
         ));
         server.await.unwrap();
+    }
+
+    /// 新账号还没有同步根目录：连接时就建好。
+    #[tokio::test]
+    async fn connecting_creates_the_sync_root() {
+        let fake = Arc::new(FakeDav::without_root());
+
+        Dav::Fake(fake.clone()).ensure_root().await.unwrap();
+
+        assert_eq!(
+            fake.calls().await,
+            vec![Call::Propfind("".into()), Call::Mkcol("".into())]
+        );
+        fake.propfind("").await.unwrap();
+    }
+
+    /// 同步根目录已经有了：只列一次，不发 `MKCOL`。
+    #[tokio::test]
+    async fn connecting_leaves_an_existing_sync_root_alone() {
+        let fake = Arc::new(FakeDav::new());
+
+        Dav::Fake(fake.clone()).ensure_root().await.unwrap();
+
+        assert_eq!(fake.calls().await, vec![Call::Propfind("".into())]);
+    }
+
+    /// 地址下不许建文件夹：连接失败，不能等到上传时才一直重试。405 是飞牛的地址只填到端口，
+    /// 403 是没有写权限，404 和 409 是地址里的文件夹不存在。
+    #[tokio::test]
+    async fn connecting_fails_when_the_address_refuses_new_folders() {
+        for refused in [403, 404, 405, 409] {
+            let fake = Arc::new(FakeDav::without_root());
+            fake.refuse_root(refused, "refused").await;
+
+            let result = Dav::Fake(fake).ensure_root().await;
+
+            assert!(
+                matches!(result, Err(Error::WebDavCannotCreateFolder { status }) if status == refused),
+                "{refused}: {result:?}"
+            );
+        }
+    }
+
+    /// 两台设备同时连一个新账号：另一台抢先建好了，这台收到 405，但根目录在，算连接成功。
+    #[tokio::test]
+    async fn connecting_accepts_a_sync_root_another_device_just_created() {
+        let fake = Arc::new(FakeDav::without_root());
+        fake.let_another_device_create_root_first().await;
+
+        Dav::Fake(fake).ensure_root().await.unwrap();
+    }
+
+    /// 别的失败保留原来的错误，不说成「建不了文件夹」：账号过期、密码不对、限流、空间满。
+    #[tokio::test]
+    async fn connecting_keeps_other_errors_as_they_are() {
+        for (refused, body) in [
+            (403, "<s:exception>AccountExpired</s:exception>"),
+            (401, ""),
+            (503, ""),
+            (507, ""),
+        ] {
+            let fake = Arc::new(FakeDav::without_root());
+            fake.refuse_root(refused, body).await;
+
+            let result = Dav::Fake(fake).ensure_root().await;
+
+            assert!(
+                matches!(result, Err(Error::WebDavHttp { status, .. }) if status == refused),
+                "{refused}: {result:?}"
+            );
+        }
     }
 
     /// 服务器拒绝时，错误里带着是哪种请求、状态码和正文：上层靠它们分辨失败的种类。
