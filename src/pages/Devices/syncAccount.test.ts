@@ -45,6 +45,12 @@ describe("connectErrorKind", () => {
     ).toBe("invalidUrl");
   });
 
+  it("地址下建不了文件夹时，提示用户在地址里加文件夹名", () => {
+    expect(connectErrorKind("[WEBDAV_CANNOT_CREATE_FOLDER] webdav mkcol returned 405")).toBe(
+      "cannotCreateFolder",
+    );
+  });
+
   it("其他错误原样显示", () => {
     expect(connectErrorKind("http: error sending request")).toBe("other");
     expect(connectErrorKind("webdav propfind returned 4010: x")).toBe("other");
