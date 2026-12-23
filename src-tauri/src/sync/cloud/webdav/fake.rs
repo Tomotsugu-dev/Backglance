@@ -41,6 +41,8 @@ struct State {
     /// 服务器时钟：从固定起点数过去的秒数。
     clock: u64,
     hold_clock: bool,
+    /// `PUT` 的父目录不存在时回的状态码，默认 409。
+    missing_parent_status: u16,
     /// 像坚果云那样，`MOVE` 到已存在的文件回 409。
     refuse_move_overwrite: bool,
     /// 设了就让每个 `PUT` 回这个状态码和响应体，比如空间满的 507。
@@ -75,6 +77,7 @@ impl FakeDav {
                 dirs,
                 clock: 0,
                 hold_clock: false,
+                missing_parent_status: 409,
                 refuse_move_overwrite: false,
                 fail_puts: None,
                 fail_gets_under: None,
@@ -127,6 +130,11 @@ impl FakeDav {
     /// 按住时钟：之后的写入都落在同一秒，直到放开。
     pub(crate) async fn hold_clock(&self, hold: bool) {
         self.state.lock().await.hold_clock = hold;
+    }
+
+    /// 之后 `PUT` 的父目录不存在时回这个状态码：飞牛是 403，旧的 Go 服务器是 404。
+    pub(crate) async fn answer_missing_parent_with(&self, status: u16) {
+        self.state.lock().await.missing_parent_status = status;
     }
 
     /// 像坚果云那样不许 `MOVE` 覆盖已有的文件。
@@ -269,7 +277,7 @@ impl DavOps for FakeDav {
             return Err(http_err("put", *status, body));
         }
         if !st.dirs.contains(parent_of(path)) {
-            return Err(http_err("put", 409, path));
+            return Err(http_err("put", st.missing_parent_status, path));
         }
         let modified = st.tick();
         st.files.insert(path.to_string(), Stored { body, modified });

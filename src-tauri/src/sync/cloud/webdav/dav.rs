@@ -256,9 +256,7 @@ impl Dav {
     /// directories first if they are missing.
     pub(crate) async fn write(&self, path: &str, content: &[u8]) -> Result<()> {
         match self.put(path, content.to_vec()).await {
-            // If the initial PUT fails with a 409 (conflict), it means the parent
-            // directories might not exist, so we create them and retry.
-            Err(Error::WebDavHttp { status: 409, .. }) => {
+            Err(e) if parent_may_be_missing(&e) => {
                 self.create_parents(path).await?;
                 self.put(path, content.to_vec()).await
             }
@@ -307,6 +305,21 @@ impl Dav {
             result => result,
         }
     }
+}
+
+/// Whether a `PUT` may have failed because the parent directory does not exist.
+/// The standard answer is 409, but fnOS returns 403 (siyuan-note/siyuan#12961),
+/// and the Go WebDAV library returned 404 before May 2024.
+fn parent_may_be_missing(e: &Error) -> bool {
+    let status_fits = matches!(
+        e,
+        Error::WebDavHttp {
+            status: 403 | 404 | 409,
+            ..
+        }
+    );
+    // An expired Nutstore account also returns 403. New directories do not help.
+    status_fits && failure_kind(e) != FailureKind::AccountExpired
 }
 
 /// Converts a 404 error to `None`. Returns other errors unchanged.
