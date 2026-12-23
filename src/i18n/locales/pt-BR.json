@@ -1573,7 +1573,7 @@
         "notice": "Depois da troca, os registros deste dispositivo são enviados de novo para a nova nuvem. Seus outros dispositivos também precisam trocar para continuar sincronizando entre si. Os dados da nuvem anterior não são apagados."
       },
       "webdav": {
-        "hint": "No Nutstore, o endereço é {{url}}. Use uma senha de aplicativo criada nas configurações da conta no site do Nutstore, não a sua senha de login.",
+        "hint": "No Nutstore, use {{url}} com uma senha de aplicativo gerada nas configurações da conta (não a senha de login).",
         "url": "Endereço do servidor",
         "user": "Nome de usuário",
         "password": "Senha de aplicativo",
@@ -1586,6 +1586,7 @@
           "wrongPassword": "O nome de usuário ou a senha de aplicativo está incorreto.",
           "notHttps": "O endereço deve começar com https://.",
           "invalidUrl": "Este endereço não é válido.",
+          "cannotCreateFolder": "Não foi possível criar uma pasta neste endereço. Verifique se a URL aponta para uma pasta existente (ex.: https://seu-dominio:5006/pasta/) e se a conta tem permissão de escrita.",
           "serverBusy": "A nuvem está limitando o acesso: muitas solicitações em pouco tempo, ou o serviço está temporariamente indisponível. Tente conectar de novo mais tarde.",
           "other": "Não foi possível conectar: {{message}}"
         }

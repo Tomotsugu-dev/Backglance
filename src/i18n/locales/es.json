@@ -1573,7 +1573,7 @@
         "notice": "Tras el cambio, los registros de este dispositivo se vuelven a subir a la nueva nube. Tus otros dispositivos también deben cambiar para seguir sincronizándose entre sí. Los datos de la nube anterior no se borran."
       },
       "webdav": {
-        "hint": "En Nutstore, la dirección es {{url}}. Usa una contraseña de aplicación creada en la configuración de la cuenta del sitio web de Nutstore, no tu contraseña de inicio de sesión.",
+        "hint": "En Nutstore, usa {{url}} con una contraseña de aplicación generada en la configuración de tu cuenta (no la de inicio de sesión).",
         "url": "Dirección del servidor",
         "user": "Nombre de usuario",
         "password": "Contraseña de aplicación",
@@ -1586,6 +1586,7 @@
           "wrongPassword": "El nombre de usuario o la contraseña de aplicación no son correctos.",
           "notHttps": "La dirección debe empezar por https://.",
           "invalidUrl": "La dirección no es válida.",
+          "cannotCreateFolder": "No se pudo crear una carpeta en esta dirección. Asegúrate de que la URL apunte a una carpeta existente (p. ej., https://tu-dominio:5006/carpeta/) y de que la cuenta tenga permiso de escritura.",
           "serverBusy": "La nube está limitando el acceso: demasiadas solicitudes en poco tiempo, o el servicio no está disponible temporalmente. Vuelve a intentar la conexión más tarde.",
           "other": "No se pudo conectar: {{message}}"
         }

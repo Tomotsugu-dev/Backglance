@@ -67,15 +67,18 @@ fn upload_method_for(host: &str) -> UploadMethod {
     }
 }
 
-/// Tries the login before connecting, by listing the sync root with this user
-/// name and password. The server answers 401 when either is wrong. A missing
-/// root (404) still counts as a success: no device has uploaded to a new account
-/// yet.
-pub(crate) async fn test_login(server_url: &str, user: &str, password: &str) -> Result<()> {
+/// Checks, before connecting, that the sync root exists for this user name and
+/// password, and creates it if it is missing.
+///
+/// # Errors
+///
+/// - [`Error::WebDavHttp`] with status 401: the user name or password is wrong.
+/// - [`Error::WebDavCannotCreateFolder`]: the server does not create a folder at
+///   this address.
+pub(crate) async fn prepare_sync_root(server_url: &str, user: &str, password: &str) -> Result<()> {
     let http = HttpDav::new(server_url)?;
     http.set_credentials(user.to_string(), password.to_string());
-    Dav::Http(http).list_root().await?;
-    Ok(())
+    Dav::Http(http).ensure_root().await
 }
 
 /// The WebDAV backend. `pool` serves two purposes: reading the credentials from
@@ -966,15 +969,36 @@ mod tests {
         probe_cleanup(&base, &user, &pass).await;
     }
 
-    /// 试连：密码对就通过；密码错了，服务器回 401。只列目录，不写东西。
+    /// 连接：密码对就建好同步根目录，再连一次也通过；密码错了，服务器回 401。
     #[tokio::test]
     #[ignore = "打真服务器：要网络和三个环境变量"]
-    async fn probe_test_login_tells_a_wrong_password() {
+    async fn probe_connecting_creates_the_root_and_tells_a_wrong_password() {
         let (url, user, pass) = probe_account();
-        test_login(&url, &user, &pass).await.unwrap();
+        let base = probe_setup(&url, "connect", &user, &pass).await;
+
+        prepare_sync_root(&base, &user, &pass).await.unwrap();
+        prepare_sync_root(&base, &user, &pass).await.unwrap();
         assert_eq!(
-            status_of(test_login(&url, &user, "wrong-password").await),
+            status_of(prepare_sync_root(&base, &user, "wrong-password").await),
             Some(401)
+        );
+
+        probe_cleanup(&base, &user, &pass).await;
+    }
+
+    /// 地址里的文件夹不存在：连接时就报「建不了文件夹」，不等到上传。
+    #[tokio::test]
+    #[ignore = "打真服务器：要网络和三个环境变量"]
+    async fn probe_connecting_fails_when_the_folder_in_the_address_is_missing() {
+        let (url, user, pass) = probe_account();
+        let base = probe_setup(&url, "missing", &user, &pass).await;
+
+        let result = prepare_sync_root(&format!("{base}no/such/folder/"), &user, &pass).await;
+
+        probe_cleanup(&base, &user, &pass).await;
+        assert!(
+            matches!(result, Err(Error::WebDavCannotCreateFolder { .. })),
+            "{result:?}"
         );
     }
 
