@@ -210,9 +210,10 @@ mod tests {
 
     use super::*;
     use crate::repo::test_util::fresh_test_pool;
-    use crate::sync::cloud::webdav::dav::Dav;
+    use crate::sync::cloud::webdav::dav::{failure_kind, Dav};
     use crate::sync::cloud::webdav::tests::{client, cloud_manifest, seed_manifest};
     use crate::sync::cloud::webdav::{Call, FakeDav};
+    use crate::sync::cloud::FailureKind;
 
     /// 待登记改动的名字带这台服务器的前缀。
     #[tokio::test]
@@ -708,5 +709,71 @@ mod tests {
             Some(&b"[]"[..])
         );
         assert_eq!(cloud_manifest(&dav, "me").await.files["categories.json"], 1);
+    }
+
+    /// 父目录不存在时，飞牛的 PUT 回 403，旧的 Go 服务器回 404，都不是标准的 409：
+    /// 照样建好目录再传（#456）。
+    #[tokio::test]
+    async fn upload_creates_folders_when_the_server_answers_403_or_404() {
+        for status in [403, 404] {
+            let dav = Arc::new(FakeDav::without_root());
+            dav.answer_missing_parent_with(status).await;
+            let client = client(&dav).await;
+            client
+                .upsert_by_name("device.me.categories.json", b"[]")
+                .await
+                .unwrap_or_else(|e| panic!("missing parent answered {status}: {e}"));
+            client.end_push_round().await.unwrap();
+            assert_eq!(
+                dav.file("me/categories.json").await.as_deref(),
+                Some(&b"[]"[..])
+            );
+            assert_eq!(cloud_manifest(&dav, "me").await.files["categories.json"], 1);
+        }
+    }
+
+    /// 真的没有写权限：建完目录只再传一次，还是 403 就报错，不会一直试。
+    #[tokio::test]
+    async fn a_put_that_stays_refused_is_retried_once() {
+        let dav = Arc::new(FakeDav::new());
+        dav.fail_puts(Some((403, "Forbidden"))).await;
+        let client = client(&dav).await;
+        assert!(matches!(
+            client
+                .upsert_by_name("device.me.categories.json", b"[]")
+                .await,
+            Err(Error::WebDavHttp {
+                stage: "put",
+                status: 403,
+                ..
+            })
+        ));
+        assert_eq!(
+            dav.calls().await,
+            vec![
+                Call::Put("me/.tmp-categories.json".into()),
+                Call::Mkcol("".into()),
+                Call::Mkcol("me".into()),
+                Call::Put("me/.tmp-categories.json".into()),
+            ]
+        );
+    }
+
+    /// 坚果云账号过期也是 403，但和目录无关：不建目录，用户看到的还是「账号过期」。
+    #[tokio::test]
+    async fn an_expired_account_creates_no_folders() {
+        let dav = Arc::new(FakeDav::new());
+        dav.fail_puts(Some((403, "<s:exception>AccountExpired</s:exception>")))
+            .await;
+        let client = client(&dav).await;
+        let error = client
+            .upsert_by_name("device.me.categories.json", b"[]")
+            .await
+            .unwrap_err();
+        assert_eq!(failure_kind(&error), FailureKind::AccountExpired);
+        assert_eq!(
+            dav.calls().await,
+            vec![Call::Put("me/.tmp-categories.json".into())]
+        );
     }
 }

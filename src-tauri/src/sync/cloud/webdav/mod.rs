@@ -924,11 +924,11 @@ mod tests {
         // 已有的目录再 MKCOL：RFC 4918 说回 405，坚果云回 201。客户端两种都当「已经有了」
         assert!(matches!(status_of(dav.mkcol("").await), None | Some(405)));
 
-        // 父目录不存在
-        assert_eq!(
+        // 父目录不存在：PUT 的标准回答是 409，飞牛回 403，旧的 Go 服务器回 404
+        assert!(matches!(
             status_of(dav.put("a/b.json", b"x".to_vec()).await),
-            Some(409)
-        );
+            Some(403 | 404 | 409)
+        ));
         assert_eq!(status_of(dav.mkcol("a/b").await), Some(409));
 
         // 按这台服务器的上传方式替换已有的文件，读到的是新内容
