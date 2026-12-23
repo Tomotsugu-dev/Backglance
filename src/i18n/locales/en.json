@@ -1573,7 +1573,7 @@
         "notice": "After the change, this device's records are uploaded again to the new cloud. Your other devices must change too to keep syncing with each other. Data in the old cloud is not deleted."
       },
       "webdav": {
-        "hint": "For Nutstore, the address is {{url}}. Use an app password created in the account settings on Nutstore's website, not your sign-in password. For an fnOS NAS, the address must include a folder name, such as https://your-domain:5006/folder/.",
+        "hint": "For Nutstore, use {{url}} with an app password from your account settings (not your login password).",
         "url": "Server address",
         "user": "User name",
         "password": "App password",
@@ -1586,7 +1586,7 @@
           "wrongPassword": "The user name or app password is wrong.",
           "notHttps": "The address must start with https://.",
           "invalidUrl": "This address is not valid.",
-          "cannotCreateFolder": "Could not create a folder at this address. Check that the folder in the address exists, such as https://your-domain:5006/folder/, and that the account can write to it.",
+          "cannotCreateFolder": "Could not create a folder at this address. Make sure the URL points to an existing folder (e.g. https://your-domain:5006/folder/) and the account has write permission.",
           "serverBusy": "The cloud is limiting access: too many requests in a short time, or the service is briefly unavailable. Try connecting again later.",
           "other": "Could not connect: {{message}}"
         }
