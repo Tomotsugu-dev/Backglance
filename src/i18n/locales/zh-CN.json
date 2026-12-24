@@ -823,6 +823,14 @@
   "appDetail": {
     "loading": "加载中…",
     "untitled": "无标题",
+    "apps": "应用",
+    "windows": "窗口",
+    "back": "返回{{page}}",
+    "versus": "{{label}} {{delta}}",
+    "wholeWeek": "看整周",
+    "wholeMonth": "看整月",
+    "noTitles": "没有记录到窗口标题",
+    "notUsed": "这段时间没用过",
     "ignore": {
       "button": "从统计中忽略此窗口",
       "done": "已忽略，{{count}} 条历史记录已排除",

@@ -823,6 +823,14 @@
   "appDetail": {
     "loading": "Loading…",
     "untitled": "Untitled",
+    "apps": "Apps",
+    "windows": "Windows",
+    "back": "Back to {{page}}",
+    "versus": "{{delta}} {{label}}",
+    "wholeWeek": "Whole week",
+    "wholeMonth": "Whole month",
+    "noTitles": "No window titles were recorded.",
+    "notUsed": "Not used in this period.",
     "ignore": {
       "button": "Exclude this window from stats",
       "done": "Ignored — {{count}} past records excluded",

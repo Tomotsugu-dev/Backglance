@@ -302,7 +302,7 @@ async function openCloudSync(page, shot, labels) {
     .waitFor({ state: "detached" });
 }
 
-/** 点开「最常用应用」排行第一的应用，等详情抽屉里的窗口标题列出来。 */
+/** 点开「最常用应用」排行第一的应用，等它的应用页里窗口标题列出来。 */
 async function openAppDetail(page, ranking) {
   await ranking
     .locator("xpath=ancestor::section[1]")
@@ -311,7 +311,7 @@ async function openAppDetail(page, ranking) {
     .locator("button")
     .first()
     .click();
-  await page.getByRole("dialog").locator("li").first().waitFor();
+  await page.locator('main [data-part="card"]:has(nav) li:not(nav li)').first().waitFor();
 }
 
 /** 打开 shot 要的那一页：先把视图和占比层写进 localStorage，重新载入后应用才会读到。 */

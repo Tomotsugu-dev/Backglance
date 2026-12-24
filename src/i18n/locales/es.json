@@ -823,6 +823,14 @@
   "appDetail": {
     "loading": "Cargando…",
     "untitled": "Sin título",
+    "apps": "Aplicaciones",
+    "windows": "Ventanas",
+    "back": "Volver a {{page}}",
+    "versus": "{{delta}} {{label}}",
+    "wholeWeek": "Semana completa",
+    "wholeMonth": "Mes completo",
+    "noTitles": "No se registró ningún título de ventana.",
+    "notUsed": "No se usó en este periodo.",
     "ignore": {
       "button": "Excluir esta ventana de las estadísticas",
       "done": "Excluida: se descartaron {{count}} registros anteriores",

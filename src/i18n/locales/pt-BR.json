@@ -823,6 +823,14 @@
   "appDetail": {
     "loading": "Carregando…",
     "untitled": "Sem título",
+    "apps": "Aplicativos",
+    "windows": "Janelas",
+    "back": "Voltar para {{page}}",
+    "versus": "{{delta}} {{label}}",
+    "wholeWeek": "Semana inteira",
+    "wholeMonth": "Mês inteiro",
+    "noTitles": "Nenhum título de janela foi registrado.",
+    "notUsed": "Não foi usado neste período.",
     "ignore": {
       "button": "Ignorar esta janela nas estatísticas",
       "done": "Ignorada — {{count}} registros antigos excluídos",

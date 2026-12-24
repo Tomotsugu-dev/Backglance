@@ -40,6 +40,8 @@ export function ScrollBox({
     el.addEventListener("scroll", update, { passive: true });
     const ro = new ResizeObserver(update);
     ro.observe(el);
+    // 内容变长、变短时外框大小不变，所以也要看着内容
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
 
     return () => {
       el.removeEventListener("scroll", update);

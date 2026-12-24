@@ -1,0 +1,283 @@
+/* 日、周、月同高，换范围时下面的窗口列表不跳。--pad、--time-width 由应用页给。 */
+
+/* —— 日、月：竖着的柱子 —— */
+.columns {
+  flex-shrink: 0;
+  padding: calc(6px * var(--density)) var(--pad) 0 calc(var(--pad) + 32px * var(--font-scale));
+}
+
+.plot {
+  position: relative;
+  height: calc(114px * var(--size-density, var(--density)));
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.grid {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--border-subtle);
+}
+
+.yTick {
+  position: absolute;
+  left: calc(-32px * var(--font-scale));
+  top: 0;
+  transform: translateY(-50%);
+  font-size: calc(var(--font-size-micro) * var(--font-scale));
+  line-height: 1.2;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.bars {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  gap: 4px;
+}
+
+/* 整列都能悬停、能点，不只是柱子那一截 */
+.column {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+}
+
+button.column:not(:disabled) {
+  cursor: pointer;
+}
+
+.bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  min-height: 1px;
+  border-radius: 3px 3px 0 0;
+  background: var(--bar);
+  transition:
+    height 240ms var(--ease-out),
+    opacity 160ms var(--ease-out);
+}
+
+.bar[data-empty] {
+  min-height: 0;
+}
+
+.column[data-dimmed] .bar {
+  opacity: 0.35;
+}
+
+.column:focus-visible,
+.day:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-xs);
+}
+
+/* 整张图都很矮时，柱顶直接写数字 */
+.value {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-bottom: 1px;
+  font-size: calc(var(--font-size-micro) * var(--font-scale));
+  line-height: 1.4;
+  color: var(--text-muted);
+  white-space: nowrap;
+  /* 一格只有约 20px，收紧数字和单位之间的空格，相邻两格才不会贴在一起 */
+  word-spacing: -1.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tip {
+  position: absolute;
+  left: 50%;
+  z-index: 1;
+  margin-bottom: 6px;
+  padding: calc(4px * var(--density)) calc(8px * var(--density));
+  transform: translateX(-50%);
+  border-radius: var(--radius-xs);
+  background: var(--surface-tooltip);
+  color: var(--text-on-tooltip);
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  line-height: 1.4;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.tip[data-align="start"] {
+  left: 0;
+  transform: none;
+}
+
+.tip[data-align="end"] {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+.column:hover .tip,
+.column:focus-visible .tip {
+  visibility: visible;
+}
+
+.column:hover .value {
+  visibility: hidden;
+}
+
+.hourAxis,
+.dayAxis {
+  position: relative;
+  height: calc(20px * var(--size-density, var(--density)));
+  padding-top: calc(6px * var(--density));
+  box-sizing: border-box;
+  font-size: calc(var(--font-size-micro) * var(--font-scale));
+  line-height: 1.4;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.hourAxis > span {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.hourAxis > span:first-child {
+  transform: none;
+}
+
+.hourAxis > span:last-child {
+  transform: translateX(-100%);
+}
+
+.dayAxis {
+  display: flex;
+  gap: 4px;
+}
+
+.dayAxis > span {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.dayTick {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+/* —— 周：一天一行 —— */
+.week {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.day {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--density));
+  width: 100%;
+  height: calc(20px * var(--size-density, var(--density)));
+  padding: 0 var(--pad);
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.day:disabled {
+  cursor: default;
+}
+
+.day:not(:disabled):hover {
+  background: var(--fill-default);
+}
+
+.day[aria-pressed="true"],
+.day[aria-pressed="true"]:hover {
+  background: var(--color-accent-soft);
+}
+
+.dayLabel {
+  flex-shrink: 0;
+  width: calc(66px * var(--font-scale));
+  display: flex;
+  align-items: baseline;
+  gap: calc(6px * var(--density));
+  white-space: nowrap;
+}
+
+.dow {
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  font-weight: var(--font-weight-500);
+  color: var(--text-strong);
+}
+
+.date {
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.track {
+  flex: 1;
+  min-width: 0;
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--fill-default);
+}
+
+.fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--bar);
+  transition:
+    width 240ms var(--ease-out),
+    opacity 160ms var(--ease-out);
+}
+
+.dayTotal {
+  flex-shrink: 0;
+  min-width: var(--time-width);
+  text-align: right;
+  white-space: nowrap;
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  font-weight: var(--font-weight-500);
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.day:disabled .dow,
+.day:disabled .dayTotal,
+.day[data-dimmed] .dow,
+.day[data-dimmed] .dayTotal {
+  color: var(--text-muted);
+}
+
+.day[data-dimmed] .fill {
+  opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar,
+  .fill {
+    transition: none;
+  }
+}

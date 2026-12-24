@@ -10,10 +10,8 @@ import { EmptyHint } from "../../components/EmptyHint/EmptyHint";
 import { InsightTiles } from "../../components/InsightTiles/InsightTiles";
 import { HourlyChart, type WorkRange } from "./HourlyChart";
 import { RankedList } from "../../components/RankedList/RankedList";
-import {
-  AppDetailDrawer,
-  type AppDetailTarget,
-} from "../../components/AppDetailDrawer/AppDetailDrawer";
+import { AppDetailPage } from "../../components/AppDetailPage/AppDetailPage";
+import { PeriodNav } from "../../components/PeriodNav/PeriodNav";
 import { ViewToggle } from "../../components/ViewToggle/ViewToggle";
 import { PieView } from "../../components/PieView/PieView";
 import { PageTitle } from "../../components/PageTitle/PageTitle";
@@ -34,6 +32,7 @@ import { useDeviceFilter } from "../../state/deviceFilter";
 import { usePeriodNavigation } from "../../hooks/usePeriodNavigation";
 import { usePeriodRankings } from "../../hooks/usePeriodRankings";
 import { useAppFocus } from "../../hooks/useAppFocus";
+import { useAppPage } from "../../hooks/useAppPage";
 import { insightFocusOf } from "../../hooks/useInsightData";
 import {
   useSuperCategoryBreakdown,
@@ -63,7 +62,7 @@ function dateForOffset(offset: number): Date {
 export default function TodayPage() {
   const { t, i18n } = useTranslation();
   const { selectedDeviceId } = useDeviceFilter();
-  const { offset, delta, transitioning, canGoForward, frameRef, commit, jumpToCurrent } =
+  const { offset, delta, transitioning, canGoForward, frameRef, commit, step, jumpToCurrent } =
     usePeriodNavigation();
   const { get: getDay } = useDayCache(offset, selectedDeviceId);
   const { settings } = useSettings();
@@ -110,15 +109,14 @@ export default function TodayPage() {
   // 点柱子→选中那个小时；再点同一柱子取消（toggle）。
   // offset / device 切换时自动清，避免上一段选择跨日生效。
   const [selectedHour, setSelectedHour] = useState<number | null>(null);
-  // 点应用 → 详情抽屉的目标；null = 关闭。切日 / 切设备时一并关掉（旧 app 明细失效）。
-  const [selectedApp, setSelectedApp] = useState<AppDetailTarget | null>(null);
+  // 点应用 → 进到它的应用页。在那里换日期、换设备都不丢掉它
+  const appPage = useAppPage();
   // 鼠标停在哪个应用上（占比视图下圆环和统计卡片突出它）
   const [hoverAppId, setHoverAppId] = useState<string | null>(null);
   // The legend entry under the mouse: the bars fade every other category
   const [legendHighlight, setLegendHighlight] = useState<string | null>(null);
   useEffect(() => {
     setSelectedHour(null);
-    setSelectedApp(null);
     setHoverAppId(null);
   }, [offset, selectedDeviceId]);
   const handleHourClick = (h: number) => setSelectedHour((prev) => (prev === h ? null : h));
@@ -174,6 +172,8 @@ export default function TodayPage() {
   // The switch is only in the bar chart's legend, so the share view keeps ranking by category.
   const rankLevel = view === "bars" ? barLevel : "cats";
   const { categoryRanks, appRanks } = usePeriodRankings(segmentsForRanks, appsForRanks, rankLevel);
+  // 应用页看的是一整天，和这里选没选中某个小时无关
+  const { appRanks: dayAppRanks } = usePeriodRankings(hours, apps, rankLevel);
 
   // —— 占比视图三 slide 的 super-category 聚合 —— //
   // prev/curr/next 三天分别算 cat-minutes，再各跑一遍 useSuperCategoryBreakdown
@@ -238,18 +238,22 @@ export default function TodayPage() {
     drilledSlice?.id ?? null,
   );
 
-  return (
-    <div className={styles.page}>
+  const dateLine = t("today.meta", {
+    date: fmtDate(dateForOffset(offset)),
+    weekday: new Intl.DateTimeFormat(i18n.language, {
+      weekday: "short",
+    }).format(dateForOffset(offset)),
+  });
+
+  const stats = (
+    <div
+      ref={appPage.pageRef}
+      className={styles.page}
+      style={appPage.app ? { display: "none" } : undefined}
+    >
       <header className={styles.header}>
         <PageTitle className={styles.title}>{t("today.title")}</PageTitle>
-        <p className={styles.meta}>
-          {t("today.meta", {
-            date: fmtDate(dateForOffset(offset)),
-            weekday: new Intl.DateTimeFormat(i18n.language, {
-              weekday: "short",
-            }).format(dateForOffset(offset)),
-          })}
-        </p>
+        <p className={styles.meta}>{dateLine}</p>
       </header>
 
       <PeriodCard
@@ -393,16 +397,10 @@ export default function TodayPage() {
               <RankedList
                 items={displayedAppRanks}
                 onItemHover={view === "pie" ? (item) => setHoverAppId(item?.id ?? null) : undefined}
-                onItemClick={(item) =>
-                  setSelectedApp({
-                    name: item.name,
-                    groupId: item.id,
-                    iconProcess: item.iconProcess ?? item.id,
-                    categoryLabel: item.subtitle,
-                    color: item.color,
-                    minutes: item.minutes,
-                  })
-                }
+                onItemClick={(item) => {
+                  setHoverAppId(null);
+                  appPage.open(item);
+                }}
               />
             </ScrollBox>
           ) : (
@@ -425,14 +423,39 @@ export default function TodayPage() {
           )}
         </section>
       </div>
-
-      <AppDetailDrawer
-        app={selectedApp}
-        scope="day"
-        offset={offset}
-        deviceId={selectedDeviceId}
-        onClose={() => setSelectedApp(null)}
-      />
     </div>
+  );
+
+  return (
+    <>
+      {stats}
+      {appPage.app && (
+        <AppDetailPage
+          app={appPage.app}
+          scope="today"
+          offset={offset}
+          deviceId={selectedDeviceId}
+          from={t("today.title")}
+          period={dateLine}
+          periodNav={
+            <PeriodNav
+              label={dayLabel(offset)}
+              currentTitle={t("today.dayNav.backToToday")}
+              prevLabel={t("today.dayNav.prev")}
+              nextLabel={t("today.dayNav.next")}
+              isCurrent={offset === 0}
+              canNext={canGoForward}
+              onPrev={() => step(-1)}
+              onNext={() => step(1)}
+              onCurrent={jumpToCurrent}
+            />
+          }
+          items={dayAppRanks}
+          totalMinutes={totalMinutes}
+          onPickApp={appPage.open}
+          onClose={appPage.close}
+        />
+      )}
+    </>
   );
 }

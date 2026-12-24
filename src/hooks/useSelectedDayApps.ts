@@ -6,6 +6,8 @@ import { useEffect, useRef, useState } from "react";
 import { api, type AppUsage } from "../api/hindsight";
 
 const MAX_CACHE = 16; // Week 7 + Month ~30 + 余量
+/** 和 useDayCache 一样多：应用页的名单要列全，排行自己只先露 10 个 */
+const MAX_APPS = 200;
 /** 今天(offset=0)仍在累积——同 useHourApps 的 TTL 语义，30s 过期重拉。 */
 const TODAY_TTL_MS = 30_000;
 
@@ -53,7 +55,7 @@ export function useSelectedDayApps(dayOffset: number | null, deviceId?: string):
     let cancelled = false;
     setState((prev) => ({ apps: prev.apps, loading: true }));
     api
-      .getDayApps(dayOffset, 10, deviceId)
+      .getDayApps(dayOffset, MAX_APPS, deviceId)
       .then((apps) => {
         if (cancelled) return;
         const cache = cacheRef.current;

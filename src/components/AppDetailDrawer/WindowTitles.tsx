@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, ChevronUp, Info } from "lucide-react";
 import { useDurationFormatter } from "../../utils/duration";
@@ -12,7 +20,15 @@ import { ChartOffIcon } from "../icons/ChartOffIcon";
 import { SiteIcon } from "../SiteIcon/SiteIcon";
 import { useSiteIcons } from "../SiteIcon/useSiteIcons";
 import { groupBySite, type SiteGroup } from "./groupBySite";
-import styles from "./AppDetailDrawer.module.css";
+import { splitTitle } from "./splitTitle";
+import drawerStyles from "./AppDetailDrawer.module.css";
+import pageStyles from "./WindowTitlesPage.module.css";
+
+/** 标题放不下时才在悬停时显示全文 */
+function markCut(e: MouseEvent<HTMLElement>): void {
+  const name = e.currentTarget.firstElementChild;
+  if (name) e.currentTarget.toggleAttribute("data-cut", name.scrollWidth > name.clientWidth);
+}
 
 /** 「未识别网站」组的展开状态 key（域名里不可能出现 NUL，不会撞） */
 const UNKNOWN_SITE_KEY = "\u0000unknown";
@@ -40,11 +56,15 @@ interface WindowTitlesProps {
   showBars?: boolean;
   /** 外层容器的 class；列表为空时整个不渲染 */
   className?: string;
+  /** `page` = 应用页的样子：通栏的行、标题里的项目名用灰字、收起的网站后面带一条看得最多的页面 */
+  look?: "drawer" | "page";
+  /** 应用页的小标题右边放什么，比如选中的那天 */
+  headExtra?: ReactNode;
 }
 
 /**
  * 「具体在干啥」：按窗口标题列出用时，有网站域名时按网站分组，每行可以忽略这个窗口。
- * 应用详情抽屉和全部历史的窗口详情共用。换应用、换范围时由调用方换 key 重置。
+ * 应用页、应用详情抽屉和全部历史的窗口详情共用。换应用、换范围时由调用方换 key 重置。
  */
 export function WindowTitles({
   app,
@@ -53,7 +73,11 @@ export function WindowTitles({
   limit,
   showBars = true,
   className,
+  look = "drawer",
+  headExtra,
 }: WindowTitlesProps) {
+  const onPage = look === "page";
+  const styles = onPage ? pageStyles : drawerStyles;
   const { t } = useTranslation();
   const fmtHM = useDurationFormatter();
   const { settings } = useSettings();
@@ -211,7 +235,19 @@ export function WindowTitles({
   if (byTitle.length === 0 && !ignoreNotice) return null;
 
   const fmtSecs = (secs: number): string => fmtHM(Math.max(1, Math.round(secs / 60)));
-  const barColor = `color-mix(in oklab, ${app.color} 70%, transparent)`;
+  // 应用页的条和上面的时间图是同一个颜色
+  const barColor = onPage ? app.color : `color-mix(in oklab, ${app.color} 70%, transparent)`;
+  const titleText = (title: string): ReactNode => {
+    if (title === "") return t("appDetail.untitled");
+    if (!onPage) return title;
+    const [head, tail] = splitTitle(title);
+    return (
+      <>
+        {head}
+        {tail && <span className={styles.titleTail}>{tail}</span>}
+      </>
+    );
+  };
   const cut = <T,>(rows: T[], all: boolean) =>
     limit === undefined || all ? rows : rows.slice(0, limit);
   const bar = (secs: number, max: number) =>
@@ -245,10 +281,19 @@ export function WindowTitles({
 
   // 页面行：纯标题列表与「按网站」分组共用同一套行（含忽略按钮）
   const renderPageRow = (row: { title: string; secs: number }, max: number, key: string) => (
-    <li key={key} className={styles.titleRow}>
-      <span className={styles.titleName} title={row.title || t("appDetail.untitled")}>
-        {row.title || t("appDetail.untitled")}
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
+    <li key={key} className={styles.titleRow} onMouseEnter={onPage ? markCut : undefined}>
+      <span
+        className={styles.titleName}
+        title={onPage ? undefined : row.title || t("appDetail.untitled")}
+      >
+        {titleText(row.title)}
       </span>
+      {onPage && (
+        <span className={styles.fullTitle} aria-hidden>
+          {row.title}
+        </span>
+      )}
       {bar(row.secs, max)}
       <span className={styles.titleTime}>{fmtSecs(row.secs)}</span>
       {row.title !== "" && (
@@ -281,9 +326,15 @@ export function WindowTitles({
           </button>
         </div>
       )}
+      {onPage && (
+        <header className={styles.head}>
+          <h2>{t(hasHost ? "appDetail.sites.title" : "appDetail.windows")}</h2>
+          {headExtra}
+        </header>
+      )}
       {hasHost ? (
         <>
-          <h3 className={styles.sectionTitle}>{t("appDetail.sites.title")}</h3>
+          {!onPage && <h3 className={styles.sectionTitle}>{t("appDetail.sites.title")}</h3>}
           <ul className={styles.siteList}>
             {cut(siteGroups, showAll).map((g) => {
               const key = siteKey(g);
@@ -314,6 +365,9 @@ export function WindowTitles({
                     </span>
                     {isUnknown && (
                       <Info size={13} strokeWidth={2} className={styles.siteInfo} aria-hidden />
+                    )}
+                    {onPage && !isOpen && (
+                      <span className={styles.sitePeek}>{g.pages[0]?.title}</span>
                     )}
                     {bar(g.secs, siteMax)}
                     <span className={styles.titleTime}>{fmtSecs(g.secs)}</span>

@@ -29,7 +29,7 @@ const imgDirs = { "zh-CN": "zh", "zh-TW": "zh-TW", en: "en", ja: "ja", "pt-BR": 
 
 /**
  * README 里的图，都截整个窗口。page、view 的意思和 features.mjs 的 SHOTS 一样；
- * detail：再点开「最常用应用」排行第一的应用，截它的详情抽屉。
+ * detail：再点开「最常用应用」排行第一的应用，截它的应用页。
  */
 const SHOTS = [
   { file: "daily", page: "day", view: "bars" },

@@ -1,0 +1,297 @@
+/* 窗口列表在应用页里的样子。--pad、--time-width、--row-bar 由应用页给。
+   行铺满整栏，内容和上面的时间图左右对齐；类名和 AppDetailDrawer.module.css 里的一一对应 */
+
+.head {
+  display: flex;
+  align-items: baseline;
+  gap: calc(10px * var(--density));
+  padding: calc(4px * var(--density)) var(--pad) calc(6px * var(--density));
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--text-muted);
+}
+
+.head h2 {
+  margin: 0;
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+  color: var(--text-strong);
+}
+
+.head button {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-weight: var(--font-weight-600);
+  color: var(--color-accent);
+  cursor: pointer;
+}
+
+.titleList,
+.siteList,
+.pageList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.titleList,
+.siteList {
+  padding-bottom: calc(12px * var(--density));
+}
+
+.titleRow,
+.siteHead {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--density));
+  box-sizing: border-box;
+  width: 100%;
+  height: calc(32px * var(--size-density, var(--density)));
+  padding: 0 var(--pad);
+}
+
+.titleRow:hover,
+.siteHead:hover {
+  background: var(--fill-default);
+}
+
+.titleName {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  color: var(--text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.titleTail {
+  color: var(--text-muted);
+}
+
+/* 放不下的标题，鼠标停一会儿显示全文 */
+.fullTitle {
+  position: absolute;
+  left: var(--pad);
+  right: var(--pad);
+  bottom: calc(100% + 2px);
+  z-index: 1;
+  width: fit-content;
+  padding: calc(6px * var(--density)) calc(10px * var(--density));
+  border-radius: var(--radius-sm);
+  background: var(--surface-tooltip);
+  color: var(--text-on-tooltip);
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.titleRow[data-cut]:hover .fullTitle {
+  visibility: visible;
+  transition: visibility 0s 400ms;
+}
+
+/* 次序：标题、忽略、条、用时。忽略按钮一直占着位置，出现时不挤动别的 */
+.titleRow .ignoreBtn {
+  order: 1;
+  flex-shrink: 0;
+  opacity: 0;
+}
+
+.titleBarWrap {
+  order: 2;
+  flex-shrink: 0;
+  width: var(--row-bar);
+  height: 4px;
+  margin-left: auto;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--fill-default);
+}
+
+.titleBar {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+}
+
+.titleTime {
+  order: 3;
+  flex-shrink: 0;
+  min-width: var(--time-width);
+  text-align: right;
+  white-space: nowrap;
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.titleRow:hover .ignoreBtn,
+.titleRow .ignoreBtn:focus-visible {
+  opacity: 1;
+}
+
+.titleRow:hover .ignoreBtn:disabled {
+  opacity: 0.4;
+}
+
+/* —— 按网站 —— */
+.siteGroup {
+  display: flex;
+  flex-direction: column;
+}
+
+.siteHead {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.siteHead:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+/* 箭头放在左边距里，网站图标和窗口标题从同一条线开始 */
+.siteChevron {
+  position: absolute;
+  left: calc((var(--pad) - 14px) / 2);
+  color: var(--text-faint);
+  transition: transform 150ms ease;
+}
+
+.siteChevronOpen {
+  transform: rotate(90deg);
+}
+
+.siteHost {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  color: var(--text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.siteHostUnknown {
+  color: var(--text-muted);
+}
+
+.siteInfo {
+  flex-shrink: 0;
+  color: var(--text-faint);
+}
+
+.sitePeek {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 页面行从域名那里开始；条只画在网站那一级，位置留着 */
+.pageList .titleRow {
+  padding-left: calc(var(--pad) + 16px + 10px * var(--density));
+}
+
+.pageList .titleBarWrap {
+  visibility: hidden;
+}
+
+.pageList .titleTime {
+  font-weight: var(--font-weight-regular);
+  color: var(--text-regular);
+}
+
+.siteHint {
+  display: flex;
+  gap: calc(8px * var(--density));
+  margin: 0;
+  padding: 0 var(--pad) calc(8px * var(--density));
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.siteHint svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+/* —— 忽略之后的通知、展开剩余 —— */
+.ignoreNotice {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--density));
+  margin: 0 var(--pad) calc(8px * var(--density));
+  padding: calc(7px * var(--density)) calc(10px * var(--density));
+  border-radius: var(--radius-sm);
+  background: var(--fill-default);
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+}
+
+.ignoreNoticeText {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-strong);
+}
+
+.ignoreUndoBtn {
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-weight: var(--font-weight-600);
+  color: var(--color-accent);
+  cursor: pointer;
+}
+
+.ignoreUndoBtn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.moreBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--density));
+  margin: 0 0 calc(12px * var(--density)) calc(var(--pad) - 4px);
+  padding: 2px calc(8px * var(--density)) 2px calc(4px * var(--density));
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  cursor: pointer;
+}
+
+.moreBtn:hover {
+  background: var(--fill-default);
+  color: var(--text-strong);
+}
+
+.pageList + .moreBtn {
+  align-self: flex-start;
+  margin-left: calc(var(--pad) + 12px + 10px * var(--density));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .siteChevron {
+    transition: none;
+  }
+}

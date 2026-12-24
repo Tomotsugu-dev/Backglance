@@ -823,6 +823,14 @@
   "appDetail": {
     "loading": "載入中…",
     "untitled": "無標題",
+    "apps": "應用程式",
+    "windows": "視窗",
+    "back": "返回{{page}}",
+    "versus": "{{label}} {{delta}}",
+    "wholeWeek": "看整週",
+    "wholeMonth": "看整月",
+    "noTitles": "沒有記錄到視窗標題",
+    "notUsed": "這段時間沒用過",
     "ignore": {
       "button": "從統計中忽略此視窗",
       "done": "已忽略，{{count}} 筆歷史記錄已排除",

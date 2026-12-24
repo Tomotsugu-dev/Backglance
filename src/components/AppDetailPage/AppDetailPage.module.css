@@ -1,0 +1,282 @@
+/* 占满内容区、自己不滚动；名单和右边各自滚动 */
+.page {
+  --pad: calc(20px * var(--density));
+  --list-width: calc(184px * var(--font-scale));
+  /* 用时那一列，时间图和窗口列表共用，数字右边对齐 */
+  --time-width: calc(80px * var(--font-scale));
+  --row-bar: 96px;
+
+  box-sizing: border-box;
+  height: 100%;
+  min-height: calc(480px * var(--size-density, var(--density)));
+  padding: calc(32px * var(--density)) calc(32px * var(--density)) calc(24px * var(--density));
+  display: flex;
+  flex-direction: column;
+  gap: calc(20px * var(--density));
+  animation: appear 140ms var(--ease-out);
+}
+
+@media (min-width: 1200px) {
+  .page {
+    --list-width: calc(220px * var(--font-scale));
+    --row-bar: 300px;
+  }
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+/* —— 上面一条：返回、日期、设备 —— */
+.top {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: calc(12px * var(--density));
+}
+
+.top .back {
+  font-size: calc(var(--font-size-body-lg) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+}
+
+.period {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+/* —— 一张卡，左右两栏 —— */
+.card {
+  composes: states from "../../styles/cardStates.module.css";
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  background: var(--surface-card-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow:
+    0 1px 2px rgba(var(--shadow-rgb), calc(0.04 * var(--shadow-strength))),
+    0 8px 20px rgba(var(--shadow-rgb), calc(0.06 * var(--shadow-strength)));
+}
+
+/* —— 左：应用名单 —— */
+.apps {
+  flex-shrink: 0;
+  width: var(--list-width);
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.appsHead {
+  flex-shrink: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  /* 西文的「应用」很长，和合计放不进一行时折成两行 */
+  flex-wrap: wrap;
+  gap: 0 calc(8px * var(--density));
+  padding: calc(17px * var(--density)) calc(16px * var(--density)) calc(12px * var(--density));
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+  color: var(--text-strong);
+}
+
+.appsHead h2 {
+  margin: 0;
+  font: inherit;
+}
+
+.appsHead span {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.appsList {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 calc(12px * var(--density));
+}
+
+.appRow {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--density));
+  width: 100%;
+  height: calc(44px * var(--size-density, var(--density)));
+  padding: 0 calc(12px * var(--density)) 0 calc(16px * var(--density));
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 130ms ease-out;
+}
+
+.appRow:hover {
+  background: var(--fill-default);
+}
+
+.appRow[aria-current="true"],
+.appRow[aria-current="true"]:hover {
+  background: var(--color-accent-soft);
+}
+
+.appRow:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.appText {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.appName {
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  font-weight: var(--font-weight-500);
+  line-height: 1.3;
+  color: var(--text-strong);
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.appTime {
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  line-height: 1.3;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.appRow[aria-current="true"] .appTime {
+  color: var(--text-regular);
+}
+
+/* —— 右：这个应用 —— */
+.detail {
+  flex: 1;
+  min-width: 0;
+  /* 宽窗口里不把名字和数字拉得太远 */
+  max-width: 940px;
+  display: flex;
+  flex-direction: column;
+  gap: calc(12px * var(--density));
+  padding-top: calc(16px * var(--density));
+}
+
+.answer {
+  flex-shrink: 0;
+  padding: 0 var(--pad);
+}
+
+.nameRow {
+  display: flex;
+  align-items: baseline;
+  gap: calc(12px * var(--density));
+}
+
+.name {
+  margin: 0;
+  min-width: 0;
+  font-size: calc(var(--font-size-title) * var(--font-scale));
+  font-weight: var(--font-weight-title);
+  line-height: 1.35;
+  color: var(--text-strong);
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.category {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--density));
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--text-muted);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.totalRow {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 calc(12px * var(--density));
+}
+
+/* 这一页唯一的重点：比页面标题还大一点 */
+.total {
+  font-size: calc(var(--font-size-display) * 1.16 * var(--font-scale));
+  font-weight: var(--font-weight-display);
+  line-height: 1.35;
+  color: var(--text-strong);
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.versus {
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.empty {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: calc(12px * var(--density));
+  padding: calc(8px * var(--density)) var(--pad);
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  color: var(--text-muted);
+}
+
+.empty p {
+  margin: 0;
+}
+
+.empty button {
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+  color: var(--color-accent);
+  cursor: pointer;
+}
+
+:global([data-layout="flat"]) .card {
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border-default);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page {
+    animation: none;
+  }
+}

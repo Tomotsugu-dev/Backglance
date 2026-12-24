@@ -108,6 +108,7 @@ export function RankedList({
             <button
               type="button"
               className={`${styles.rowBtn} ${item.id === selectedId ? styles.rowSelected : ""}`}
+              data-item-id={item.id}
               onClick={() => onItemClick(item)}
               onMouseEnter={onItemHover && (() => onItemHover(item))}
               onMouseLeave={onItemHover && (() => onItemHover(null))}

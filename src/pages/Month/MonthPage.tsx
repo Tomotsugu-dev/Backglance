@@ -15,6 +15,7 @@ import { usePeriodNavigation } from "../../hooks/usePeriodNavigation";
 import { usePeriodRankings } from "../../hooks/usePeriodRankings";
 import { insightFocusOf } from "../../hooks/useInsightData";
 import { useAppFocus } from "../../hooks/useAppFocus";
+import { useAppPage } from "../../hooks/useAppPage";
 import {
   useSuperCategoryBreakdown,
   catMinutesFromSegments,
@@ -24,10 +25,8 @@ import { useDurationFormatter } from "../../utils/duration";
 import { withViewTransition } from "../../utils/viewTransition";
 import { DailyBarChart } from "../../components/DailyBarChart/DailyBarChart";
 import { RankedList } from "../../components/RankedList/RankedList";
-import {
-  AppDetailDrawer,
-  type AppDetailTarget,
-} from "../../components/AppDetailDrawer/AppDetailDrawer";
+import { AppDetailPage } from "../../components/AppDetailPage/AppDetailPage";
+import { PeriodNav } from "../../components/PeriodNav/PeriodNav";
 import { ViewToggle } from "../../components/ViewToggle/ViewToggle";
 import { PieView } from "../../components/PieView/PieView";
 import { PageTitle } from "../../components/PageTitle/PageTitle";
@@ -42,7 +41,9 @@ import {
   type PieDepth,
 } from "../../state/statsView";
 import type { DaySummary } from "../../api/hindsight";
+import { barMinutes } from "../../lib/segments";
 import { appsInCategories } from "../../utils/appCategoryTime";
+import { dateKey } from "../../utils/insightWindows";
 import styles from "./MonthPage.module.css";
 
 /** 见 WeekPage 同名函数：days[i].date → 相对今天的 dayOffset。 */
@@ -57,7 +58,7 @@ function dayOffsetForDate(date: Date): number {
 export default function MonthPage() {
   const { t, i18n } = useTranslation();
   const { selectedDeviceId } = useDeviceFilter();
-  const { offset, delta, transitioning, canGoForward, frameRef, commit, jumpToCurrent } =
+  const { offset, delta, transitioning, canGoForward, frameRef, commit, step, jumpToCurrent } =
     usePeriodNavigation();
   const { get: getMonth } = useMonthCache(offset, selectedDeviceId);
   const fmtHM = useDurationFormatter();
@@ -131,15 +132,14 @@ export default function MonthPage() {
 
   // 点某天 → 高亮 + 筛排行；toggle；offset / device 切换时清
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
-  // 点应用 → 详情抽屉；切月 / 切设备时关掉
-  const [selectedApp, setSelectedApp] = useState<AppDetailTarget | null>(null);
+  // 点应用 → 进到它的应用页。在那里换月、换设备、点某一天都不丢掉它
+  const appPage = useAppPage();
   // 鼠标停在哪个应用上（占比视图下圆环和统计卡片突出它）
   const [hoverAppId, setHoverAppId] = useState<string | null>(null);
   // The legend entry under the mouse: the bars fade every other category
   const [legendHighlight, setLegendHighlight] = useState<string | null>(null);
   useEffect(() => {
     setSelectedIndex(null);
-    setSelectedApp(null);
     setHoverAppId(null);
   }, [offset, selectedDeviceId]);
   const handleDayClick = (i: number) => setSelectedIndex((prev) => (prev === i ? null : i));
@@ -247,8 +247,12 @@ export default function MonthPage() {
     drilledSlice?.id ?? null,
   );
 
-  return (
-    <div className={styles.page}>
+  const stats = (
+    <div
+      ref={appPage.pageRef}
+      className={styles.page}
+      style={appPage.app ? { display: "none" } : undefined}
+    >
       <header className={styles.header}>
         <PageTitle className={styles.title}>{t("month.title")}</PageTitle>
         <p className={styles.meta}>
@@ -393,16 +397,10 @@ export default function MonthPage() {
               <RankedList
                 items={displayedAppRanks}
                 onItemHover={view === "pie" ? (item) => setHoverAppId(item?.id ?? null) : undefined}
-                onItemClick={(item) =>
-                  setSelectedApp({
-                    name: item.name,
-                    groupId: item.id,
-                    iconProcess: item.iconProcess ?? item.id,
-                    categoryLabel: item.subtitle,
-                    color: item.color,
-                    minutes: item.minutes,
-                  })
-                }
+                onItemClick={(item) => {
+                  setHoverAppId(null);
+                  appPage.open(item);
+                }}
               />
             </ScrollBox>
           ) : (
@@ -424,15 +422,50 @@ export default function MonthPage() {
           )}
         </section>
       </div>
-
-      {/* 同 WeekPage:选中某天时详情跟着那天走,别回退到整月 */}
-      <AppDetailDrawer
-        app={selectedApp}
-        scope={selectedDayOffset !== null ? "day" : "month"}
-        offset={selectedDayOffset ?? offset}
-        deviceId={selectedDeviceId}
-        onClose={() => setSelectedApp(null)}
-      />
     </div>
+  );
+
+  return (
+    <>
+      {stats}
+      {appPage.app && (
+        <AppDetailPage
+          app={appPage.app}
+          scope="month"
+          offset={offset}
+          deviceId={selectedDeviceId}
+          from={t("month.title")}
+          period={fmtMonth(days, offset)}
+          periodNav={
+            <PeriodNav
+              label={monthPillLabel(offset)}
+              currentTitle={t("month.monthNav.backToThisMonth")}
+              prevLabel={t("month.monthNav.prev")}
+              nextLabel={t("month.monthNav.next")}
+              isCurrent={offset === 0}
+              canNext={canGoForward}
+              onPrev={() => step(-1)}
+              onNext={() => step(1)}
+              onCurrent={jumpToCurrent}
+            />
+          }
+          items={appRanks}
+          totalMinutes={scopedMinutes}
+          busiestDay={Math.max(0, ...days.map((d) => barMinutes(d.segments)))}
+          // 同 WeekPage：选中了某一天就看那天
+          day={
+            selectedDay && selectedDayOffset !== null && selectionLabel
+              ? { key: dateKey(selectedDay.date), offset: selectedDayOffset, label: selectionLabel }
+              : null
+          }
+          onPickDay={(key) => {
+            const i = days.findIndex((d) => dateKey(d.date) === key);
+            setSelectedIndex(i < 0 ? null : i);
+          }}
+          onPickApp={appPage.open}
+          onClose={appPage.close}
+        />
+      )}
+    </>
   );
 }

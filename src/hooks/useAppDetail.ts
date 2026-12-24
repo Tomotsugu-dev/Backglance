@@ -123,7 +123,8 @@ interface Stored<T> extends Loaded<T> {
   key: string | null;
 }
 
-/** 按参数从缓存里拿；`groupId === null` = 没选 app → 不请求、返回 null。请求失败时给 `empty` */
+/** 按参数从缓存里拿；`groupId === null` = 没选 app → 不请求、返回 null。请求失败时给 `empty`。
+ *  `live` = 每 30 秒重查一次，重查期间先留着旧的结果 */
 function useCached<T>(
   cached: Lookup<T | null>,
   load: Lookup<Promise<T>>,
@@ -132,9 +133,16 @@ function useCached<T>(
   offset: number,
   groupId: string | null,
   deviceId: string | undefined,
+  live = false,
 ): Loaded<T> {
   const [state, setState] = useState<Stored<T>>({ value: null, loading: false, key: null });
   const currentKey = groupId === null ? null : cacheKey(scope, offset, groupId, deviceId);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!live) return;
+    const timer = window.setInterval(() => setTick((n) => n + 1), TODAY_TTL_MS);
+    return () => window.clearInterval(timer);
+  }, [live]);
 
   useEffect(() => {
     if (groupId === null) {
@@ -149,7 +157,9 @@ function useCached<T>(
     }
 
     let cancelled = false;
-    setState({ value: null, loading: true, key });
+    setState((prev) =>
+      prev.key === key ? { ...prev, loading: true } : { value: null, loading: true, key },
+    );
     load(scope, offset, groupId, deviceId)
       .then((value) => {
         if (!cancelled) setState({ value, loading: false, key });
@@ -160,7 +170,7 @@ function useCached<T>(
     return () => {
       cancelled = true;
     };
-  }, [cached, load, empty, scope, offset, groupId, deviceId]);
+  }, [cached, load, empty, scope, offset, groupId, deviceId, tick]);
 
   // 换了应用或范围、effect 还没跑：手上的是上一组参数的结果，不能拿出去用
   if (state.key !== currentKey) {
@@ -186,4 +196,42 @@ export function useAppDetail(
     deviceId,
   );
   return { detail: value, loading };
+}
+
+/** 应用页的时间图用。当前期一直在涨，开着的时候每 30 秒更新 */
+export function useAppBuckets(
+  scope: DetailScope,
+  offset: number,
+  groupId: string,
+  deviceId?: string,
+): DetailBucket[] | null {
+  return useCached(
+    bucketCache.cached,
+    bucketCache.load,
+    NO_BUCKETS,
+    scope,
+    offset,
+    groupId,
+    deviceId,
+    offset === 0,
+  ).value;
+}
+
+/** 应用页的窗口列表用；周、月里选了某天时，范围和时间图不一样，所以分开查 */
+export function useAppTitles(
+  scope: DetailScope,
+  offset: number,
+  groupId: string,
+  deviceId?: string,
+): AppTitles | null {
+  return useCached(
+    titleCache.cached,
+    titleCache.load,
+    NO_TITLES,
+    scope,
+    offset,
+    groupId,
+    deviceId,
+    offset === 0,
+  ).value;
 }
