@@ -18,7 +18,7 @@ mod storage;
 mod sync;
 mod themes;
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use ai::engine::EngineSupervisor;
@@ -204,8 +204,7 @@ pub fn run() {
                 };
 
                 let cfg = settings::load(&pool).await.expect("读取设置");
-                MINIMIZE_TO_TRAY
-                    .store(cfg.minimize_to_tray, std::sync::atomic::Ordering::Relaxed);
+                MINIMIZE_TO_TRAY.store(cfg.minimize_to_tray, Ordering::Relaxed);
 
                 // Whether to show the app's main window when the computer starts up
                 if bootstrap::silent_autostart(launched_by_autostart, cfg.show_window_on_auto_start)
