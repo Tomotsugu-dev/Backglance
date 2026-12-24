@@ -411,6 +411,55 @@ async fn encryption_survives_backend_switch_and_seals_tombstone() {
     );
 }
 
+/// A 传过 AI 总结，关掉这个开关，再开启加密：云上旧的明文 AI 总结也要删掉。
+/// 清理要列出本机的全部文件，不能只列正在同步的数据集。
+#[tokio::test]
+async fn drive_turning_on_encryption_deletes_files_of_datasets_that_are_off() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    enable_ai_summaries_sync(&a).await;
+    a.pool
+        .0
+        .call(|conn| {
+            conn.execute(
+                "INSERT INTO ai_summaries(source, local_date, segment_idx, label, start_hour,
+                                          end_hour, content, model, status, error, generated_at)
+                 VALUES ('daily','2026-05-15',0,'上午',9,12,'写了代码','m','ok',NULL,
+                         '2026-05-15T10:00:00Z')",
+                [],
+            )
+            .db()
+        })
+        .await
+        .unwrap();
+    insert_sealed(&a, "Code", Local::now(), 30).await;
+    a.engine.sync_now().await.unwrap();
+    let ai_summaries = "device.device-a.ai_summaries.json";
+    assert!(drive.find_by_name(ai_summaries).await.unwrap().is_some());
+
+    let mut cfg = crate::repo::settings::load(&a.pool).await.unwrap();
+    cfg.sync_ai_summaries = false;
+    crate::repo::settings::save(&a.pool, &cfg).await.unwrap();
+    a.engine
+        .enable_encryption("dataset-off-passphrase".into())
+        .await
+        .unwrap();
+    a.engine.sync_now().await.unwrap();
+
+    let mut plain = Vec::new();
+    for f in drive.list_appdata_files("").await.unwrap() {
+        let body = drive.download(&f.id).await.unwrap();
+        if std::str::from_utf8(&body).is_ok() {
+            plain.push(f.name);
+        }
+    }
+    assert_eq!(
+        plain,
+        vec!["device.device-a.version.json"],
+        "只有版本文件是明文"
+    );
+}
+
 /// 清理本机旧云文件遇到瞬时失败时保留 `pending_clear_own = 1`，下一轮自动续做并完成重传。
 #[tokio::test]
 async fn encryption_retries_own_clear_after_transient_failure() {

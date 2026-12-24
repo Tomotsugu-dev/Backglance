@@ -170,6 +170,17 @@ impl FakeDav {
             failure.map(|(dir, status)| (dir.to_string(), status));
     }
 
+    /// 文件在服务器上的修改时间。
+    pub(crate) async fn modified_time_of(&self, path: &str) -> String {
+        self.state.lock().await.files[path].modified.clone()
+    }
+
+    /// 改掉一个文件的修改时间。
+    pub(crate) async fn set_modified_time_of(&self, path: &str, modified: &str) {
+        let mut st = self.state.lock().await;
+        st.files.get_mut(path).expect("文件在").modified = modified.to_string();
+    }
+
     /// `Some(状态码)` 让之后每个 `PROPFIND` 都这样失败，`None` 恢复正常。
     pub(crate) async fn fail_propfinds(&self, status: Option<u16>) {
         self.state.lock().await.fail_propfinds = status;

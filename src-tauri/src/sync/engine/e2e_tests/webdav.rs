@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Local};
+use rusqlite::OptionalExtension;
 
 use super::fixtures::{
     count_for_device, enable_ai_summaries_sync, gets_since, insert_sealed, make_device,
@@ -240,6 +241,154 @@ async fn webdav_a_failed_download_does_not_stop_the_rest_of_the_dataset() {
         2,
         "下一轮补上昨天的"
     );
+}
+
+/// 旧版本留下的书签照用：没有新文件就不下载，A 改了一个文件就只下载那一个。
+#[tokio::test]
+async fn webdav_bookmarks_from_older_versions_still_work() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("device-a", dav.clone()).await;
+    let b = make_webdav_device("device-b", dav.clone()).await;
+    let today = Local::now();
+    for d in 0..3 {
+        insert_sealed(&a, "Code", today - Duration::days(d), 30).await;
+    }
+    a.engine.sync_now().await.unwrap();
+
+    // 0.14.3 写的书签：第 1 次推送的都合并过了
+    let time = dav.modified_time_of("manifest.device-a.json").await;
+    let merged = serde_json::json!({ "processed": 1, "manifest_time": time });
+    let bookmarks = serde_json::json!({
+        "version": merged, "core": merged, "site_rules": merged, "super_categories": merged,
+    });
+    sync_cursor::write(&b.pool, "webdav.fake.peer.device-a", &bookmarks.to_string())
+        .await
+        .unwrap();
+
+    let from = dav.calls().await.len();
+    b.engine.sync_now().await.unwrap();
+    let gets = gets_since(&dav, from).await;
+    assert!(
+        gets.iter().all(|path| !path.contains("device-a")),
+        "{gets:?}"
+    );
+
+    insert_sealed(&a, "Chrome", today, 30).await;
+    a.engine.sync_now().await.unwrap();
+    let from = dav.calls().await.len();
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(
+        gets_since(&dav, from).await,
+        vec![
+            "manifest.device-a.json".to_string(),
+            webdav_day_file("device-a", today)
+        ]
+    );
+}
+
+/// A 改了文件，清单的时间却和 B 记下的一样：B 这一轮看不出来，A 下次推送时一起补上。
+#[tokio::test]
+async fn webdav_a_change_hidden_by_the_same_time_arrives_with_the_next_push() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("device-a", dav.clone()).await;
+    let b = make_webdav_device("device-b", dav.clone()).await;
+    let manifest = "manifest.device-a.json";
+    let today = Local::now();
+    insert_sealed(&a, "Code", today, 30).await;
+    a.engine.sync_now().await.unwrap();
+    b.engine.sync_now().await.unwrap();
+    b.engine.sync_now().await.unwrap();
+    let recorded = dav.modified_time_of(manifest).await;
+
+    insert_sealed(&a, "Code", today - Duration::days(1), 30).await;
+    a.engine.sync_now().await.unwrap();
+    dav.set_modified_time_of(manifest, &recorded).await;
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(count_for_device(&b, "device-a").await, 1, "这一轮看不出来");
+
+    insert_sealed(&a, "Code", today - Duration::days(2), 30).await;
+    a.engine.sync_now().await.unwrap();
+    b.engine.sync_now().await.unwrap();
+    assert_eq!(count_for_device(&b, "device-a").await, 3);
+}
+
+/// 应用组文件这一轮下载失败，它的成员文件下载成功：下一轮两个都补上，成员不丢。
+#[tokio::test]
+async fn webdav_a_member_file_waits_for_its_group_file() {
+    let dav = Arc::new(FakeDav::new());
+    let b = make_webdav_device("device-b", dav.clone()).await;
+    let groups = serde_json::json!([{
+        "id": "grp-fk", "displayName": "FK 组", "categoryId": null,
+        "updatedAt": "2026-05-15T09:00:04Z", "deletedAt": null,
+    }]);
+    let members = serde_json::json!([{
+        "processName": "ProcGrp-FK", "groupId": "grp-fk",
+        "updatedAt": "2026-05-15T09:00:02Z", "deletedAt": null,
+    }]);
+    let manifest = serde_json::json!({
+        "version": 1,
+        "files": { "app_group_members.json": 1, "app_groups.json": 1 },
+    });
+    for (path, body) in [
+        ("device-a/app_groups.json", groups),
+        ("device-a/app_group_members.json", members),
+        ("manifest.device-a.json", manifest),
+    ] {
+        dav.seed_file(path, body.to_string().as_bytes()).await;
+    }
+
+    dav.fail_gets_under(Some(("device-a/app_groups.json", 500)))
+        .await;
+    b.engine.sync_now().await.unwrap();
+    dav.fail_gets_under(None).await;
+    b.engine.sync_now().await.unwrap();
+
+    let group_of_member: Option<String> = b
+        .pool
+        .0
+        .call(|conn| {
+            conn.query_row(
+                "SELECT m.group_id FROM app_group_members m
+                   JOIN app_groups g ON g.id = m.group_id
+                  WHERE m.process_name = 'ProcGrp-FK'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .db()
+        })
+        .await
+        .unwrap();
+    assert_eq!(group_of_member.as_deref(), Some("grp-fk"));
+}
+
+/// 下载清单时被限流，或者密码不对：停下整轮，不再下载别的设备的清单，设备页显示原因。
+#[tokio::test]
+async fn webdav_a_busy_server_on_a_manifest_ends_the_round() {
+    for (status, prefix) in [(503, "[SERVER_BUSY] "), (401, "[CRED_EXPIRED] ")] {
+        let dav = Arc::new(FakeDav::new());
+        let a = make_webdav_device("device-a", dav.clone()).await;
+        let b = make_webdav_device("device-b", dav.clone()).await;
+        let c = make_webdav_device("device-c", dav.clone()).await;
+        // B 先同步一次：推完自己的文件，也做完启动后的旧文件清理，下面就只剩拉取的请求
+        b.engine.sync_now().await.unwrap();
+        for dev in [&a, &c] {
+            insert_sealed(dev, "Code", Local::now(), 30).await;
+            dev.engine.sync_now().await.unwrap();
+        }
+
+        dav.fail_gets_under(Some(("manifest.device-a.json", status)))
+            .await;
+        let from = dav.calls().await.len();
+        b.engine.sync_now().await.unwrap_err();
+        assert_eq!(
+            gets_since(&dav, from).await,
+            vec!["manifest.device-a.json"],
+            "{status}"
+        );
+        let last_error = b.engine.status().await.last_error.unwrap();
+        assert!(last_error.starts_with(prefix), "{last_error}");
+    }
 }
 
 /// 新开的账号，云上还没有同步根目录：两台设备照常同步。
