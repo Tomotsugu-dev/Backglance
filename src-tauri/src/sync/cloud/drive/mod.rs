@@ -128,7 +128,7 @@ impl DriveClient {
     pub(crate) fn new(pool: DbPool) -> Self {
         Self {
             pool,
-            server: Server::Http,
+            server: Server::Http(http_client()),
         }
     }
 
@@ -309,7 +309,8 @@ impl DriveClient {
 
 /// Which server the requests go to: Google, or in tests a fake one in memory.
 enum Server {
-    Http,
+    /// All requests share this client, so they can reuse open connections.
+    Http(reqwest::Client),
     #[cfg(test)]
     Fake(std::sync::Arc<InMemoryDriveStore>),
 }
@@ -317,7 +318,7 @@ enum Server {
 impl Server {
     async fn list(&self, token: &str, modified_after: &str) -> Result<Vec<FileMeta>> {
         match self {
-            Server::Http => http_list_appdata_files(token, modified_after).await,
+            Server::Http(client) => http_list_appdata_files(client, token, modified_after).await,
             #[cfg(test)]
             Server::Fake(store) => store.list_appdata_files(modified_after).await,
         }
@@ -325,7 +326,7 @@ impl Server {
 
     async fn download(&self, token: &str, file_id: &str) -> Result<Vec<u8>> {
         match self {
-            Server::Http => http_download(token, file_id).await,
+            Server::Http(client) => http_download(client, token, file_id).await,
             #[cfg(test)]
             Server::Fake(store) => store.download(file_id).await,
         }
@@ -333,7 +334,7 @@ impl Server {
 
     async fn upsert_by_name(&self, token: &str, name: &str, content: &[u8]) -> Result<String> {
         match self {
-            Server::Http => http_upsert_by_name(token, name, content).await,
+            Server::Http(client) => http_upsert_by_name(client, token, name, content).await,
             #[cfg(test)]
             Server::Fake(store) => store.upsert_by_name(name, content).await,
         }
@@ -341,15 +342,18 @@ impl Server {
 
     async fn delete(&self, token: &str, file_id: &str) -> Result<()> {
         match self {
-            Server::Http => http_delete(token, file_id).await,
+            Server::Http(client) => http_delete(client, token, file_id).await,
             #[cfg(test)]
             Server::Fake(store) => store.delete(file_id).await,
         }
     }
 }
 
-async fn http_list_appdata_files(token: &str, modified_after: &str) -> Result<Vec<FileMeta>> {
-    let client = http_client();
+async fn http_list_appdata_files(
+    client: &reqwest::Client,
+    token: &str,
+    modified_after: &str,
+) -> Result<Vec<FileMeta>> {
     let mut out = Vec::new();
     let mut page_token: Option<String> = None;
 
@@ -398,8 +402,11 @@ async fn http_list_appdata_files(token: &str, modified_after: &str) -> Result<Ve
     Ok(out)
 }
 
-async fn http_find_by_name(token: &str, name: &str) -> Result<Option<FileMeta>> {
-    let client = http_client();
+async fn http_find_by_name(
+    client: &reqwest::Client,
+    token: &str,
+    name: &str,
+) -> Result<Option<FileMeta>> {
     // A quote or backslash in the name would break the query, so escape them.
     let escaped = name.replace('\\', "\\\\").replace('\'', "\\'");
     let q = format!(
@@ -431,8 +438,7 @@ async fn http_find_by_name(token: &str, name: &str) -> Result<Option<FileMeta>> 
     }))
 }
 
-async fn http_download(token: &str, file_id: &str) -> Result<Vec<u8>> {
-    let client = http_client();
+async fn http_download(client: &reqwest::Client, token: &str, file_id: &str) -> Result<Vec<u8>> {
     let resp = client
         .get(format!("{DRIVE_BASE}/files/{file_id}"))
         .bearer_auth(token)
@@ -447,16 +453,26 @@ async fn http_download(token: &str, file_id: &str) -> Result<Vec<u8>> {
     Ok(bytes.to_vec())
 }
 
-async fn http_upsert_by_name(token: &str, name: &str, content: &[u8]) -> Result<String> {
-    if let Some(existing) = http_find_by_name(token, name).await? {
-        http_update_media(token, &existing.id, content).await?;
+async fn http_upsert_by_name(
+    client: &reqwest::Client,
+    token: &str,
+    name: &str,
+    content: &[u8],
+) -> Result<String> {
+    if let Some(existing) = http_find_by_name(client, token, name).await? {
+        http_update_media(client, token, &existing.id, content).await?;
         Ok(existing.id)
     } else {
-        http_create_multipart(token, name, content).await
+        http_create_multipart(client, token, name, content).await
     }
 }
 
-async fn http_create_multipart(token: &str, name: &str, content: &[u8]) -> Result<String> {
+async fn http_create_multipart(
+    client: &reqwest::Client,
+    token: &str,
+    name: &str,
+    content: &[u8],
+) -> Result<String> {
     // multipart/related 边界
     let boundary = format!("hindsight_{}", rand::thread_rng().gen::<u128>());
     let metadata = json!({
@@ -474,7 +490,6 @@ async fn http_create_multipart(token: &str, name: &str, content: &[u8]) -> Resul
     body.extend_from_slice(content);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
 
-    let client = http_client();
     let resp = client
         .post(format!("{UPLOAD_BASE}/files"))
         .bearer_auth(token)
@@ -497,8 +512,12 @@ async fn http_create_multipart(token: &str, name: &str, content: &[u8]) -> Resul
         .to_string())
 }
 
-async fn http_update_media(token: &str, file_id: &str, content: &[u8]) -> Result<()> {
-    let client = http_client();
+async fn http_update_media(
+    client: &reqwest::Client,
+    token: &str,
+    file_id: &str,
+    content: &[u8],
+) -> Result<()> {
     let resp = client
         .patch(format!("{UPLOAD_BASE}/files/{file_id}"))
         .bearer_auth(token)
@@ -514,8 +533,7 @@ async fn http_update_media(token: &str, file_id: &str, content: &[u8]) -> Result
     Ok(())
 }
 
-async fn http_delete(token: &str, file_id: &str) -> Result<()> {
-    let client = http_client();
+async fn http_delete(client: &reqwest::Client, token: &str, file_id: &str) -> Result<()> {
     let resp = client
         .delete(format!("{DRIVE_BASE}/files/{file_id}"))
         .bearer_auth(token)
