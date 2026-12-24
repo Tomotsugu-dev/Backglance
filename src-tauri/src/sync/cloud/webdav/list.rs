@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::dav::RootFile;
 use super::layout::path_to_flat_name;
-use super::manifest::{manifest_to_device_id, Manifest};
+use super::manifest::{manifest_path, manifest_to_device_id, Manifest};
 use super::{WebDavClient, TIME_PRECISION};
 use crate::error::{Error, Result};
 use crate::repo::sync::sync_cursor;
@@ -15,18 +15,32 @@ use crate::sync::cloud::{rewind_cursor, FileMeta};
 use crate::sync::file_name::{Dataset, FileName};
 
 impl WebDavClient {
-    /// Returns the peers' files this device has not merged yet, each with the time
-    /// its manifest was last modified on the server.
+    /// Lists unmerged files from all peer devices, sorted by each manifest's server modification
+    /// time in ascending order.
     ///
-    /// Also updates the bookmarks: when a dataset has nothing left to merge from a
-    /// manifest, its bookmark records that manifest, and the next round does not
-    /// download it for that dataset (ADR-0009 §4).
+    /// Also advances bookmarks: once a dataset has nothing left to merge from a manifest, that
+    /// version is recorded in its bookmark so the next round skips downloading it for that dataset
+    /// (ADR-0009 §4).
     pub(crate) async fn list(&self, streams: &[(Dataset, &str)]) -> Result<Vec<FileMeta>> {
+        let mut unmerged = Vec::new();
+        for peer in self.peer_manifests().await? {
+            unmerged.extend(self.list_peer(&peer, streams).await?);
+        }
+        unmerged.sort_by(|a, b| a.modified_time.cmp(&b.modified_time));
+        Ok(unmerged)
+    }
+
+    /// Lists the remote sync root once and returns manifest summaries for peer devices (device ID
+    /// and server modification time only; contents are not downloaded).
+    ///
+    /// Returns an empty list if the sync root does not exist yet (new account). Skips non-manifest
+    /// files, this device's own manifest, and entries without a server modification time.
+    async fn peer_manifests(&self) -> Result<Vec<PeerManifest>> {
         let Some(root_files) = self.dav.list_root().await? else {
-            // A new account: nobody has pushed, so there is nothing to pull.
+            // New account: no device has pushed yet.
             return Ok(Vec::new());
         };
-        let mut out = Vec::new();
+        let mut peers = Vec::new();
         for RootFile { path, modified } in root_files {
             let Some(device_id) = manifest_to_device_id(&path) else {
                 continue;
@@ -34,121 +48,192 @@ impl WebDavClient {
             if device_id == self.self_id {
                 continue;
             }
-            let Some(manifest_time) = modified else {
+            let Some(modified_time) = modified else {
                 log::warn!("webdav: manifest of {device_id} has no modified time, skipped");
                 continue;
             };
+            peers.push(PeerManifest {
+                device_id: device_id.to_string(),
+                modified_time,
+            });
+        }
+        Ok(peers)
+    }
 
-            // The running datasets that have not recorded this version yet.
-            let mut bookmarks = self.read_bookmarks(device_id).await?;
-            let behind: Vec<(Dataset, &str)> = streams
-                .iter()
-                .copied()
-                .filter(|(dataset, _)| {
-                    bookmarks
-                        .get(dataset.name())
-                        .is_none_or(|b| b.manifest_time != manifest_time)
-                })
-                .collect();
-            if behind.is_empty() {
-                continue;
-            }
-            // An incomplete listing must not advance the streams' cursors.
-            let Some(bytes) = self.dav.read(&path).await? else {
-                return Err(Error::Other(format!(
-                    "webdav: manifest of {device_id} is gone"
-                )));
-            };
-            let manifest = match Manifest::parse(&bytes) {
-                Ok(m) => m,
-                Err(e) => {
-                    log::warn!("webdav: manifest of {device_id} skipped: {e}");
-                    continue;
-                }
-            };
+    /// Lists unmerged files for a single `peer` and advances its local bookmarks when eligible.
+    ///
+    /// - If every dataset's bookmark already records `peer.modified_time`, returns an empty list
+    ///   without downloading the manifest.
+    /// - Otherwise downloads the manifest and checks each lagging dataset: if it has no files in
+    ///   this manifest or the engine's local cursor has caught up to this version, advances its
+    ///   bookmark and returns no files; otherwise returns files with `push_count` above the
+    ///   bookmark's `processed` count, leaving the bookmark to advance on the next round once the
+    ///   engine merges them and moves its cursor.
+    async fn list_peer(
+        &self,
+        peer: &PeerManifest,
+        streams: &[(Dataset, &str)],
+    ) -> Result<Vec<FileMeta>> {
+        let mut bookmarks = self.read_bookmarks(&peer.device_id).await?;
+        let behind = datasets_behind(streams, &bookmarks, &peer.modified_time);
+        if behind.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(manifest) = self.download_manifest(peer).await? else {
+            return Ok(Vec::new());
+        };
+        let files = sync_files(peer, &manifest);
 
-            // All files of one version are reported at `manifest_time`, and the
-            // engine stores a dataset's local cursor rewound one second (#56), so
-            // once a dataset merged this version its local cursor reads
-            // `merged_cursor`. A dataset there or past it gets a bookmark and no
-            // files; one short of it gets the files above its bookmark's count.
-            let merged_cursor = rewind_cursor(&manifest_time, TIME_PRECISION)?;
-            // Dataset → the count its bookmark holds; files above it get merged.
-            let mut need_merge: HashMap<Dataset, u64> = HashMap::new();
-            let mut bookmark_changed = false;
-            for (dataset, local_cursor) in &behind {
-                let has_files = manifest.files.keys().any(|file| {
-                    path_to_flat_name(&format!("{device_id}/{file}"))
-                        .and_then(|name| FileName::parse(&name))
-                        .is_some_and(|name| name.kind.dataset() == *dataset)
-                });
-                // An empty dataset has nothing to merge from this manifest.
-                if !has_files || *local_cursor >= merged_cursor.as_str() {
-                    bookmarks.insert(
-                        dataset.name().to_string(),
-                        Bookmark {
-                            processed: manifest.latest_push_count(),
-                            manifest_time: manifest_time.clone(),
-                        },
-                    );
-                    bookmark_changed = true;
-                } else {
-                    let processed = bookmarks.get(dataset.name()).map_or(0, |b| b.processed);
-                    need_merge.insert(*dataset, processed);
-                }
-            }
-            if bookmark_changed {
-                self.write_bookmarks(device_id, &bookmarks).await?;
-            }
-
-            for (file, push_count) in &manifest.files {
-                let file_path = format!("{device_id}/{file}");
-                let Some(name) = path_to_flat_name(&file_path) else {
-                    log::debug!("webdav: {file_path} is not a sync file, skipped");
-                    continue;
-                };
-                let Some(dataset) = FileName::parse(&name).map(|f| f.kind.dataset()) else {
-                    log::debug!("webdav: {name} is not a file this version knows, skipped");
-                    continue;
-                };
-                let Some(processed) = need_merge.get(&dataset) else {
-                    continue;
-                };
-                if push_count <= processed {
-                    continue;
-                }
-                out.push(FileMeta {
-                    id: file_path,
-                    name,
-                    modified_time: manifest_time.clone(),
-                    size: None,
-                });
+        // Every file in this manifest carries the manifest's server modification time, and the
+        // engine rewinds a dataset's saved local cursor by 1 second (#56), so once this version
+        // has been merged the local cursor reaches at least `merged_cursor`.
+        let merged_cursor = rewind_cursor(&peer.modified_time, TIME_PRECISION)?;
+        // Dataset to merge -> last bookmarked push count; only newer files are returned.
+        let mut need_merge: HashMap<Dataset, u64> = HashMap::new();
+        let mut bookmark_changed = false;
+        for (dataset, local_cursor) in behind {
+            let has_files = files.iter().any(|f| f.dataset == dataset);
+            // Dataset has no files in this manifest, or the local cursor confirms this version was
+            // already merged: advance the bookmark directly.
+            if !has_files || local_cursor >= merged_cursor.as_str() {
+                bookmarks.insert(
+                    dataset.name().to_string(),
+                    Bookmark {
+                        processed: manifest.latest_push_count(),
+                        manifest_time: peer.modified_time.clone(),
+                    },
+                );
+                bookmark_changed = true;
+            } else {
+                let processed = bookmarks.get(dataset.name()).map_or(0, |b| b.processed);
+                need_merge.insert(dataset, processed);
             }
         }
-        out.sort_by(|a, b| a.modified_time.cmp(&b.modified_time));
-        Ok(out)
+        if bookmark_changed {
+            self.write_bookmarks(&peer.device_id, &bookmarks).await?;
+        }
+
+        Ok(files
+            .into_iter()
+            .filter(|f| {
+                need_merge
+                    .get(&f.dataset)
+                    .is_some_and(|processed| f.push_count > *processed)
+            })
+            .map(|f| f.meta)
+            .collect())
     }
+
+    /// Downloads and parses a peer device's manifest.
+    ///
+    /// - Disappeared after directory listing (`read` returns `None`): returns `Err` to abort this
+    ///   round so an incomplete listing cannot advance the engine's cursors.
+    /// - Parse failure: logs a warning and returns `Ok(None)` to skip only this peer.
+    async fn download_manifest(&self, peer: &PeerManifest) -> Result<Option<Manifest>> {
+        let device_id = &peer.device_id;
+        let Some(bytes) = self.dav.read(&manifest_path(device_id)).await? else {
+            return Err(Error::Other(format!(
+                "webdav: manifest of {device_id} is gone"
+            )));
+        };
+        match Manifest::parse(&bytes) {
+            Ok(manifest) => Ok(Some(manifest)),
+            Err(e) => {
+                log::warn!("webdav: manifest of {device_id} skipped: {e}");
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Summary of a peer's manifest discovered while listing the sync root (body not yet downloaded).
+struct PeerManifest {
+    device_id: String,
+    /// Server-reported modification time, used to detect a new manifest version.
+    modified_time: String,
+}
+
+/// A single peer sync file parsed from a manifest.
+struct PeerFile {
+    dataset: Dataset,
+    /// Monotonically increasing peer push sequence number when this file was last uploaded.
+    push_count: u64,
+    meta: FileMeta,
+}
+
+/// Filters `streams` (`(dataset, engine local cursor)`) to those whose bookmark has not recorded
+/// `manifest_time` yet.
+///
+/// Keeps datasets with no bookmark (first sync) or whose bookmarked time differs from
+/// `manifest_time`; equality is checked rather than ordering because `manifest_time` serves only
+/// as a version token and any change on the server requires re-checking.
+fn datasets_behind<'a>(
+    streams: &[(Dataset, &'a str)],
+    bookmarks: &BTreeMap<String, Bookmark>,
+    manifest_time: &str,
+) -> Vec<(Dataset, &'a str)> {
+    streams
+        .iter()
+        .copied()
+        .filter(|(dataset, _)| {
+            bookmarks
+                .get(dataset.name())
+                .is_none_or(|b| b.manifest_time != manifest_time)
+        })
+        .collect()
+}
+
+/// Converts paths in `manifest` into [`PeerFile`] entries, skipping non-sync files and file types
+/// unknown to this version.
+///
+/// Sets every entry's `FileMeta.modified_time` to `peer.modified_time` (the manifest's server
+/// modification time) so `list_peer` can later check completion against `merged_cursor`.
+fn sync_files(peer: &PeerManifest, manifest: &Manifest) -> Vec<PeerFile> {
+    let mut files = Vec::new();
+    for (file, push_count) in &manifest.files {
+        let file_path = format!("{}/{file}", peer.device_id);
+        let Some(name) = path_to_flat_name(&file_path) else {
+            log::debug!("webdav: {file_path} is not a sync file, skipped");
+            continue;
+        };
+        let Some(dataset) = FileName::parse(&name).map(|f| f.kind.dataset()) else {
+            log::debug!("webdav: {name} is not a file this version knows, skipped");
+            continue;
+        };
+        files.push(PeerFile {
+            dataset,
+            push_count: *push_count,
+            meta: FileMeta {
+                id: file_path,
+                name,
+                modified_time: peer.modified_time.clone(),
+                size: None,
+            },
+        });
+    }
+    files
 }
 
 // ─────────────── Bookmarks ───────────────
 
-/// How far one dataset got with one peer's manifest file: `processed` is the
-/// push count it merged up to, `manifest_time` the server time of the manifest
-/// version that was recorded at. That version is not fetched again for it.
+/// Pull bookmark for one dataset on a single peer device.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 struct Bookmark {
+    /// Highest peer push sequence number already merged.
     processed: u64,
+    /// Manifest server modification time when this bookmark was recorded; while unchanged on the
+    /// server, subsequent rounds skip downloading this manifest for the dataset.
     manifest_time: String,
 }
 
 impl WebDavClient {
-    /// One row per peer holds its bookmarks as JSON, keyed by dataset name
-    /// (e.g., `core`). A dataset with no bookmark has not synced with that peer
-    /// yet.
+    /// Returns the `sync_cursor` key holding `device_id`'s bookmarks (`{prefix}peer.{device_id}`).
     fn bookmarks_name(&self, device_id: &str) -> String {
         format!("{}peer.{device_id}", self.name_prefix)
     }
 
+    /// Reads `device_id`'s bookmark map (keyed by dataset name, stored as JSON in `sync_cursor`);
+    /// returns an empty map if none exists yet.
     async fn read_bookmarks(&self, device_id: &str) -> Result<BTreeMap<String, Bookmark>> {
         match sync_cursor::read(&self.pool, &self.bookmarks_name(device_id)).await? {
             Some(json) => serde_json::from_str(&json).map_err(|e| Error::SyncParse {
@@ -159,6 +244,7 @@ impl WebDavClient {
         }
     }
 
+    /// Serializes `device_id`'s bookmark map as JSON and writes it to `sync_cursor`.
     async fn write_bookmarks(
         &self,
         device_id: &str,
