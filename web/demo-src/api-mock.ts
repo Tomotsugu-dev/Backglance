@@ -484,8 +484,9 @@ export const api = {
   },
 
   getMonthDays: async (monthOffset: number, deviceId?: string): Promise<DaySummaryDto[]> => {
-    // monthOffset=0 → 本月 1 日到月末
+    // monthOffset=0 → 本月 1 日到月末。从零点算起：带着钟点的话，下午以后差的天数会多算一天
     const today = new Date();
+    today.setHours(0, 0, 0, 0);
     const target = new Date(today.getFullYear(), today.getMonth() + monthOffset, 1);
     const daysInMonth = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
     const result: DaySummaryDto[] = [];
@@ -524,6 +525,7 @@ export const api = {
     deviceId?: string,
   ): Promise<AppUsage[]> => {
     const today = new Date();
+    today.setHours(0, 0, 0, 0);
     const target = new Date(today.getFullYear(), today.getMonth() + monthOffset, 1);
     const daysInMonth = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
     const map = new Map<string, AppUsage>();
