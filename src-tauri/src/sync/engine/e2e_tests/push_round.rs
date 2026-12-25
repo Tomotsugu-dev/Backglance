@@ -9,8 +9,7 @@ use chrono::{DateTime, Duration, Local};
 use super::fixtures::{
     count_for_device, enable_ai_summaries_sync, enable_optional_sync, enqueue_entity, gets_since,
     insert_sealed, insert_two_memory_sessions, make_device, make_the_icons_file_fail_to_build,
-    make_webdav_device, outbox_count, outbox_entities, publish_version_file, webdav_day_file,
-    TestDevice,
+    make_webdav_device, outbox_count, outbox_entities, publish_version_file, TestDevice,
 };
 use crate::repo::sync::sync_cursor;
 use crate::storage::SqliteResultExt;
@@ -307,55 +306,32 @@ async fn legacy_cloud_files_are_cleaned_up_once_per_launch() {
     assert!(drive.find_by_name(legacy).await.unwrap().is_none());
 }
 
-/// 清理旧文件失败（列文件时读不到 B 的 manifest 文件）：这一轮照常上传，下一轮再清理；
-/// 清理成功以后不再清理。
+/// 清理旧文件失败（列文件时出错）：这一轮照常上传，下一轮再清理。
 #[tokio::test]
-async fn webdav_a_failed_legacy_cleanup_does_not_stop_the_push_and_runs_again() {
-    /// 第 `from` 条调用往后有没有读 B 的 manifest 文件。push 只有清理旧文件时才列别的设备的文件。
-    async fn read_b_manifest_since(dav: &FakeDav, from: usize) -> bool {
-        gets_since(dav, from)
-            .await
-            .contains(&"manifest.device-b.json".to_string())
-    }
-
-    let dav = Arc::new(FakeDav::new());
-    let a = make_webdav_device("device-a", dav.clone()).await;
-    let b = make_webdav_device("device-b", dav.clone()).await;
-    b.engine.sync_now().await.unwrap();
+async fn a_failed_legacy_cleanup_does_not_stop_the_push_and_runs_again() {
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let a = make_device("device-a", drive.clone()).await;
+    let legacy = "device.device-a.process_paths.json";
+    drive.upsert_by_name(legacy, b"{}").await.unwrap();
     let today = Local::now();
     insert_sealed(&a, "Code", today, 30).await;
     let cloud = a.engine.cloud();
 
-    dav.fail_gets_under(Some(("manifest.device-b.json", 500)))
-        .await;
-    let from = dav.calls().await.len();
+    drive.fail_next_list();
     super::super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .expect("清理失败不影响上传");
-    assert!(read_b_manifest_since(&dav, from).await);
-    assert!(dav
-        .file(&webdav_day_file("device-a", today))
-        .await
-        .is_some());
+    assert!(drive.find_by_name(legacy).await.unwrap().is_some());
+    let day_file = drive_day_file("device-a", today);
+    assert!(drive.find_by_name(&day_file).await.unwrap().is_some());
     assert_eq!(outbox_count(&a.pool).await, 0);
 
-    dav.fail_gets_under(None).await;
-    let from = dav.calls().await.len();
     super::super::push::PushRound::run(&a.engine.inner, &cloud, None)
         .await
         .unwrap();
     assert!(
-        read_b_manifest_since(&dav, from).await,
+        drive.find_by_name(legacy).await.unwrap().is_none(),
         "上一轮失败了，这一轮再清理"
-    );
-
-    let from = dav.calls().await.len();
-    super::super::push::PushRound::run(&a.engine.inner, &cloud, None)
-        .await
-        .unwrap();
-    assert!(
-        !read_b_manifest_since(&dav, from).await,
-        "清理成功以后不再清理"
     );
 }
 

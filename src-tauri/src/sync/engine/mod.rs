@@ -85,7 +85,7 @@ impl SyncEngine {
     }
 
     /// For tests: returns the backend without pausing sync, for example to read
-    /// a cursor name.
+    /// a fingerprint name.
     #[cfg(test)]
     pub(crate) fn cloud(&self) -> Arc<CloudBackend> {
         self.inner.cloud()

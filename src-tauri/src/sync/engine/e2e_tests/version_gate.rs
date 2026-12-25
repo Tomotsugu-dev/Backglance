@@ -218,6 +218,45 @@ async fn a_version_file_that_fails_to_merge_stops_merging_for_the_round() {
     assert!(has_site_rule(&b.pool, "example.com").await);
 }
 
+/// WebDAV 上 A 的同步版本更新：B 不合并它的文件，也不能记成合并过了；版本一致以后补上（ADR-0024）。
+#[tokio::test]
+async fn webdav_a_newer_peer_stops_merging_until_the_versions_match() {
+    use crate::sync::payload::{VersionPayload, SYNC_VERSION};
+
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("webdav-a", dav.clone()).await;
+    let b = make_webdav_device("webdav-b", dav.clone()).await;
+    insert_sealed(&a, "Code", Local::now(), 30).await;
+    a.engine.sync_now().await.unwrap();
+
+    let version_file = |sync_version| {
+        serde_json::to_vec(&VersionPayload {
+            sync_version,
+            app_version: "9.9.9".into(),
+        })
+        .unwrap()
+    };
+    dav.seed_file("webdav-a/version.json", &version_file(SYNC_VERSION + 1))
+        .await;
+    for _ in 0..3 {
+        b.engine.sync_now().await.unwrap();
+    }
+    assert!(b.engine.status().await.update_required.is_some());
+    assert_eq!(count_for_device(&b, "webdav-a").await, 0, "落后时不合并");
+
+    // A 又推了一次，只传了版本文件
+    dav.seed_file("webdav-a/version.json", &version_file(SYNC_VERSION))
+        .await;
+    let path = "manifest.webdav-a.json";
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&dav.file(path).await.unwrap()).unwrap();
+    manifest["files"]["version.json"] = 2.into();
+    dav.seed_file(path, manifest.to_string().as_bytes()).await;
+    b.engine.sync_now().await.unwrap();
+    assert!(b.engine.status().await.update_required.is_none());
+    assert_eq!(count_for_device(&b, "webdav-a").await, 1, "补上等着的文件");
+}
+
 /// WebDAV 上版本文件这一轮回 503：网站规则这些别的流也不合并，下一轮读到版本再合并（ADR-0024）。
 #[tokio::test]
 async fn a_busy_version_file_stops_every_stream_for_the_round() {

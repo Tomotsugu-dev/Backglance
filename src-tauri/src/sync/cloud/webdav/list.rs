@@ -1,33 +1,57 @@
-//! Implements [`WebDavClient::list`]: lists peers' sync files not yet merged on this device and
-//! maintains per-peer, per-dataset pull bookmarks (ADR-0009 §4).
+//! Implements [`WebDavClient::list`] and [`WebDavClient::mark_handled`]: tracks
+//! per-peer, per-file pull bookmarks and lists unhandled remote sync files
+//! (ADR-0026).
+//!
+//! Whether a file has been handled is determined solely by its push sequence
+//! number (`push_count`) in the peer's manifest; the manifest's server
+//! modification time is used only to detect whether that same peer's manifest
+//! changed, skipping the download when unchanged.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use super::dav::RootFile;
 use super::layout::path_to_flat_name;
 use super::manifest::{manifest_path, manifest_to_device_id, Manifest};
-use super::{WebDavClient, TIME_PRECISION};
+use super::WebDavClient;
 use crate::error::{Error, Result};
 use crate::repo::sync::sync_cursor;
-use crate::sync::cloud::{rewind_cursor, FileMeta};
+use crate::sync::cloud::{FailureKind, FileMeta};
 use crate::sync::file_name::{Dataset, FileName};
 
 impl WebDavClient {
-    /// Lists unmerged files from all peer devices, sorted by each manifest's server modification
-    /// time in ascending order.
-    ///
-    /// Also advances bookmarks: once a dataset has nothing left to merge from a manifest, that
-    /// version is recorded in its bookmark so the next round skips downloading it for that dataset
-    /// (ADR-0009 §4).
-    pub(crate) async fn list(&self, streams: &[(Dataset, &str)]) -> Result<Vec<FileMeta>> {
-        let mut unmerged = Vec::new();
+    /// Lists unhandled sync files across all peer devices for `datasets`, sorted
+    /// by manifest server modification time ascending.
+    pub(crate) async fn list(&self, datasets: &[Dataset]) -> Result<Vec<FileMeta>> {
+        let mut files = Vec::new();
         for peer in self.peer_manifests().await? {
-            unmerged.extend(self.list_peer(&peer, streams).await?);
+            files.extend(self.list_peer(&peer, datasets).await?);
         }
-        unmerged.sort_by(|a, b| a.modified_time.cmp(&b.modified_time));
-        Ok(unmerged)
+        files.sort_by(|a, b| a.modified_time.cmp(&b.modified_time));
+        Ok(files)
+    }
+
+    /// Records `file`'s push sequence number in its peer and dataset bookmark
+    /// and persists immediately so progress survives mid-round exits.
+    ///
+    /// Ignores entries without a device path prefix, an unrecognized file name,
+    /// or a `push_count`.
+    pub(crate) async fn mark_handled(&self, file: &FileMeta) -> Result<()> {
+        let (Some((device_id, path)), Some(name), Some(push_count)) = (
+            file.id.split_once('/'),
+            FileName::parse(&file.name),
+            file.push_count,
+        ) else {
+            return Ok(());
+        };
+        let mut bookmarks = self.read_bookmarks(device_id).await?;
+        bookmarks
+            .entry(name.kind.dataset().name().to_string())
+            .or_default()
+            .handled
+            .insert(path.to_string(), push_count);
+        self.write_bookmarks(device_id, &bookmarks).await
     }
 
     /// Lists the remote sync root once and returns manifest summaries for peer devices (device ID
@@ -60,81 +84,67 @@ impl WebDavClient {
         Ok(peers)
     }
 
-    /// Lists unmerged files for a single `peer` and advances its local bookmarks when eligible.
+    /// Lists unhandled files for a single `peer` in `datasets` and compacts or
+    /// advances its bookmarks against the current manifest.
     ///
-    /// - If every dataset's bookmark already records `peer.modified_time`, returns an empty list
-    ///   without downloading the manifest.
-    /// - Otherwise downloads the manifest and checks each lagging dataset: if it has no files in
-    ///   this manifest or the engine's local cursor has caught up to this version, advances its
-    ///   bookmark and returns no files; otherwise returns files with `push_count` above the
-    ///   bookmark's `processed` count, leaving the bookmark to advance on the next round once the
-    ///   engine merges them and moves its cursor.
-    async fn list_peer(
-        &self,
-        peer: &PeerManifest,
-        streams: &[(Dataset, &str)],
-    ) -> Result<Vec<FileMeta>> {
+    /// Returns immediately without downloading the manifest if every requested
+    /// dataset's bookmark already records `peer.modified_time`. Otherwise
+    /// downloads the manifest, filters out handled files, and advances the
+    /// contiguous watermark `processed` (recording `manifest_time` once no
+    /// unhandled files remain so future rounds skip the download).
+    async fn list_peer(&self, peer: &PeerManifest, datasets: &[Dataset]) -> Result<Vec<FileMeta>> {
         let mut bookmarks = self.read_bookmarks(&peer.device_id).await?;
-        let behind = datasets_behind(streams, &bookmarks, &peer.modified_time);
+        let behind = datasets_behind(datasets, &bookmarks, &peer.modified_time);
         if behind.is_empty() {
             return Ok(Vec::new());
         }
         let Some(manifest) = self.download_manifest(peer).await? else {
             return Ok(Vec::new());
         };
-        let files = sync_files(peer, &manifest);
 
-        // Every file in this manifest carries the manifest's server modification time, and the
-        // engine rewinds a dataset's saved local cursor by 1 second (#56), so once this version
-        // has been merged the local cursor reaches at least `merged_cursor`.
-        let merged_cursor = rewind_cursor(&peer.modified_time, TIME_PRECISION)?;
-        // Dataset to merge -> last bookmarked push count; only newer files are returned.
-        let mut need_merge: HashMap<Dataset, u64> = HashMap::new();
-        let mut bookmark_changed = false;
-        for (dataset, local_cursor) in behind {
-            let has_files = files.iter().any(|f| f.dataset == dataset);
-            // Dataset has no files in this manifest, or the local cursor confirms this version was
-            // already merged: advance the bookmark directly.
-            if !has_files || local_cursor >= merged_cursor.as_str() {
-                bookmarks.insert(
-                    dataset.name().to_string(),
-                    Bookmark {
-                        processed: manifest.latest_push_count(),
-                        manifest_time: peer.modified_time.clone(),
-                    },
-                );
-                bookmark_changed = true;
-            } else {
-                let processed = bookmarks.get(dataset.name()).map_or(0, |b| b.processed);
-                need_merge.insert(dataset, processed);
+        let before = bookmarks.clone();
+        let mut files = sync_files(peer, &manifest);
+        files.retain(|f| behind.contains(&f.dataset));
+        for dataset in behind {
+            let bookmark = bookmarks.entry(dataset.name().to_string()).or_default();
+            // Peer push counts increase monotonically; a bookmark ahead of the
+            // manifest means the peer's manifest was deleted and restarted from
+            // 1, so reset the bookmark and pull everything again.
+            if bookmark.is_ahead_of(&manifest) {
+                *bookmark = Bookmark::default();
+            }
+            files.retain(|f| f.dataset != dataset || !bookmark.has_handled(f));
+            let unhandled = files.iter().filter(|f| f.dataset == dataset);
+            match unhandled.map(|f| f.push_count).min() {
+                Some(oldest) => bookmark.move_processed_before(oldest),
+                None => *bookmark = Bookmark::finished(&manifest, &peer.modified_time),
             }
         }
-        if bookmark_changed {
+        if bookmarks != before {
             self.write_bookmarks(&peer.device_id, &bookmarks).await?;
         }
-
-        Ok(files
-            .into_iter()
-            .filter(|f| {
-                need_merge
-                    .get(&f.dataset)
-                    .is_some_and(|processed| f.push_count > *processed)
-            })
-            .map(|f| f.meta)
-            .collect())
+        Ok(files.into_iter().map(|f| f.meta).collect())
     }
 
-    /// Downloads and parses a peer device's manifest.
+    /// Downloads and parses `peer`'s manifest.
     ///
-    /// - Disappeared after directory listing (`read` returns `None`): returns `Err` to abort this
-    ///   round so an incomplete listing cannot advance the engine's cursors.
-    /// - Parse failure: logs a warning and returns `Ok(None)` to skip only this peer.
+    /// Logs a warning and returns `Ok(None)` on 404, transient errors, or parse
+    /// failures so only this peer is skipped and retried next round. Non-transient
+    /// errors (e.g. invalid credentials or rate limiting) return `Err` to abort
+    /// the round because other peers would fail the same way.
     async fn download_manifest(&self, peer: &PeerManifest) -> Result<Option<Manifest>> {
         let device_id = &peer.device_id;
-        let Some(bytes) = self.dav.read(&manifest_path(device_id)).await? else {
-            return Err(Error::Other(format!(
-                "webdav: manifest of {device_id} is gone"
-            )));
+        let bytes = match self.dav.read(&manifest_path(device_id)).await {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                log::warn!("webdav: manifest of {device_id} is gone, skipped");
+                return Ok(None);
+            }
+            Err(e) if self.failure_kind(&e) == FailureKind::Transient => {
+                log::warn!("webdav: manifest of {device_id} skipped: {e}");
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
         };
         match Manifest::parse(&bytes) {
             Ok(manifest) => Ok(Some(manifest)),
@@ -156,26 +166,27 @@ struct PeerManifest {
 /// A single peer sync file parsed from a manifest.
 struct PeerFile {
     dataset: Dataset,
+    /// Relative path recorded in the manifest (without device ID prefix, e.g. `categories.json`).
+    path: String,
     /// Monotonically increasing peer push sequence number when this file was last uploaded.
     push_count: u64,
     meta: FileMeta,
 }
 
-/// Filters `streams` (`(dataset, engine local cursor)`) to those whose bookmark has not recorded
-/// `manifest_time` yet.
+/// Filters `datasets` to those whose bookmark has not recorded `manifest_time` yet.
 ///
 /// Keeps datasets with no bookmark (first sync) or whose bookmarked time differs from
 /// `manifest_time`; equality is checked rather than ordering because `manifest_time` serves only
 /// as a version token and any change on the server requires re-checking.
-fn datasets_behind<'a>(
-    streams: &[(Dataset, &'a str)],
+fn datasets_behind(
+    datasets: &[Dataset],
     bookmarks: &BTreeMap<String, Bookmark>,
     manifest_time: &str,
-) -> Vec<(Dataset, &'a str)> {
-    streams
+) -> Vec<Dataset> {
+    datasets
         .iter()
         .copied()
-        .filter(|(dataset, _)| {
+        .filter(|dataset| {
             bookmarks
                 .get(dataset.name())
                 .is_none_or(|b| b.manifest_time != manifest_time)
@@ -185,9 +196,6 @@ fn datasets_behind<'a>(
 
 /// Converts paths in `manifest` into [`PeerFile`] entries, skipping non-sync files and file types
 /// unknown to this version.
-///
-/// Sets every entry's `FileMeta.modified_time` to `peer.modified_time` (the manifest's server
-/// modification time) so `list_peer` can later check completion against `merged_cursor`.
 fn sync_files(peer: &PeerManifest, manifest: &Manifest) -> Vec<PeerFile> {
     let mut files = Vec::new();
     for (file, push_count) in &manifest.files {
@@ -202,11 +210,13 @@ fn sync_files(peer: &PeerManifest, manifest: &Manifest) -> Vec<PeerFile> {
         };
         files.push(PeerFile {
             dataset,
+            path: file.clone(),
             push_count: *push_count,
             meta: FileMeta {
                 id: file_path,
                 name,
                 modified_time: peer.modified_time.clone(),
+                push_count: Some(*push_count),
                 size: None,
             },
         });
@@ -217,13 +227,57 @@ fn sync_files(peer: &PeerManifest, manifest: &Manifest) -> Vec<PeerFile> {
 // ─────────────── Bookmarks ───────────────
 
 /// Pull bookmark for one dataset on a single peer device.
+///
+/// Versions 0.14.3 and earlier read the same row, so `processed` and
+/// `manifest_time` must continue to be written in a compatible format.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 struct Bookmark {
-    /// Highest peer push sequence number already merged.
+    /// Highest contiguously handled push sequence number (inclusive: every file
+    /// with `push_count <= processed` is handled).
     processed: u64,
-    /// Manifest server modification time when this bookmark was recorded; while unchanged on the
-    /// server, subsequent rounds skip downloading this manifest for the dataset.
+    /// Server modification time of the last manifest version fully handled for
+    /// this dataset, or empty if none has been completed yet. While unchanged,
+    /// subsequent rounds skip downloading the manifest.
     manifest_time: String,
+    /// Individually handled files above `processed`: `relative path -> handled push_count`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    handled: BTreeMap<String, u64>,
+}
+
+impl Bookmark {
+    /// Builds a bookmark marking all of `manifest` as handled: advances
+    /// `processed` to the latest push count, clears per-file entries, and
+    /// records `manifest_time`.
+    fn finished(manifest: &Manifest, manifest_time: &str) -> Self {
+        Self {
+            processed: manifest.latest_push_count(),
+            manifest_time: manifest_time.to_string(),
+            handled: BTreeMap::new(),
+        }
+    }
+
+    /// Returns `true` if `file`'s current version is already covered by either
+    /// `processed` or its per-file `handled` entry. Re-uploading a file bumps
+    /// its `push_count` and makes it unhandled again.
+    fn has_handled(&self, file: &PeerFile) -> bool {
+        let handled = self.handled.get(&file.path).copied().unwrap_or(0);
+        file.push_count <= self.processed.max(handled)
+    }
+
+    /// Returns `true` if this bookmark's highest recorded push count exceeds
+    /// `manifest`'s latest push count (indicating the peer rebuilt its manifest).
+    fn is_ahead_of(&self, manifest: &Manifest) -> bool {
+        let handled = self.handled.values().copied().max().unwrap_or(0);
+        self.processed.max(handled) > manifest.latest_push_count()
+    }
+
+    /// Advances the contiguous watermark `processed` to `oldest_unhandled - 1`
+    /// and prunes per-file `handled` entries now covered by `processed`.
+    fn move_processed_before(&mut self, oldest_unhandled: u64) {
+        let processed = self.processed.max(oldest_unhandled - 1);
+        self.processed = processed;
+        self.handled.retain(|_, push_count| *push_count > processed);
+    }
 }
 
 impl WebDavClient {
@@ -244,16 +298,19 @@ impl WebDavClient {
         }
     }
 
-    /// Serializes `device_id`'s bookmark map as JSON and writes it to `sync_cursor`.
+    /// Serializes `device_id`'s bookmark map as JSON into `sync_cursor` and
+    /// deletes legacy `pull.*` time cursors from 0.14.3 and earlier in the same
+    /// transaction (so downgrading does not let stale cursors skip unhandled files).
     async fn write_bookmarks(
         &self,
         device_id: &str,
         bookmarks: &BTreeMap<String, Bookmark>,
     ) -> Result<()> {
-        sync_cursor::write(
+        sync_cursor::write_and_delete_prefix(
             &self.pool,
             &self.bookmarks_name(device_id),
             &serde_json::to_string(bookmarks)?,
+            &format!("{}pull.", self.name_prefix),
         )
         .await
     }
@@ -265,8 +322,74 @@ mod tests {
 
     use super::*;
     use crate::repo::test_util::fresh_test_pool;
-    use crate::sync::cloud::webdav::tests::{client, list_core, seed_manifest, EPOCH};
+    use crate::sync::cloud::webdav::tests::{client, list_core, mark_all, seed_manifest};
     use crate::sync::cloud::webdav::{Call, FakeDav};
+
+    fn manifest(files: &[(&str, u64)]) -> Manifest {
+        let mut manifest = Manifest::new();
+        for (path, push_count) in files {
+            manifest.files.insert(path.to_string(), *push_count);
+        }
+        manifest
+    }
+
+    fn bookmark(processed: u64, handled: &[(&str, u64)]) -> Bookmark {
+        Bookmark {
+            processed,
+            manifest_time: String::new(),
+            handled: handled.iter().map(|(p, n)| (p.to_string(), *n)).collect(),
+        }
+    }
+
+    /// 处理过没有，看推送次数：在 `processed` 以内，或者 `handled` 里记过这一次。
+    /// 处理过的是旧内容，不算。
+    #[test]
+    fn a_file_is_handled_only_up_to_its_recorded_push() {
+        let bookmark = bookmark(3, &[("icons.json", 5)]);
+        for (path, push_count, expected) in [
+            ("categories.json", 3, true),
+            ("categories.json", 4, false),
+            ("icons.json", 5, true),
+            ("icons.json", 6, false),
+        ] {
+            let peer = PeerManifest {
+                device_id: "abc".into(),
+                modified_time: String::new(),
+            };
+            let files = sync_files(&peer, &manifest(&[(path, push_count)]));
+            assert_eq!(
+                bookmark.has_handled(&files[0]),
+                expected,
+                "{path} {push_count}"
+            );
+        }
+    }
+
+    /// 更早的推送都处理完了，就收进 `processed`，`handled` 里只留后面的。
+    #[test]
+    fn moving_processed_keeps_only_the_files_handled_after_it() {
+        let mut mark = bookmark(0, &[("a.json", 1), ("b.json", 2), ("c.json", 4)]);
+        mark.move_processed_before(3);
+        assert_eq!(mark, bookmark(2, &[("c.json", 4)]));
+
+        // `processed` 不往回走
+        mark.move_processed_before(1);
+        assert_eq!(mark.processed, 2);
+    }
+
+    /// 清单里最大的次数比书签里的小，书签才算超前；一样大时不算。
+    #[test]
+    fn a_bookmark_is_ahead_only_of_a_manifest_with_a_lower_push_count() {
+        for (mark, latest, ahead) in [
+            (bookmark(5, &[]), 4, true),
+            (bookmark(0, &[("a.json", 5)]), 4, true),
+            (bookmark(5, &[]), 5, false),
+            (bookmark(0, &[("a.json", 5)]), 5, false),
+        ] {
+            let manifest = manifest(&[("a.json", latest)]);
+            assert_eq!(mark.is_ahead_of(&manifest), ahead, "{mark:?}");
+        }
+    }
 
     /// 一台对端一行，里面按数据集各一个书签，写进去读出来一样；没有记录时是空的。
     #[tokio::test]
@@ -280,6 +403,7 @@ mod tests {
             Bookmark {
                 processed: 4,
                 manifest_time: "2026-05-15T10:00:03Z".into(),
+                handled: BTreeMap::from([("categories.json".to_string(), 5)]),
             },
         );
         client.write_bookmarks("abc", &marks).await.unwrap();
@@ -306,7 +430,7 @@ mod tests {
     async fn empty_root_costs_one_request() {
         let dav = Arc::new(FakeDav::new());
         let client = client(&dav).await;
-        assert!(list_core(&client, EPOCH).await.is_empty());
+        assert!(list_core(&client).await.is_empty());
         assert_eq!(dav.calls().await, vec![Call::Propfind("".into())]);
     }
 
@@ -327,7 +451,7 @@ mod tests {
         seed_manifest(&dav, "me", &[("categories.json", 9)]).await;
         let client = client(&dav).await;
 
-        let files = list_core(&client, EPOCH).await;
+        let files = list_core(&client).await;
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(
             names,
@@ -347,38 +471,41 @@ mod tests {
         );
     }
 
-    /// 引擎的游标过了 manifest 文件时间减一秒 → 推进本机记录、这轮不报；之后空转只剩一个 PROPFIND。
-    /// 游标没过（有文件合并失败）→ 下轮重新 GET、重报。
+    /// 没标记处理完的文件每轮都报；标记以后不再报，书签记到这一版，之后空转只剩一个 PROPFIND。
     #[tokio::test]
-    async fn advances_only_when_the_engine_got_past_the_manifest() {
+    async fn a_file_is_reported_until_it_is_marked_handled() {
         let dav = Arc::new(FakeDav::new());
         let t = seed_manifest(&dav, "abc", &[("categories.json", 1)]).await;
         let client = client(&dav).await;
-        assert_eq!(list_core(&client, EPOCH).await.len(), 1);
+        assert_eq!(list_core(&client).await.len(), 1);
 
-        // 合并失败：游标还在 EPOCH → 重报
-        assert_eq!(list_core(&client, EPOCH).await.len(), 1);
+        let files = list_core(&client).await;
+        assert_eq!(files.len(), 1);
+        mark_all(&client, &files).await;
+        assert_eq!(
+            client.read_bookmarks("abc").await.unwrap()[Dataset::Core.name()],
+            bookmark(0, &[("categories.json", 1)])
+        );
 
-        // 合并成功：游标 = t 退一秒 → 推进，不报
-        let cursor = rewind_cursor(&t, TIME_PRECISION).unwrap();
-        assert!(list_core(&client, &cursor).await.is_empty());
+        assert!(list_core(&client).await.is_empty());
         assert_eq!(
             client.read_bookmarks("abc").await.unwrap()[Dataset::Core.name()],
             Bookmark {
                 processed: 1,
-                manifest_time: t.clone()
+                manifest_time: t.clone(),
+                handled: BTreeMap::new(),
             }
         );
 
         // 之后每轮只有一个 PROPFIND
         let before = dav.calls().await.len();
-        assert!(list_core(&client, &cursor).await.is_empty());
+        assert!(list_core(&client).await.is_empty());
         let calls = dav.calls().await;
         assert_eq!(&calls[before..], &[Call::Propfind("".into())]);
     }
 
-    /// 没在跑的数据集，书签不动。核心跑过这一版之后 AI 才开：AI 的游标还在 EPOCH，
-    /// 只报 AI 的文件，核心的不再报；AI 也跑过之后，空转只剩一个 PROPFIND。
+    /// 没在跑的数据集，书签不动。核心跑过这一版之后 AI 才开：只报 AI 的文件，
+    /// 核心的不再报；AI 也跑过之后，空转只剩一个 PROPFIND。
     #[tokio::test]
     async fn a_dataset_that_was_off_gets_its_files_when_it_runs() {
         let dav = Arc::new(FakeDav::new());
@@ -392,35 +519,24 @@ mod tests {
         let ai = Dataset::AiSummaries;
 
         // 只有核心在跑：只报核心的文件
-        let names: Vec<String> = list_core(&client, EPOCH)
-            .await
-            .into_iter()
-            .map(|f| f.name)
-            .collect();
+        let files = list_core(&client).await;
+        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, vec!["device.abc.categories.json"]);
-        let cursor = rewind_cursor(&t, TIME_PRECISION).unwrap();
-        assert!(list_core(&client, &cursor).await.is_empty());
+        mark_all(&client, &files).await;
+        assert!(list_core(&client).await.is_empty());
 
         // AI 开了：只报 AI 的文件
-        let files = client
-            .list(&[(Dataset::Core, &cursor), (ai, EPOCH)])
-            .await
-            .unwrap();
+        let both = [Dataset::Core, ai];
+        let files = client.list(&both).await.unwrap();
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, vec!["device.abc.ai_summaries.json"]);
         assert_eq!(files[0].modified_time, t);
+        mark_all(&client, &files).await;
 
-        // AI 也推进后：一个 GET 都不发
-        client
-            .list(&[(Dataset::Core, &cursor), (ai, &cursor)])
-            .await
-            .unwrap();
+        // AI 也跑过后：一个 GET 都不发
+        assert!(client.list(&both).await.unwrap().is_empty());
         let before = dav.calls().await.len();
-        assert!(client
-            .list(&[(Dataset::Core, &cursor), (ai, &cursor)])
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(client.list(&both).await.unwrap().is_empty());
         assert_eq!(&dav.calls().await[before..], &[Call::Propfind("".into())]);
     }
 
@@ -428,7 +544,7 @@ mod tests {
     #[tokio::test]
     async fn a_later_push_reports_only_the_changed_files() {
         let dav = Arc::new(FakeDav::new());
-        let t1 = seed_manifest(
+        seed_manifest(
             &dav,
             "abc",
             &[
@@ -438,9 +554,7 @@ mod tests {
         )
         .await;
         let client = client(&dav).await;
-        list_core(&client, EPOCH).await;
-        let cursor = rewind_cursor(&t1, TIME_PRECISION).unwrap();
-        list_core(&client, &cursor).await; // 推进到 2
+        mark_all(&client, &list_core(&client).await).await;
 
         let t2 = seed_manifest(
             &dav,
@@ -451,10 +565,15 @@ mod tests {
             ],
         )
         .await;
-        let files = list_core(&client, &cursor).await;
+        let files = list_core(&client).await;
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].name, "device.abc.categories.json");
         assert_eq!(files[0].modified_time, t2);
+        assert_eq!(
+            client.read_bookmarks("abc").await.unwrap()[Dataset::Core.name()],
+            bookmark(2, &[]),
+            "前两次推送收进 processed"
+        );
     }
 
     /// manifest 文件坏了：跳过这台设备、别的照常，不整轮失败。
@@ -464,7 +583,7 @@ mod tests {
         dav.seed_file("manifest.bad.json", b"<html>").await;
         seed_manifest(&dav, "good", &[("categories.json", 1)]).await;
         let client = client(&dav).await;
-        let files = list_core(&client, EPOCH).await;
+        let files = list_core(&client).await;
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].name, "device.good.categories.json");
     }
@@ -478,28 +597,30 @@ mod tests {
 
         dav.fail_propfinds(Some(500)).await;
         assert!(matches!(
-            client.list(&[(Dataset::Core, EPOCH)]).await,
+            client.list(&[Dataset::Core]).await,
             Err(Error::WebDavHttp { status: 500, .. })
         ));
 
         dav.fail_propfinds(None).await;
-        assert_eq!(list_core(&client, EPOCH).await.len(), 1);
+        assert_eq!(list_core(&client).await.len(), 1);
     }
 
-    /// 列出来的 manifest 文件，去下载时已经没有了：整轮报错，下一轮再来。只跳过它的话，
-    /// 别的设备的文件会把进度推到它前面，它的改动就再也读不到了。
+    /// 列出来的 manifest 文件，去下载时已经没有了：只跳过这台设备，下一轮再来。
+    /// 每台设备各记各的书签，所以不会漏掉它的改动。
     #[tokio::test]
-    async fn a_manifest_gone_after_the_listing_is_an_error() {
+    async fn a_manifest_gone_after_the_listing_skips_that_peer_only() {
         let dav = Arc::new(FakeDav::new());
         seed_manifest(&dav, "abc", &[("categories.json", 1)]).await;
         seed_manifest(&dav, "good", &[("categories.json", 1)]).await;
         let client = client(&dav).await;
 
         dav.fail_gets_under(Some(("manifest.abc.json", 404))).await;
-        assert!(client.list(&[(Dataset::Core, EPOCH)]).await.is_err());
+        let files = list_core(&client).await;
+        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["device.good.categories.json"]);
 
         dav.fail_gets_under(None).await;
-        assert_eq!(list_core(&client, EPOCH).await.len(), 2);
+        assert_eq!(list_core(&client).await.len(), 2);
     }
 
     /// 服务器没给修改时间的 manifest 文件：跳过这台设备，连 GET 都不发；别的设备照常。
@@ -511,7 +632,7 @@ mod tests {
         dav.drop_modified_time_of("manifest.abc.json").await;
         let client = client(&dav).await;
 
-        let files = list_core(&client, EPOCH).await;
+        let files = list_core(&client).await;
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, vec!["device.good.categories.json"]);
         assert_eq!(
@@ -528,7 +649,7 @@ mod tests {
     #[tokio::test]
     async fn files_this_version_does_not_know_are_skipped() {
         let dav = Arc::new(FakeDav::new());
-        let t = seed_manifest(
+        seed_manifest(
             &dav,
             "abc",
             &[
@@ -540,19 +661,18 @@ mod tests {
         .await;
         let client = client(&dav).await;
 
-        let files = list_core(&client, EPOCH).await;
+        let files = list_core(&client).await;
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, vec!["device.abc.categories.json"]);
 
-        let cursor = rewind_cursor(&t, TIME_PRECISION).unwrap();
-        assert!(list_core(&client, &cursor).await.is_empty());
+        mark_all(&client, &files).await;
+        assert!(list_core(&client).await.is_empty());
         let before = dav.calls().await.len();
-        assert!(list_core(&client, &cursor).await.is_empty());
+        assert!(list_core(&client).await.is_empty());
         assert_eq!(&dav.calls().await[before..], &[Call::Propfind("".into())]);
     }
 
-    /// 几台设备的文件按时间从早到晚报，不按服务器列出来的顺序：引擎的游标靠这个顺序，
-    /// 停在第一个没合并的文件之前。
+    /// 几台设备的文件按时间从早到晚报，不按服务器列出来的顺序。
     #[tokio::test]
     async fn files_of_several_peers_come_oldest_first() {
         let dav = Arc::new(FakeDav::new());
@@ -561,7 +681,7 @@ mod tests {
         assert!(older < newer);
         let client = client(&dav).await;
 
-        let files = list_core(&client, EPOCH).await;
+        let files = list_core(&client).await;
         let listed: Vec<(&str, &str)> = files
             .iter()
             .map(|f| (f.name.as_str(), f.modified_time.as_str()))
@@ -580,6 +700,6 @@ mod tests {
     async fn list_on_a_new_account_is_empty() {
         let dav = Arc::new(FakeDav::without_root());
         let client = client(&dav).await;
-        assert!(list_core(&client, EPOCH).await.is_empty());
+        assert!(list_core(&client).await.is_empty());
     }
 }

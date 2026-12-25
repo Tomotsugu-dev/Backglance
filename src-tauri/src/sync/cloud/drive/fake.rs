@@ -1,7 +1,7 @@
 // ─────────────── InMemoryDriveStore：测试用的 mock Drive ───────────────
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::{Mutex, Semaphore};
 
 use crate::error::{Error, Result};
@@ -31,6 +31,8 @@ pub struct InMemoryDriveStore {
     fail_next_upserts: AtomicU64,
     /// 测试注入：这些文件名下一次 `download` 返回 500，失败一次就从表里删掉。
     fail_next_downloads: Mutex<Vec<String>>,
+    /// 测试注入：下一次 `list_appdata_files` 返回 500。
+    fail_next_list: AtomicBool,
     /// 测试注入：`upsert_by_name` 还能放行几次，用完就停在那里等。默认不限。
     upsert_permits: Semaphore,
 }
@@ -44,6 +46,7 @@ impl InMemoryDriveStore {
             clock: Mutex::new(0),
             fail_next_upserts: AtomicU64::new(0),
             fail_next_downloads: Mutex::new(Vec::new()),
+            fail_next_list: AtomicBool::new(false),
             upsert_permits: Semaphore::new(Semaphore::MAX_PERMITS),
         }
     }
@@ -51,6 +54,11 @@ impl InMemoryDriveStore {
     /// 注入：让文件 `name` 的下一次 [`Self::download`] 失败（500 瞬时错误）。
     pub async fn fail_next_download_of(&self, name: &str) {
         self.fail_next_downloads.lock().await.push(name.to_string());
+    }
+
+    /// 注入：让下一次 [`Self::list_appdata_files`] 失败（500 瞬时错误）。
+    pub fn fail_next_list(&self) {
+        self.fail_next_list.store(true, Ordering::SeqCst);
     }
 
     /// 注入：让接下来 `n` 次 [`Self::upsert_by_name`] 失败（500 瞬时错误）。
@@ -76,6 +84,13 @@ impl InMemoryDriveStore {
     }
 
     pub async fn list_appdata_files(&self, modified_after: &str) -> Result<Vec<FileMeta>> {
+        if self.fail_next_list.swap(false, Ordering::SeqCst) {
+            return Err(Error::DriveHttp {
+                stage: "Drive list",
+                status: 500,
+                body: "injected".into(),
+            });
+        }
         let files = self.files.lock().await;
         let mut out: Vec<FileMeta> = files
             .iter()
@@ -84,6 +99,7 @@ impl InMemoryDriveStore {
                 id: id.clone(),
                 name: f.name.clone(),
                 modified_time: f.modified_time.clone(),
+                push_count: None,
                 size: Some(f.content.len() as u64),
             })
             .collect();
@@ -100,6 +116,7 @@ impl InMemoryDriveStore {
                 id: id.clone(),
                 name: f.name.clone(),
                 modified_time: f.modified_time.clone(),
+                push_count: None,
                 size: Some(f.content.len() as u64),
             }))
     }

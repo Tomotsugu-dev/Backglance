@@ -53,6 +53,8 @@ struct State {
     fail_puts: Option<(u16, String)>,
     /// 设了就让这个目录下的 `GET` 回这个状态码；目录外的（比如根目录的 manifest 文件）照常。
     fail_gets_under: Option<(String, u16)>,
+    /// 还能放行几次 `GET`，用完回 503；`None` 是不限。
+    gets_left: Option<usize>,
     /// 设了就让每个 `PROPFIND` 回这个状态码。
     fail_propfinds: Option<u16>,
     /// 这些路径在 `PROPFIND` 里不带修改时间。
@@ -87,6 +89,7 @@ impl FakeDav {
                 refuse_move_overwrite: false,
                 fail_puts: None,
                 fail_gets_under: None,
+                gets_left: None,
                 fail_propfinds: None,
                 without_modified: BTreeSet::new(),
                 calls: Vec::new(),
@@ -168,6 +171,22 @@ impl FakeDav {
     pub(crate) async fn fail_gets_under(&self, failure: Option<(&str, u16)>) {
         self.state.lock().await.fail_gets_under =
             failure.map(|(dir, status)| (dir.to_string(), status));
+    }
+
+    /// 之后只放行 `n` 次 `GET`，再来的都回 503，像坚果云限流那样。
+    pub(crate) async fn allow_gets(&self, n: usize) {
+        self.state.lock().await.gets_left = Some(n);
+    }
+
+    /// 文件在服务器上的修改时间。
+    pub(crate) async fn modified_time_of(&self, path: &str) -> String {
+        self.state.lock().await.files[path].modified.clone()
+    }
+
+    /// 改掉一个文件的修改时间。
+    pub(crate) async fn set_modified_time_of(&self, path: &str, modified: &str) {
+        let mut st = self.state.lock().await;
+        st.files.get_mut(path).expect("文件在").modified = modified.to_string();
     }
 
     /// `Some(状态码)` 让之后每个 `PROPFIND` 都这样失败，`None` 恢复正常。
@@ -275,6 +294,12 @@ impl DavOps for FakeDav {
     async fn get(&self, path: &str) -> Result<Vec<u8>> {
         let mut st = self.state.lock().await;
         st.calls.push(Call::Get(path.to_string()));
+        if let Some(left) = &mut st.gets_left {
+            if *left == 0 {
+                return Err(http_err("get", 503, path));
+            }
+            *left -= 1;
+        }
         if let Some((dir, status)) = &st.fail_gets_under {
             if path.starts_with(dir.as_str()) {
                 return Err(http_err("get", *status, path));

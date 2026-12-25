@@ -2,7 +2,7 @@
 
 - **Date**: 2026-09-23
 - **Status**: **Accepted**
-- **Related**: Supersedes ADR-0008 · supersedes ADR-0007 §6's single-file upload method · ADR-0005 (whole-file rewrites) · ADR-0006 (one pull cursor per dataset) · PR #56 (cursor rewind)
+- **Related**: Supersedes ADR-0008 · supersedes ADR-0007 §6's single-file upload method · ADR-0005 (whole-file rewrites) · ADR-0006 (one pull cursor per dataset) · PR #56 (cursor rewind) · ADR-0026 replaces §4: pull uses push counts, not time, to know which files it has pulled
 
 ## Context
 

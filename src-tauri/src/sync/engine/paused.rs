@@ -79,7 +79,6 @@ mod tests {
     use super::*;
     use crate::storage::DbPool;
     use crate::sync::engine::SyncEngine;
-    use crate::sync::file_name::Dataset;
 
     /// 暂停期间换了后端，再从同一个 `Paused` 取，拿到的是新后端。
     #[tokio::test]
@@ -102,17 +101,12 @@ mod tests {
                 "device-a".into(),
             ))
         };
-        let webdav_cursor = webdav().pull_cursor_name(Dataset::Core);
+        // 两个后端的名字不同，用它认出现在是哪个后端
+        let webdav_name = webdav().version_fingerprint_name();
 
         let mut paused = engine.pause_flushes().await;
-        assert_ne!(
-            paused.cloud().pull_cursor_name(Dataset::Core),
-            webdav_cursor
-        );
+        assert_ne!(paused.cloud().version_fingerprint_name(), webdav_name);
         paused.replace_cloud(webdav());
-        assert_eq!(
-            paused.cloud().pull_cursor_name(Dataset::Core),
-            webdav_cursor
-        );
+        assert_eq!(paused.cloud().version_fingerprint_name(), webdav_name);
     }
 }

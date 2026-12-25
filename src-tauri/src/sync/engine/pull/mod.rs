@@ -2,15 +2,15 @@
 //! local databases.
 //!
 //! Each round lists cloud files once, processes enabled datasets in order
-//! (version dataset first; ADR-0024), advances per-dataset cursors, and purges
-//! newly-private data. Per-file-kind merges live under `kinds/` behind
-//! [`Merger`](kinds::Merger).
+//! (version dataset first; ADR-0024), notifies the backend after each handled
+//! file, and purges data newly classified as Private. Per-file-kind merges live
+//! under `kinds/` behind [`Merger`](kinds::Merger).
 //!
 //! # Invariants
 //!
-//! Every per-kind `merge` must be idempotent: a dataset's cursor stops strictly
-//! before the first failed or unhandled file, so files merged after it are
-//! merged again on the next round.
+//! Every per-kind `merge` must be idempotent: when an earlier file fails, a
+//! time-cursor backend (Drive) will list later already-merged files again on
+//! the next round.
 
 mod dataset;
 mod kinds;
@@ -24,9 +24,8 @@ use crate::error::Result;
 use crate::memory::MemoryDb;
 use crate::repo::purge::{purge, PurgeReport, PurgeTarget};
 use crate::repo::settings::Settings;
-use crate::repo::sync::sync_cursor;
-use crate::sync::cloud::{CloudBackend, FileMeta};
-use crate::sync::file_name::{Dataset, FileKind};
+use crate::sync::cloud::CloudBackend;
+use crate::sync::file_name::FileKind;
 use dataset::VersionGate;
 
 /// Shared context for all datasets in a single pull round, constructed by
@@ -37,13 +36,12 @@ pub(super) struct PullRound<'a> {
     key: Option<&'a SyncKey>,
     mem: Option<&'a MemoryDb>,
     settings: Settings,
-    files: Vec<FileMeta>,
 }
 
 impl<'a> PullRound<'a> {
     /// Runs one pull round: lists remote files once for all enabled datasets,
-    /// merges each dataset in order (version dataset first; ADR-0024), advances
-    /// cursors, and purges newly-private data if classification rules changed.
+    /// merges each dataset in order (version dataset first; ADR-0024), and
+    /// purges newly-private data if classification rules changed.
     ///
     /// Returns `Ok(())` immediately if `inner.self_id` is empty (uninitialized).
     ///
@@ -70,20 +68,8 @@ impl<'a> PullRound<'a> {
         // Snapshot the memory database handle once; if it closes mid-round, a second
         // lookup could disagree with the datasets enabled here.
         let mem = inner.mem.get();
-        let mut streams: Vec<(Dataset, String)> = Vec::new();
-        for dataset in super::enabled_datasets(&settings, mem.is_some()) {
-            let name = cloud.pull_cursor_name(dataset);
-            let cursor = sync_cursor::read_or_epoch(&inner.pool, &name).await?;
-            streams.push((dataset, cursor));
-        }
-
-        // List cloud files once for all enabled datasets; each dataset then filters
-        // for files newer than its own cursor.
-        let cursors: Vec<(Dataset, &str)> = streams
-            .iter()
-            .map(|(dataset, cursor)| (*dataset, cursor.as_str()))
-            .collect();
-        let files = cloud.list(&cursors).await?;
+        let datasets = super::enabled_datasets(&settings, mem.is_some());
+        let (files, mut progress) = cloud.list(&datasets).await?;
         if files.is_empty() {
             return Ok(());
         }
@@ -93,15 +79,17 @@ impl<'a> PullRound<'a> {
             key,
             mem,
             settings,
-            files,
         };
 
         let mut merged: Vec<FileKind> = Vec::new();
         // The version dataset runs first; once any version file fails to load, the
         // gate closes and later datasets merge nothing (ADR-0024).
         let mut gate = VersionGate::default();
-        for (dataset, cursor) in &streams {
-            merged.extend(round.pull_dataset(*dataset, cursor, &mut gate).await?);
+        for dataset in datasets {
+            let kinds = round
+                .pull_dataset(dataset, &files, &mut progress, &mut gate)
+                .await?;
+            merged.extend(kinds);
         }
         if !merged.is_empty() {
             log::info!("sync pull done, merged {} remote files", merged.len());
