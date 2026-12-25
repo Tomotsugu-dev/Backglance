@@ -125,7 +125,7 @@ Foreign keys: none.
 
 ## sync_cursor
 
-Where sync has got to: one row per pull stream, and one per optional dataset for push. The column name only fits the pull rows.
+Where sync has got to: for pull, one row per dataset on Drive and one row per other device on WebDAV; for push, one row per optional dataset. The column name only fits the pull rows of Drive.
 
 | Field | Type | Constraints | Description |
 |---|---|---|---|
@@ -136,16 +136,16 @@ Each backend keeps its own rows, so one backend never reads another's progress, 
 
 | Rows | Drive | A WebDAV server |
 |---|---|---|
-| Pull cursors | `pull.version`, `drive_files`, `pull.ai_summaries`, `pull.chat`, `pull.memory` | `webdav.<host>.pull.version`, `webdav.<host>.pull.core`, `webdav.<host>.pull.ai_summaries`, … |
+| Pull cursors | `pull.version`, `drive_files`, `pull.site_rules`, `pull.super_categories`, `pull.ai_summaries`, `pull.chat`, `pull.memory` | — (0.14.3 and older wrote `webdav.<host>.pull.*`; writing a bookmark deletes them) |
 | Push fingerprints | `push.ai_summaries`, `push.chat`, `push.memory`, `push.version` | `webdav.<host>.push.ai_summaries`, …, `webdav.<host>.push.version` |
 | Bookmarks | — | `webdav.<host>.peer.<device id>` |
 | Pending changes | — | `webdav.<host>.pending` |
 
 Drive's names are the ones it had before WebDAV. Existing databases hold them, so they must not change. `<host>` is the server's host, with the port only when it is not the default, e.g. `dav.jianguoyun.com`.
 
-The pull cursors are one per stream: the core one (`drive_files` on Drive) covers activities, categories, app groups, members, icons, device meta and tombstones. Website rules and super-categories each have their own always-on stream, so a device that upgrades still fetches the files its older version skipped (ADR-0013). Version files have one too, for the same reason, and it runs first in each round: the other streams merge nothing while this device is behind, or while a version file failed to download (ADR-0024). Each other `pull.*` row covers one optional dataset (ADR-0006). For its own kind of file, a cursor says that every cloud file modified at or before this time (UTC, as the backend reports it: Drive's `modifiedTime`, or a WebDAV manifest's server time) has been merged or deliberately skipped. A stream runs only while its dataset's switch is on; while it is off its cursor stays put, so turning the switch on resumes from there instead of re-merging everything.
+Each dataset has its own pull progress. The core dataset covers activities, categories, app groups, members, icons, device meta and tombstones. Website rules and super-categories are separate datasets that are always on, so a device that upgrades still fetches the files its older version skipped (ADR-0013). Version files are one too, for the same reason, and it runs first in each round: the other datasets merge nothing while this device is behind, or while a version file failed to download (ADR-0024). The other datasets are optional (ADR-0006). A dataset runs only while its switch is on. While it is off its progress stays put, so turning the switch on resumes from there instead of merging everything again.
 
-Each round lists files once, from the earliest cursor among the streams that run, and a stream's cursor may move only across the files it has handled, stopping strictly before the first file of its own kind that failed: a failed file at or before the cursor would never be listed again.
+The backend keeps the pull progress. The engine only reports which file is finished: merged, or skipped for good. On Drive the progress is a cursor. It says that every file of the dataset modified at or before this time (Drive's `modifiedTime`, UTC) is finished. Each round lists files once, from the earliest cursor among the datasets that run. A cursor moves only across finished files and stops strictly before the first unfinished file of its dataset, because a file at or before the cursor is never listed again.
 
 The `push.*` rows record what each optional dataset looked like at its last upload. Before each push the value is computed again from the tables; unchanged means nothing is uploaded. `push.version` holds the content of this device's version file at its last upload (ADR-0024).
 
@@ -153,12 +153,15 @@ The `push.*` rows record what each optional dataset looked like at its last uplo
 - `push.chat`: `<max updated_ts>:<row count>` of `chat_conversations`, then `|`, then `<max created_ts>:<row count>` of `chat_messages`. Both tables are in the memory database.
 - `push.memory`: the latest `ended_ts` among this device's own rows in `text_sessions` (memory database). It is also where the next upload starts: only the days with a session that ended after it are uploaded again.
 
-The bookmark and pending rows exist only on WebDAV, and the engine never reads them (ADR-0009):
+The bookmark and pending rows exist only on WebDAV, and the engine never reads them (ADR-0009, ADR-0026):
 
-- `peer.<device id>`: that peer's bookmarks, as JSON. The keys are dataset names (`core`, `ai_summaries`, `chat`, `memory`), and each value is `{processed, manifest_time}`: the peer's push count this dataset has merged up to, and the server time of the manifest version it was recorded at. A missing key means that dataset has not synced with this peer yet.
+- `peer.<device id>`: that device's bookmarks, as JSON. The keys are dataset names (`core`, `ai_summaries`, `chat`, `memory`, …). A missing key means that dataset has not synced with this device yet. Each value has three fields:
+  - `processed`: every file of the dataset up to this push count is finished.
+  - `manifest_time`: the server time of the last manifest version in which every file was finished, or an empty string. While the manifest still has this time, it is not downloaded.
+  - `handled`: the files finished after `processed`, as `{path: push count}`. It is written after each file, so a round that stops halfway loses nothing. It is left out when empty. When all files up to a push count are finished, they move into `processed`. Versions up to 0.14.3 ignore this field, so `processed` and `manifest_time` must always be written.
 - `pending`: this device's files that were uploaded or deleted but not yet written into its own manifest, as JSON `{uploaded, removed}`, with paths relative to the device directory. The row is deleted once the manifest is written.
 
-On WebDAV the listing does not go by time: the engine passes every stream's cursor, and the bookmarks decide which files are reported.
+On WebDAV the listing does not go by time: a file is reported when its push count in the manifest is higher than the one in the bookmark. If the highest push count in a manifest is lower than the one in the bookmark, that device has started to count from 1 again, and the bookmark is dropped.
 
 A missing row reads as the epoch, meaning "never": a row appears the first time that cursor or fingerprint is written. So a new install, or a backend used for the first time, pulls every cloud file, a dataset switched on for the first time pulls its whole history, and the first push of a dataset uploads it. Nothing sets a cursor back.
 
