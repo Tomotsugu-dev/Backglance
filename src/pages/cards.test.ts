@@ -2,6 +2,7 @@
 // 以前边框一直是很浅的 1px，鼠标移进去也没有变化。
 // 新加一种页面级的卡片，把它也加到下面这张表里。
 import { describe, expect, it } from "vitest";
+import APP_DETAIL_CSS from "../components/AppDetailPage/AppDetailPage.module.css?raw";
 import SECTION_CSS from "../components/FormLayout/Section.module.css?raw";
 import PERIOD_CARD_CSS from "../components/PeriodCard/PeriodCard.module.css?raw";
 import CARD_STATES_CSS from "../styles/cardStates.module.css?raw";
@@ -27,6 +28,7 @@ const CARDS: [string, string, string][] = [
   ["日统计的排行卡片", TODAY_CSS, ".card"],
   ["周统计的排行卡片", WEEK_CSS, ".card"],
   ["月统计的排行卡片", MONTH_CSS, ".card"],
+  ["应用页的卡片", APP_DETAIL_CSS, ".card"],
   ["全部历史的卡片", HISTORY_CSS, ".card"],
   ["全部历史的图表卡片", HISTORY_CHART_CSS, ".card"],
   ["云同步卡片", DEVICES_CSS, ".syncCard"],

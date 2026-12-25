@@ -91,12 +91,12 @@ describe("insightQueries", () => {
     expect(q.calls).toHaveLength(2);
   });
 
-  it("drops results sent before the categories changed", async () => {
+  it("drops results sent before the records changed", async () => {
     const m = await freshImport();
+    const { usageChanged } = await import("../state/usageVersion");
     const q = pending("q");
-    m.clearOnNewCategories(["first list"]);
     m.requestQueries([q]);
-    m.clearOnNewCategories(["second list"]);
+    usageChanged(); // 改了分类、合并了应用、忽略了窗口……
     q.calls[0].resolve("old totals");
     await flush();
     expect(m.peekQuery("q")).toBeUndefined();

@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, type AppUsage } from "../api/hindsight";
+import { useUsageVersion } from "../state/usageVersion";
 
 interface CacheKey {
   offset: number;
@@ -49,6 +50,14 @@ export function useHourApps(dayOffset: number, hour: number | null, deviceId?: s
     dayKeyRef.current = dayKey;
   }
 
+  // 忽略了某个窗口 → 每个小时的都要重查；手上的先留着
+  const usage = useUsageVersion();
+  const usageRef = useRef(usage);
+  if (usageRef.current !== usage) {
+    cacheRef.current.clear();
+    usageRef.current = usage;
+  }
+
   useEffect(() => {
     if (hour === null) {
       setState({ apps: null, loading: false });
@@ -83,7 +92,7 @@ export function useHourApps(dayOffset: number, hour: number | null, deviceId?: s
     return () => {
       cancelled = true;
     };
-  }, [dayOffset, hour, deviceId]);
+  }, [dayOffset, hour, deviceId, usage]);
 
   return state;
 }

@@ -822,11 +822,42 @@
   },
   "appDetail": {
     "loading": "加载中…",
+    "failed": "没查到用时，稍后会自动再试",
     "untitled": "无标题",
+    "apps": "应用",
+    "windows": "窗口",
+    "back": "返回{{page}}",
+    "websites": "网站",
+    "versusMore": "{{label}}多 {{delta}}",
+    "versusLess": "{{label}}少 {{delta}}",
+    "wholeWeek": "看整周",
+    "wholeMonth": "看整月",
+    "noTitles": "没有记录到窗口标题",
+    "notUsed": "这段时间没用过",
+    "untitledWindows": "没有标题的窗口",
+    "moreTitles": "等 {{total}} 个标题",
+    "pickHint": "点一行，看它什么时候用的",
+    "share": "占应用 {{percent}}%",
+    "rest": "应用其余",
+    "wholeApp": "看整个应用",
+    "chart": {
+      "hours": "每小时用时",
+      "window": "窗口",
+      "site": "网站",
+      "page": "页面",
+      "app": "应用",
+      "windowTime": "窗口用时",
+      "siteTime": "网站用时",
+      "pageTime": "页面用时",
+      "appTime": "应用用时"
+    },
     "ignore": {
       "button": "从统计中忽略此窗口",
       "done": "已忽略，{{count}} 条历史记录已排除",
-      "undo": "撤销"
+      "undo": "撤销",
+      "what": "忽略标题里有「{{keyword}}」的窗口",
+      "here": "这里会少 {{time}}，涉及 {{count}} 行",
+      "always": "以前和以后的记录里有它的，也不再计入统计"
     },
     "sites": {
       "title": "按网站",

@@ -8,6 +8,7 @@ import { ROUTES } from "../../config/nav";
 import { logError } from "../../lib/logger";
 import { useCategories } from "../../state/categories";
 import { useSettings } from "../../state/settings";
+import { usageChanged } from "../../state/usageVersion";
 import { Checkbox } from "../../components/Checkbox/Checkbox";
 import { ConfirmDialog } from "../../components/ConfirmDialog/ConfirmDialog";
 import { PrivacyDialog } from "../../components/PrivacyDialog/PrivacyDialog";
@@ -203,6 +204,7 @@ export default function SitesPage() {
         logError(label, e);
       }
     }
+    usageChanged();
     await reload();
   };
 
@@ -298,6 +300,7 @@ export default function SitesPage() {
       if (reason === null) logError("sites.setRule", e);
       else privacy.showPurgeFailed(reason);
     }
+    usageChanged();
     await reload();
   };
 

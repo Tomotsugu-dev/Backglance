@@ -1,0 +1,367 @@
+/* --pad、--time-width 由应用页给 */
+
+/* —— 日、月：竖着的柱子 —— */
+.columns {
+  flex-shrink: 0;
+  padding: calc(6px * var(--density)) var(--pad) 0 calc(var(--pad) + 32px * var(--font-scale));
+}
+
+.plot {
+  position: relative;
+  height: calc(114px * var(--size-density, var(--density)));
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.grid {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--border-subtle);
+}
+
+.yTick {
+  position: absolute;
+  left: calc(-32px * var(--font-scale));
+  top: 0;
+  transform: translateY(-50%);
+  font-size: calc(var(--font-size-micro) * var(--font-scale));
+  line-height: 1.2;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.bars {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  gap: 4px;
+}
+
+/* 整列都能悬停、能点，不只是柱子那一截 */
+.column {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+}
+
+button.column:not(:disabled) {
+  cursor: pointer;
+}
+
+/* 没用过的那天没有柱子，靠这层底色知道停在哪一格、选中了哪一天 */
+.column:not(:disabled):hover,
+.column[data-at] {
+  background: var(--fill-default);
+}
+
+.column[aria-pressed="true"],
+.column[aria-pressed="true"]:hover,
+.column[data-marked] {
+  background: var(--color-accent-soft);
+}
+
+.bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  min-height: 1px;
+  border-radius: 3px 3px 0 0;
+  background: var(--bar);
+  transition:
+    height 240ms var(--ease-out),
+    opacity 160ms var(--ease-out);
+}
+
+.bar[data-empty] {
+  min-height: 0;
+}
+
+.column[data-dimmed] .bar {
+  opacity: 0.35;
+}
+
+/* 点了一个窗口：深色是它，淡色是应用其余的时间，接在它上面 */
+.rest {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 3px 3px 0 0;
+  background: var(--bar);
+  opacity: var(--rest-opacity);
+}
+
+.columns[data-split] .bar {
+  border-radius: 0;
+}
+
+/* 用过，但短得看不见：底线下面一道短线。淡色 = 应用用过，这个窗口没用过 */
+.trace {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--bar);
+}
+
+.columns[data-split] .trace[data-rest] {
+  opacity: var(--rest-opacity);
+}
+
+.columns,
+.week {
+  --rest-opacity: 0.28;
+}
+
+:global([data-mode="dark"]) .columns,
+:global([data-mode="dark"]) .week {
+  --rest-opacity: 0.4;
+}
+
+.plot:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 4px;
+  border-radius: var(--radius-xs);
+}
+
+.column:focus-visible,
+.day:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-xs);
+}
+
+/* 整张图都很矮时，柱顶直接写数字 */
+.value {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-bottom: 1px;
+  font-size: calc(var(--font-size-micro) * var(--font-scale));
+  line-height: 1.4;
+  color: var(--text-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 停在某一格上时的读数。写在横轴那一行，刻度先让开：不挡柱子，也不占上面写合计的地方 */
+.readout {
+  display: flex;
+  gap: calc(10px * var(--density));
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  line-height: 1.4;
+  color: var(--text-regular);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.readout b {
+  font-weight: var(--font-weight-600);
+  color: var(--text-strong);
+}
+
+.when {
+  color: var(--text-strong);
+}
+
+.start,
+.middle,
+.end {
+  position: absolute;
+}
+
+.start {
+  left: 0;
+}
+
+.middle {
+  transform: translateX(-50%);
+}
+
+.end {
+  right: 0;
+}
+
+.hourAxis,
+.dayAxis {
+  position: relative;
+  height: calc(20px * var(--size-density, var(--density)));
+  padding-top: calc(6px * var(--density));
+  box-sizing: border-box;
+  font-size: calc(var(--font-size-micro) * var(--font-scale));
+  line-height: 1.4;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.hourTick {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.hourTick:first-child {
+  transform: none;
+}
+
+.hourTick:last-child {
+  transform: translateX(-100%);
+}
+
+.dayAxis {
+  display: flex;
+  gap: 4px;
+}
+
+.daySlot {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.dayTick {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+/* —— 周：一天一行 —— */
+.week {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 左边从条那里开始，右边和用时那一列对齐 */
+.weekHead {
+  display: flex;
+  align-items: center;
+  height: calc(18px * var(--size-density, var(--density)));
+  padding: 0 var(--pad) 0 calc(var(--pad) + 66px * var(--font-scale) + 10px * var(--density));
+}
+
+.weekOf {
+  margin-left: auto;
+  font-size: calc(var(--font-size-micro) * var(--font-scale));
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.day {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--density));
+  width: 100%;
+  height: calc(24px * var(--size-density, var(--density)));
+  padding: 0 var(--pad);
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.day:disabled {
+  cursor: default;
+}
+
+.day:not(:disabled):hover {
+  background: var(--fill-default);
+}
+
+.day[aria-pressed="true"],
+.day[aria-pressed="true"]:hover {
+  background: var(--color-accent-soft);
+}
+
+.dayLabel {
+  flex-shrink: 0;
+  width: calc(66px * var(--font-scale));
+  display: flex;
+  align-items: baseline;
+  gap: calc(6px * var(--density));
+  white-space: nowrap;
+}
+
+.dow {
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  font-weight: var(--font-weight-500);
+  color: var(--text-strong);
+}
+
+.date {
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.track {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 10px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--fill-default);
+}
+
+.fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--bar);
+  transition:
+    width 240ms var(--ease-out),
+    opacity 160ms var(--ease-out);
+}
+
+.restFill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
+  background: var(--bar);
+  opacity: var(--rest-opacity);
+}
+
+.week[data-split] .fill {
+  border-radius: 0;
+}
+
+.dayTotal {
+  flex-shrink: 0;
+  min-width: var(--time-width);
+  text-align: right;
+  white-space: nowrap;
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  font-weight: var(--font-weight-500);
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 只有还没到的日子文字变灰；选了某天以后，别的日子仍然能点，只把条变淡 */
+.day:disabled .dow,
+.day:disabled .dayTotal,
+.day[data-zero] .dayTotal {
+  color: var(--text-muted);
+}
+
+.day[data-dimmed] .fill {
+  opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar,
+  .fill {
+    transition: none;
+  }
+}

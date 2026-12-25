@@ -56,6 +56,8 @@ export interface TitleUsage {
   secs: number;
   /** 浏览器会话的网站域名（如 github.com）；非浏览器 / 老记录 / 读不到地址栏为 null */
   host: string | null;
+  /** 这个标题在每一格里用了多久，格子和 AppDetail.buckets 一样；只列用过的格，加起来等于 secs */
+  buckets: DetailBucket[];
 }
 
 export interface DaySummaryDto {

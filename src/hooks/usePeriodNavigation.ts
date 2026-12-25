@@ -13,6 +13,8 @@ export interface PeriodNavigationState {
   frameRef: RefObject<HTMLDivElement | null>;
   /** 切到上一/下一周期 */
   commit: (direction: -1 | 1) => void;
+  /** 切到上一/下一周期，不滑动：应用页没有轮播 */
+  step: (direction: -1 | 1) => void;
   /** 跳回当前周期（offset = 0）；若已在当前则 no-op */
   jumpToCurrent: () => void;
 }
@@ -52,6 +54,13 @@ export function usePeriodNavigation(opts?: { swipeDuration?: number }): PeriodNa
     [transitioning, offset, swipeDuration],
   );
 
+  const step = useCallback(
+    (direction: -1 | 1) => {
+      if (!transitioning) setOffset((o) => Math.min(0, o + direction));
+    },
+    [transitioning],
+  );
+
   const jumpToCurrent = useCallback(() => {
     if (transitioning || offset === 0) return;
     setOffset(0);
@@ -64,6 +73,7 @@ export function usePeriodNavigation(opts?: { swipeDuration?: number }): PeriodNa
     canGoForward,
     frameRef,
     commit,
+    step,
     jumpToCurrent,
   };
 }

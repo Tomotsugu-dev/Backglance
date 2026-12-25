@@ -16,6 +16,10 @@ const DENSITIES = ["comfortable", "compact"];
 const ENTRIES = [
   // 页眉右边的图标按钮
   { name: "AI 设置", from: "/ai", click: 'main [data-part="page-header"] button[aria-label]' },
+  // 应用排行里点一个应用，进到它的应用页
+  { name: "日统计的应用页", from: "/", click: "main [data-item-id]" },
+  { name: "周统计的应用页", from: "/week", click: "main [data-item-id]" },
+  { name: "月统计的应用页", from: "/month", click: "main [data-item-id]" },
 ];
 
 /** 对话框：在哪个页面点什么打开。新加对话框时在这里加一行。 */

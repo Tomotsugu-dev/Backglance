@@ -147,6 +147,17 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 行尾的「›」：点这一行会进到另一页 */
+.opens {
+  flex-shrink: 0;
+  margin-right: calc(-4px * var(--density));
+  color: var(--text-disabled);
+}
+
+.rowBtn:hover .opens {
+  color: var(--text-strong);
+}
+
 /* 列表末尾的展开/收起触发——一整条窄行，居中放一个 chevron。
    subtle 默认，hover 增强。点击区铺满整行（无障碍 + 鼠标好按）。 */
 .toggleRow {
