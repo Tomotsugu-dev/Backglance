@@ -36,6 +36,7 @@ impl PullRound<'_> {
         let mut handled = vec![false; files.len()];
 
         let mut behind_checked = false;
+        let mut group_file_failed = false;
         for i in merge_order(files) {
             let f = &files[i];
             let Some(name) = file_to_merge(f, dataset, cursor, &inner.self_id) else {
@@ -55,11 +56,14 @@ impl PullRound<'_> {
 
             match self.pull_file(&merger, f, &name, gate).await {
                 Outcome::Merged => {
-                    handled[i] = true;
+                    // If an app-group file failed this round, member rows can be
+                    // rejected by foreign-key constraints; leave member files
+                    // unhandled so the next round retries them with the groups.
+                    handled[i] = !(group_file_failed && name.kind == FileKind::AppGroupMembers);
                     merged.push(name.kind);
                 }
                 Outcome::Skipped => handled[i] = true,
-                Outcome::Failed => {}
+                Outcome::Failed => group_file_failed |= name.kind == FileKind::AppGroups,
                 Outcome::Throttled => break,
             }
         }

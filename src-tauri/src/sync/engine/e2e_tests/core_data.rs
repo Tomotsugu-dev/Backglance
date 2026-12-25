@@ -621,3 +621,52 @@ async fn pull_single_round_merges_children_even_when_files_precede_parents() {
         "app_group_members 行不能因文件序早于 app_groups 而丢失"
     );
 }
+
+/// 应用组文件这一轮下载失败，它的成员文件时间更早、下载成功：成员因为缺组被外键拒绝，
+/// 所以成员文件也不能算处理完。下一轮两个都补上，成员不丢。
+#[tokio::test]
+async fn a_member_file_waits_for_its_group_file() {
+    use rusqlite::OptionalExtension;
+
+    let drive = Arc::new(InMemoryDriveStore::new());
+    let b = make_device("device-b", drive.clone()).await;
+    let members = serde_json::json!([{
+        "processName": "ProcGrp-FK", "groupId": "grp-fk",
+        "updatedAt": "2026-05-15T09:00:02Z", "deletedAt": null,
+    }]);
+    let groups = serde_json::json!([{
+        "id": "grp-fk", "displayName": "FK 组", "categoryId": null,
+        "updatedAt": "2026-05-15T09:00:04Z", "deletedAt": null,
+    }]);
+    for (name, body) in [
+        ("device.device-a.app_group_members.json", members),
+        ("device.device-a.app_groups.json", groups),
+    ] {
+        drive
+            .upsert_by_name(name, body.to_string().as_bytes())
+            .await
+            .unwrap();
+    }
+
+    drive
+        .fail_next_download_of("device.device-a.app_groups.json")
+        .await;
+    b.engine.sync_now().await.unwrap();
+    b.engine.sync_now().await.unwrap();
+
+    let group_of_member: Option<String> = b
+        .pool
+        .0
+        .call(|conn| {
+            conn.query_row(
+                "SELECT group_id FROM app_group_members WHERE process_name = 'ProcGrp-FK'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .db()
+        })
+        .await
+        .unwrap();
+    assert_eq!(group_of_member.as_deref(), Some("grp-fk"));
+}
