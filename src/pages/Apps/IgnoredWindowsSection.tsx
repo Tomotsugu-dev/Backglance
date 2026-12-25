@@ -5,6 +5,7 @@ import { api, type IgnoreRule } from "../../api/hindsight";
 import { AppIcon } from "../../components/AppIcon/AppIcon";
 import { IconButton } from "../../components/Button/IconButton";
 import { ChartOffIcon } from "../../components/icons/ChartOffIcon";
+import { usageChanged } from "../../state/usageVersion";
 import { displayAppName } from "../../utils/displayName";
 import { logError } from "../../lib/logger";
 import categoriesStyles from "../Categories/Categories.module.css";
@@ -47,6 +48,7 @@ export function IgnoredWindowsSection() {
       try {
         const res = await api.removeIgnoreRule(rule.processName, rule.titleKeyword);
         setRules(res.rules);
+        usageChanged();
         setNotice(t("apps.ignored.removed", { count: res.reappliedRows }));
         window.setTimeout(() => setNotice(null), 3500);
       } catch (e) {

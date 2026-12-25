@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useCategories } from "../state/categories";
+import { useLiveBeat } from "../state/liveClock";
+import { useUsageVersion } from "../state/usageVersion";
 import { lruInsert } from "../utils/lru";
 
 /**
  * useDayCache / useWeekCache / useMonthCache 的工厂：抽 95% 同构的滑窗缓存
- * + 预取相邻 offset + 当前期轮询 + 切设备/分类清缓存。
+ * + 预取相邻 offset + 当前期轮询 + 切设备、改了历史记录时重查。
  *
  * 各 hook 仅在三处不同：fetch 函数、空值常量、轮询间隔。统一为同一份语义后：
  * - 缓存按 offset 存（offset > 0 不允许）
- * - 切 deviceId / categories 引用变化时清缓存重新拉（让分类页改动立刻反映）
+ * - 切 deviceId 时清缓存重新拉；历史记录改了（usageChanged）时重查，眼前这一期先留着旧的
  * - currentOffset 变 → 预取 [-1, 0, +1]
  * - currentOffset === 0 时按 pollInterval 轮询当前期
  */
@@ -28,18 +29,28 @@ export interface UsageCacheConfig<TData> {
 }
 
 const DEFAULT_MAX_CACHE_SIZE = 8;
+/** 查询出错以后隔多久再试 */
+const RETRY_MS = 30_000;
 
 export function createUsageCache<TData>(config: UsageCacheConfig<TData>) {
   const { fetch, emptyValue, pollInterval } = config;
   const maxCacheSize = config.maxCacheSize ?? DEFAULT_MAX_CACHE_SIZE;
 
-  return function useUsageCache(currentOffset: number, deviceId?: string) {
-    const { categories } = useCategories();
+  /** `watched` = 应用页开着：不按自己的间隔轮询，和应用页一起跟着 liveClock 重查 */
+  return function useUsageCache(currentOffset: number, deviceId?: string, watched = false) {
     const [cache, setCache] = useState<Map<number, TData>>(new Map());
+    // 最近一次查询失败的 offset。页面要分得清「没查到」和「没有记录」；手上留着旧结果的也要再试
+    const [failed, setFailed] = useState<ReadonlySet<number>>(new Set());
+    // 缓存里的是哪台设备的：刚切设备、下面的清缓存还没跑的那一次渲染里，手上的是旧设备的
+    const [owner, setOwner] = useState(deviceId);
     const inFlightRef = useRef<Set<number>>(new Set());
+    const shownRef = useRef(currentOffset);
+    useEffect(() => {
+      shownRef.current = currentOffset;
+    }, [currentOffset]);
     // cache 的同步镜像 —— fetchOne 里用 ref 比 state 闭包稳定（避免拿到过时 cache）。
     const cacheRef = useRef<Map<number, TData>>(cache);
-    // scope 代际：每次切设备/分类 +1。fetchOne 在 await 前快照，回来后比对——
+    // scope 代际：每次切设备、改了历史记录 +1。fetchOne 在 await 前快照，回来后比对——
     // 不一致说明这份数据属于已经切走的旧 scope，丢弃，避免写进新 scope 的缓存。
     const scopeRef = useRef(0);
 
@@ -56,16 +67,23 @@ export function createUsageCache<TData>(config: UsageCacheConfig<TData>) {
         const scope = scopeRef.current; // await 前快照当前 scope 代际
         try {
           const data = await fetch(offset, deviceId);
-          // 解析期间切了设备/分类 → scope 已变，这份数据属于旧 scope，丢弃。
+          // 解析期间切了设备、改了历史记录 → scope 已变，这份数据属于旧 scope，丢弃。
           // 历史 offset 用 force=false 不会自纠，不丢就会把旧设备数据算到新设备头上。
           if (scope !== scopeRef.current) return;
           setCache((prev) => {
             const next = new Map(prev);
+            // 正在看的这一期挪到队尾：翻过很多期再翻回来，它是最早写入的，会被邻居挤掉
+            const shown = next.get(shownRef.current);
+            if (shown !== undefined) lruInsert(next, shownRef.current, shown, maxCacheSize);
             lruInsert(next, offset, data, maxCacheSize);
             return next;
           });
+          setFailed((prev) =>
+            prev.has(offset) ? new Set([...prev].filter((o) => o !== offset)) : prev,
+          );
         } catch {
           // 查询失败静默——UI 由 emptyValue 兜底，错误细节后端日志已记
+          if (scope === scopeRef.current) setFailed((prev) => new Set(prev).add(offset));
         } finally {
           // 仅清理仍属当前 scope 的在途标记；scope 已切换时 inFlight 已被清空 effect 重置，
           // 误删会把新 scope 刚加入的同 offset 标记清掉，放行多余的重复 fetch。
@@ -75,14 +93,15 @@ export function createUsageCache<TData>(config: UsageCacheConfig<TData>) {
       [deviceId],
     );
 
-    // 切设备 / categories 引用变化（CategoriesProvider 每次 refresh 后都换新数组）→
-    // 清空缓存重新拉。这样分类页指派 / 配对操作完，三页立刻反映。
+    // 切设备 → 清空缓存重新拉
     useEffect(() => {
       scopeRef.current += 1; // 代际 +1：让仍在解析的旧 scope fetch 作废
       setCache(new Map());
+      setFailed(new Set());
+      setOwner(deviceId);
       cacheRef.current = new Map();
       inFlightRef.current.clear();
-    }, [deviceId, categories]);
+    }, [deviceId]);
 
     // cache state 变化时同步到 ref，让 fetchOne 里的 has() 判断永远拿到最新值
     useEffect(() => {
@@ -100,6 +119,7 @@ export function createUsageCache<TData>(config: UsageCacheConfig<TData>) {
       dayKeyRef.current = key;
       scopeRef.current += 1; // 在途旧 fetch 一并作废
       setCache(new Map());
+      setFailed(new Set());
       cacheRef.current = new Map();
       inFlightRef.current.clear();
       return true;
@@ -119,10 +139,6 @@ export function createUsageCache<TData>(config: UsageCacheConfig<TData>) {
       return () => clearInterval(t);
     }, [currentOffset, fetchOne, invalidateOnRollover]);
 
-    // categories 进 deps：CategoriesProvider 初次 mount 是空数组，
-    // 数据回来后会换新引用 → 上面的清缓存 effect 已触发把刚到的数据清掉，
-    // 不带 categories 的话就再也不会补一发，UI 卡空白。
-    //
     // force 策略（关键：决定切日时柱子稳不稳）：
     //   - currentOffset === 0 (今天)：force=true。今天数据时时刻刻在变（capture 一直
     //     在写），切回来时强制拿最新，避免看到几分钟前的状态。
@@ -139,10 +155,15 @@ export function createUsageCache<TData>(config: UsageCacheConfig<TData>) {
       void fetchOne(currentOffset, currentOffset === 0);
       void fetchOne(currentOffset - 1);
       void fetchOne(currentOffset + 1);
-    }, [currentOffset, fetchOne, categories, invalidateOnRollover]);
+    }, [currentOffset, fetchOne, invalidateOnRollover]);
+
+    const beat = useLiveBeat(watched);
+    useEffect(() => {
+      if (watched && currentOffset === 0) void fetchOne(0, true);
+    }, [watched, beat, currentOffset, fetchOne]);
 
     useEffect(() => {
-      if (currentOffset !== 0) return;
+      if (currentOffset !== 0 || watched) return;
       const t = setInterval(() => {
         const rolledOver = invalidateOnRollover();
         // 不再无条件 delete(0)：交给 fetchOne 自身的 inFlight 守卫去重，
@@ -155,10 +176,37 @@ export function createUsageCache<TData>(config: UsageCacheConfig<TData>) {
         }
       }, pollInterval);
       return () => clearInterval(t);
-    }, [currentOffset, fetchOne, invalidateOnRollover]);
+    }, [currentOffset, fetchOne, invalidateOnRollover, watched]);
+
+    // 忽略了窗口、改了分类……：历史也变了，全部重查。眼前这一期先留着旧的，新的到了再换
+    const usage = useUsageVersion();
+    const usageRef = useRef(usage);
+    useEffect(() => {
+      if (usageRef.current === usage) return;
+      usageRef.current = usage;
+      scopeRef.current += 1;
+      inFlightRef.current.clear();
+      setCache((prev) => new Map([...prev].filter(([offset]) => offset === currentOffset)));
+      void fetchOne(currentOffset, true);
+      void fetchOne(currentOffset - 1, true);
+      void fetchOne(currentOffset + 1, true);
+    }, [usage, currentOffset, fetchOne]);
 
     const get = useCallback((offset: number): TData => cache.get(offset) ?? emptyValue, [cache]);
+    /** 这一期查到了没有；没查到时 get 给的是空值，不等于没有记录 */
+    const ready = owner === deviceId && cache.has(currentOffset);
+    useEffect(() => {
+      if (!failed.has(currentOffset)) return;
+      const t = setTimeout(() => void fetchOne(currentOffset, true), RETRY_MS);
+      return () => clearTimeout(t);
+      // failed 每失败一次换一个新的集合，所以会接着再试
+    }, [failed, currentOffset, fetchOne]);
 
-    return { get };
+    return {
+      get,
+      ready,
+      /** 没查到，而且是因为查询出错了；过 30 秒会再试 */
+      failed: owner === deviceId && !ready && failed.has(currentOffset),
+    };
   };
 }

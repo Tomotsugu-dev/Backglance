@@ -114,8 +114,8 @@ export function AppDetailPage({
   const category = listed?.subtitle ?? app.categoryLabel;
 
   const chartScope = scope === "today" ? "day" : scope;
-  const buckets = useAppBuckets(chartScope, offset, app.groupId, deviceId);
-  const titles = useAppTitles(
+  const { value: buckets } = useAppBuckets(chartScope, offset, app.groupId, deviceId);
+  const { value: titles } = useAppTitles(
     day ? "day" : chartScope,
     day ? day.offset : offset,
     app.groupId,

@@ -4,11 +4,13 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import { api, type Category, type CategoryInput, type CategoryPatch } from "../api/hindsight";
 import { logError } from "../lib/logger";
+import { usageChanged } from "./usageVersion";
 
 interface CategoriesContextValue {
   categories: Category[];
@@ -28,11 +30,15 @@ const CategoriesContext = createContext<CategoriesContextValue | null>(null);
 export function CategoriesProvider({ children }: { children: ReactNode }) {
   const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(true);
+  const loadedRef = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
       const list = await api.listCategories();
       setCategories(list);
+      // 改分类、合并和拆分应用、设为隐私以后都会走到这里。第一次加载不算，什么都还没改
+      if (loadedRef.current) usageChanged();
+      loadedRef.current = true;
     } catch (e) {
       logError("categories.load", e);
     } finally {
