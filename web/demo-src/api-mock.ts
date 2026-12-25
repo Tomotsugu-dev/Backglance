@@ -1755,12 +1755,20 @@ function mockAppDetail(kind: "hours" | "days", count: number, iconProcess: strin
     return { key, secs: Math.round(w * 3000) };
   });
   const name = iconProcess.replace(/\.exe$/i, "");
+  // 「全部历史」页不看标题的每一格，全算在最后一格里
+  const { key } = buckets[count - 1];
+  const title = (text: string, secs: number) => ({
+    title: text,
+    secs,
+    host: null,
+    buckets: [{ key, secs }],
+  });
   return {
     buckets,
     titles: [
-      { title: `Backglance — ${name}`, secs: 5400, host: null },
-      { title: `docs / design notes — ${name}`, secs: 2700, host: null },
-      { title: "GitHub — Pull Request #42", secs: 1500, host: null },
+      title(`Backglance — ${name}`, 5400),
+      title(`docs / design notes — ${name}`, 2700),
+      title("GitHub — Pull Request #42", 1500),
     ],
     isBrowser: false,
   };
