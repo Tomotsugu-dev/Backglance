@@ -1,5 +1,5 @@
-//! Time helpers: parse an activity's start and end times, split a time range at clock hours, and
-//! work out the start and end dates of a day, week or month.
+//! Time helpers: parse an activity's start and end times, split a time range at midnight and clock
+//! hours, and work out the start and end dates of a day, week or month.
 
 use chrono::{
     DateTime, Datelike, Duration, FixedOffset, Local, Months, NaiveDate, NaiveTime, TimeZone,
@@ -67,6 +67,23 @@ pub(super) fn slice_by_hour(start: DateTime<Local>, end: DateTime<Local>) -> Vec
         cur = chunk_end;
     }
     out
+}
+
+/// Splits a stored activity interval (`started` to `ended`, RFC 3339) into `(hour, seconds)`
+/// pieces falling on `day`.
+///
+/// Splits across midnight with [`split_by_date`], keeps only the part on `day`, and slices it at
+/// local clock hours with [`slice_by_hour`]. Returns an empty `Vec` if either timestamp fails to
+/// parse or the interval does not cover `day`.
+pub(super) fn secs_by_hour_on_day(started: &str, ended: &str, day: NaiveDate) -> Vec<(u8, u64)> {
+    let (Some(start), Some(end)) = (parse_stored_time(started), parse_stored_time(ended)) else {
+        return Vec::new();
+    };
+    split_by_date(start, end)
+        .into_iter()
+        .filter(|(date, ..)| *date == day)
+        .flat_map(|(_, s, e)| slice_by_hour(s.with_timezone(&Local), e.with_timezone(&Local)))
+        .collect()
 }
 
 /// The date of one day. Adds calendar days instead of moving in 24-hour steps: a day with a clock
@@ -208,6 +225,19 @@ mod tests {
             ),
             vec![(date(2026, 3, 7), 1800), (date(2026, 3, 8), 9000)]
         );
+    }
+
+    /// 23:30 到次日 01:15 的记录：前一天只有 23 点的 30 分钟，后一天是 0 点一小时、1 点 15 分钟，
+    /// 别的日子没有；时间写坏了的记录也没有。
+    #[test]
+    fn secs_by_hour_on_day_keeps_only_that_day() {
+        let started = super::super::test_seed::local_time(10, 1, 23, 30).to_rfc3339();
+        let ended = super::super::test_seed::local_time(10, 2, 1, 15).to_rfc3339();
+        let on_day = |day| secs_by_hour_on_day(&started, &ended, date(2026, 10, day));
+        assert_eq!(on_day(1), vec![(23, 1800)]);
+        assert_eq!(on_day(2), vec![(0, 3600), (1, 900)]);
+        assert!(on_day(3).is_empty());
+        assert!(secs_by_hour_on_day("bad", &ended, date(2026, 10, 1)).is_empty());
     }
 
     /// 起止是那个月的 1 号到月底：本月、跨年往前、二月（含闰年）、往前 13 个月、往后跨年。

@@ -62,7 +62,7 @@
 
 <p align="center">
   <img src="./docs/intro/en/imgs/app_detail.png" alt="App detail" width="800"><br/>
-  <sub><b>App detail</b> · Click any app to see what you were actually doing inside it</sub>
+  <sub><b>App detail</b> · Click any app to see what you were actually doing inside it, and when</sub>
 </p>
 
 <p align="center">

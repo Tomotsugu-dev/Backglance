@@ -61,7 +61,7 @@
 
 <p align="center">
   <img src="./imgs/app_detail.png" alt="应用明细" width="800"><br/>
-  <sub><b>应用明细</b> · 点开任意应用，查看你在其中做了什么</sub>
+  <sub><b>应用明细</b> · 点开任意应用，查看你在其中做了什么、什么时候做的</sub>
 </p>
 
 <p align="center">

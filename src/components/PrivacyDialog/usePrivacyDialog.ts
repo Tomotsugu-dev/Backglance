@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { api, type DataCount, type PurgeTarget } from "../../api/hindsight";
+import { usageChanged } from "../../state/usageVersion";
 import { errorText, purgeFailedReason, sumCounts } from "../../utils/privateCategory";
 
 /** 统计会删多少：还在统计、统计好了、统计出错。 */
@@ -76,6 +77,9 @@ export function usePrivacyDialog(onSaved: () => void | Promise<unknown>) {
         void onSaved();
         setStep(id, { kind: "purgeFailed", error: reason });
       }
+    } finally {
+      // 删掉的标题不能还留在查过的结果里；删到一半出错也一样
+      usageChanged();
     }
   };
 
@@ -86,6 +90,8 @@ export function usePrivacyDialog(onSaved: () => void | Promise<unknown>) {
       closeIf(id);
     } catch (e) {
       setStep(id, { kind: "purgeFailed", error: errorText(e) });
+    } finally {
+      usageChanged();
     }
   };
 

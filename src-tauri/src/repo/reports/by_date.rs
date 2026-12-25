@@ -175,7 +175,7 @@ pub async fn top_apps(
             );
         }
     }
-    let mut apps: Vec<(u64, AppUsage)> = totals.finish();
+    let mut apps: Vec<(u64, AppUsage)> = totals.into_app_usages();
     let most_first = |a: &(u64, AppUsage), b: &(u64, AppUsage)| {
         b.0.cmp(&a.0)
             .then_with(|| a.1.display_name.cmp(&b.1.display_name))

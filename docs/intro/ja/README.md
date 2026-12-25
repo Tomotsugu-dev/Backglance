@@ -61,7 +61,7 @@
 
 <p align="center">
   <img src="./imgs/app_detail.png" alt="アプリ詳細" width="800"><br/>
-  <sub><b>アプリ詳細</b> · アプリをクリックすると、その中で何をしていたかまで見える</sub>
+  <sub><b>アプリ詳細</b> · アプリをクリックすると、その中でいつ何をしていたかまで見える</sub>
 </p>
 
 <p align="center">

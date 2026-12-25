@@ -26,6 +26,7 @@ import { ConfirmDialog } from "../../../components/ConfirmDialog/ConfirmDialog";
 import { RemoveDeviceDialog } from "../../../components/RemoveDeviceDialog/RemoveDeviceDialog";
 import { ExportUsageDialog } from "../../../components/ExportUsageDialog/ExportUsageDialog";
 import { useSettings } from "../../../state/settings";
+import { usageChanged } from "../../../state/usageVersion";
 import { api, type AuthState, type StorageInfo } from "../../../api/hindsight";
 import { logError } from "../../../lib/logger";
 import { canClearCloud } from "../../Devices/syncAccount";
@@ -104,6 +105,7 @@ export default function DataTab() {
     try {
       if (which === "db") {
         await api.purgeLocalData();
+        usageChanged();
       } else {
         await api.purgeScreenshots();
       }
@@ -125,6 +127,7 @@ export default function DataTab() {
     setBusyTarget("remove");
     try {
       const deleted = await api.purgeCloudData(keepLocal);
+      usageChanged();
       window.alert(
         keepLocal
           ? t("settings.data.removeDeviceDialog.doneKeepLocal", {

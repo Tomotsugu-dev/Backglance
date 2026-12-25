@@ -44,7 +44,6 @@ import {
   type InsightWindows,
 } from "../utils/insightWindows";
 import {
-  clearOnNewCategories,
   LIVE_TTL_MS,
   peekQuery,
   queriesVersion,
@@ -52,7 +51,9 @@ import {
   subscribeQueries,
   type Query,
 } from "./insightQueries";
-import { loadAppBuckets } from "./useAppDetail";
+import { loadAppBuckets, reloadAppBuckets } from "./useAppDetail";
+import { useLiveBeat } from "../state/liveClock";
+import { useUsageVersion } from "../state/usageVersion";
 import {
   catMinutesFromSegments,
   useSuperCategoryBreakdown,
@@ -93,6 +94,8 @@ interface Args {
   mode: InsightMode;
   cards: readonly CardId[];
   focus: InsightFocus;
+  /** Follow liveClock instead of an own timer: for a page that shows the same time elsewhere. */
+  onLiveClock?: boolean;
 }
 
 type Row = { date: DateKey; segments: CategoryTime[] };
@@ -127,9 +130,13 @@ function planQueries(
   focus: InsightFocus,
   deviceId: string | undefined,
   now: Date,
+  onLiveClock: boolean,
 ): Plan {
   const today = dateKey(now);
-  const offsetOf = (date: DateKey) => daysBetween(today, date);
+  // The app page's chart is asking for the same buckets right now: join it, not its old result
+  const appBuckets = onLiveClock ? reloadAppBuckets : loadAppBuckets;
+  // Counted when the query is sent: it can wait past midnight, and results are kept by date
+  const offsetOf = (date: DateKey) => daysBetween(dateKey(new Date()), date);
   const dev = deviceId ?? "";
   const curr = windows.curr.days ?? { from: today, to: today };
   const from = firstDate(windows.prev) ?? curr.from;
@@ -150,7 +157,7 @@ function planQueries(
   const appHoursOf = (groupId: string, date: DateKey): Keyed => ({
     date,
     key: add(`appHours|${groupId}|${date}|${dev}`, date >= today, () =>
-      loadAppBuckets("day", offsetOf(date), groupId, deviceId),
+      appBuckets("day", offsetOf(date), groupId, deviceId),
     ),
   });
 
@@ -163,22 +170,26 @@ function planQueries(
     appHours: [],
     apps: null,
   };
+  // With an app in focus, only its share of its category needs the time of every category
+  const everyCategory = !app || needs("dominant");
   if (scope === "today") {
     const days = [...new Set([from, curr.from])];
-    plan.hours = days.map(hoursOf);
+    if (everyCategory) plan.hours = days.map(hoursOf);
     if (app) plan.appHours = days.map((d) => appHoursOf(app.groupId, d));
   } else {
-    plan.rows = add(`rows|${from}|${curr.to}|${dev}`, curr.to >= today, () =>
-      api.getRangeCategoryTime(from, curr.to, deviceId),
-    );
+    if (everyCategory) {
+      plan.rows = add(`rows|${from}|${curr.to}|${dev}`, curr.to >= today, () =>
+        api.getRangeCategoryTime(from, curr.to, deviceId),
+      );
+    }
     const part = windows.prev.part?.date;
-    if (part) plan.hours.push(hoursOf(part));
+    if (part && everyCategory) plan.hours.push(hoursOf(part));
     if (app) {
       plan.appDays = periodOffsets(scope, from, curr.to, now).map((off) =>
         add(
           `appDays|${scope}|${off}|${app.groupId}|${dev}`,
           periodRange(scope, off, now).to >= today,
-          () => loadAppBuckets(scope, off, app.groupId, deviceId),
+          () => appBuckets(scope, off, app.groupId, deviceId),
         ),
       );
       if (part) plan.appHours.push(appHoursOf(app.groupId, part));
@@ -268,7 +279,14 @@ export function dominantShare(
   return null;
 }
 
-export function useInsightData({ scope, offset, mode, cards, focus: given }: Args): InsightData {
+export function useInsightData({
+  scope,
+  offset,
+  mode,
+  cards,
+  focus: given,
+  onLiveClock = false,
+}: Args): InsightData {
   const { categories, getCategory } = useCategories();
   const { supers } = useSuperCategories();
   const { selectedDeviceId: deviceId } = useDeviceFilter();
@@ -279,21 +297,30 @@ export function useInsightData({ scope, offset, mode, cards, focus: given }: Arg
 
   // The previous period is cut at the current minute, so the clock moves the cut
   const [now, setNow] = useState(() => new Date());
+  const beat = useLiveBeat(onLiveClock);
   useEffect(() => {
+    if (onLiveClock) {
+      setNow(new Date());
+      return;
+    }
     const timer = window.setInterval(() => setNow(new Date()), LIVE_TTL_MS);
     return () => window.clearInterval(timer);
-  }, []);
-  useEffect(() => clearOnNewCategories(categories), [categories]);
+  }, [onLiveClock, beat]);
+  // The page may notice midnight first and pass a new offset: read it against the same day
+  const today = new Date();
+  if (today.toDateString() !== now.toDateString()) setNow(today);
 
   const windows = useMemo(
     () => insightWindows(scope, offset, mode, now),
     [scope, offset, mode, now],
   );
   const plan = useMemo(
-    () => planQueries(scope, windows, cards, focus, deviceId, now),
-    [scope, windows, cards, focus, deviceId, now],
+    () => planQueries(scope, windows, cards, focus, deviceId, now, onLiveClock),
+    [scope, windows, cards, focus, deviceId, now, onLiveClock],
   );
-  useEffect(() => requestQueries(plan.queries), [plan]);
+  // A change to the records clears the queries, so the same plan has to be asked again
+  const usage = useUsageVersion();
+  useEffect(() => requestQueries(plan.queries, onLiveClock), [plan, usage, onLiveClock, beat]);
 
   const rows = useMemo<Row[]>(() => {
     void version;

@@ -2,6 +2,7 @@
 // 以前各页各写各的（13px、14px、15px），扫一眼分不出哪个是标题、哪个是正文。
 // 新加一种页面级的卡片或区块，把它的标题也加到下面这张表里。
 import { describe, expect, it } from "vitest";
+import APP_DETAIL_CSS from "../components/AppDetailPage/AppDetailPage.module.css?raw";
 import SECTION_CSS from "../components/FormLayout/Section.module.css?raw";
 import INSIGHT_CSS from "../components/InsightTiles/InsightTiles.module.css?raw";
 import PERIOD_CARD_CSS from "../components/PeriodCard/PeriodCard.module.css?raw";
@@ -29,6 +30,7 @@ const TITLES: [string, string, string][] = [
   ["日统计的排行卡片", TODAY_CSS, ".cardTitle"],
   ["周统计的排行卡片", WEEK_CSS, ".cardTitle"],
   ["月统计的排行卡片", MONTH_CSS, ".cardTitle"],
+  ["应用页里的应用名", APP_DETAIL_CSS, ".name"],
   ["全部历史的卡片", HISTORY_CSS, ".cardTitle"],
   ["全部历史的图表卡片", HISTORY_CHART_CSS, ".title"],
   ["设备页的区块", DEVICES_CSS, ".sectionTitle"],

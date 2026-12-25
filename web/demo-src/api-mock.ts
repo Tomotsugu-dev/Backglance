@@ -484,8 +484,9 @@ export const api = {
   },
 
   getMonthDays: async (monthOffset: number, deviceId?: string): Promise<DaySummaryDto[]> => {
-    // monthOffset=0 → 本月 1 日到月末
+    // monthOffset=0 → 本月 1 日到月末。从零点算起：带着钟点的话，下午以后差的天数会多算一天
     const today = new Date();
+    today.setHours(0, 0, 0, 0);
     const target = new Date(today.getFullYear(), today.getMonth() + monthOffset, 1);
     const daysInMonth = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
     const result: DaySummaryDto[] = [];
@@ -524,6 +525,7 @@ export const api = {
     deviceId?: string,
   ): Promise<AppUsage[]> => {
     const today = new Date();
+    today.setHours(0, 0, 0, 0);
     const target = new Date(today.getFullYear(), today.getMonth() + monthOffset, 1);
     const daysInMonth = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
     const map = new Map<string, AppUsage>();
@@ -1142,19 +1144,16 @@ export const api = {
   // ─── 应用详情钻取（日 24 小时柱 / 周 7 天柱 / 月 30 天柱） ───
   getAppBuckets: async (
     scope: DetailScope,
-    _offset: number,
+    offset: number,
     groupId: string,
-    _deviceId?: string,
-  ): Promise<DetailBucket[]> => mockScopeDetail(scope, groupId).buckets,
+    deviceId?: string,
+  ): Promise<DetailBucket[]> => mockAppBuckets(scope, offset, groupId, deviceId),
   getAppTitles: async (
     scope: DetailScope,
-    _offset: number,
+    offset: number,
     groupId: string,
-    _deviceId?: string,
-  ): Promise<AppTitles> => {
-    const { titles, isBrowser } = mockScopeDetail(scope, groupId);
-    return { titles, isBrowser };
-  },
+    deviceId?: string,
+  ): Promise<AppTitles> => mockAppTitles(scope, offset, groupId, deviceId),
   getAppRangeDetail: async (
     from: string,
     to: string,
@@ -1756,20 +1755,139 @@ function mockAppDetail(kind: "hours" | "days", count: number, iconProcess: strin
     return { key, secs: Math.round(w * 3000) };
   });
   const name = iconProcess.replace(/\.exe$/i, "");
+  // 「全部历史」页不看标题的每一格，全算在最后一格里
+  const { key } = buckets[count - 1];
+  const title = (text: string, secs: number) => ({
+    title: text,
+    secs,
+    host: null,
+    buckets: [{ key, secs }],
+  });
   return {
     buckets,
     titles: [
-      { title: `Backglance — ${name}`, secs: 5400, host: null },
-      { title: `docs / design notes — ${name}`, secs: 2700, host: null },
-      { title: "GitHub — Pull Request #42", secs: 1500, host: null },
+      title(`Backglance — ${name}`, 5400),
+      title(`docs / design notes — ${name}`, 2700),
+      title("GitHub — Pull Request #42", 1500),
     ],
     isBrowser: false,
   };
 }
 
-function mockScopeDetail(scope: DetailScope, groupId: string): AppDetail {
-  if (scope === "day") return mockAppDetail("hours", 24, groupId);
-  return mockAppDetail("days", scope === "week" ? 7 : 30, groupId);
+/** 一周或一个月的每一天 → 相对今天的 dayOffset，和 getWeekDays、getMonthDays 是同样的日子 */
+function daysOf(scope: "week" | "month", offset: number): number[] {
+  const today = new Date();
+  const y = today.getFullYear();
+  const m = today.getMonth();
+  const monday = today.getDate() - ((today.getDay() || 7) - 1) + offset * 7;
+  const [from, to] =
+    scope === "week"
+      ? [new Date(y, m, monday), new Date(y, m, monday + 6)]
+      : [new Date(y, m + offset, 1), new Date(y, m + offset + 1, 0)];
+  return rangeOffsets(ymd(from), ymd(to));
+}
+
+/** 一个应用的时间柱，和同一天的应用排行、每小时的分类用时对得上 */
+function mockAppBuckets(
+  scope: DetailScope,
+  offset: number,
+  groupId: string,
+  deviceId?: string,
+): DetailBucket[] {
+  if (scope !== "day") {
+    return daysOf(scope, offset).map((o) => {
+      const app = o > 0 ? undefined : findDayApp(o, groupId, deviceId);
+      return { key: isoDateOffset(o), secs: (app?.minutes ?? 0) * 60 };
+    });
+  }
+  const app = findDayApp(offset, groupId, deviceId);
+  // 按它所在分类每小时的用时摊开
+  const byHour = mockDayFor(offset, deviceId).hours.map(
+    (h) => h.segments.find((s) => s.categoryId === app?.categoryId)?.secs ?? 0,
+  );
+  const total = byHour.reduce((sum, s) => sum + s, 0);
+  return byHour.map((secs, hour) => ({
+    key: String(hour),
+    secs: app && total > 0 ? Math.round((secs / total) * app.minutes * 60) : 0,
+  }));
+}
+
+function findDayApp(offset: number, groupId: string, deviceId?: string): AppUsage | undefined {
+  return mockDayFor(offset, deviceId).apps.find((a) => a.groupId === groupId);
+}
+
+/** 每种应用的窗口标题：[标题, 占这个应用用时的百分之几, 域名] */
+const EDITOR_TITLES: [string, number, string | null][] = [
+  ["HourlyChart.tsx — backglance", 31, null],
+  ["useDayCache.ts — backglance", 21, null],
+  ["backglance", 14, null],
+  ["vite.config.ts — landing", 12, null],
+  ["TODO.md — backglance", 9, null],
+  ["RankedList.module.css — backglance", 7, null],
+  ["index.html — landing", 6, null],
+];
+const BROWSER_TITLES: [string, number, string | null][] = [
+  ["Pull requests · demo/backglance", 22, "github.com"],
+  ["Issues · demo/backglance", 13, "github.com"],
+  ["Actions · demo/backglance", 8, "github.com"],
+  ["useTransition – React", 19, "react.dev"],
+  ["Optical character recognition - Wikipedia", 14, "en.wikipedia.org"],
+  [
+    "javascript - Why does useMemo run twice in development mode - Stack Overflow",
+    12,
+    "stackoverflow.com",
+  ],
+  ["The Rust Programming Language", 8, "doc.rust-lang.org"],
+  ["", 4, null],
+];
+const OTHER_TITLES: [string, number, string | null][] = [
+  ["Backglance", 56, null],
+  ["docs / design notes", 28, null],
+  ["Weekly sync", 16, null],
+];
+
+/** 每个标题在每一格里用了多久，加起来正好是时间柱。周、月由每天的小时加出来，和点开那天看到的一样 */
+function mockAppTitles(
+  scope: DetailScope,
+  offset: number,
+  groupId: string,
+  deviceId?: string,
+): AppTitles {
+  const isBrowser = /chrome|firefox|safari|edge/i.test(groupId);
+  const rows = isBrowser
+    ? BROWSER_TITLES
+    : /code|cursor/i.test(groupId)
+      ? EDITOR_TITLES
+      : OTHER_TITLES;
+  const buckets = rows.map(() => new Map<string, number>());
+  const days = scope === "day" ? [offset] : daysOf(scope, offset).filter((o) => o <= 0);
+  for (const day of days) {
+    mockAppBuckets("day", day, groupId, deviceId).forEach((hour, h) => {
+      // 每个小时偏重的窗口不一样，不然每个窗口的图都长得一样
+      const weights = rows.map(([, pct], i) => pct * [0.1, 1, 2.4][(i * 5 + h * 2 - day) % 3]);
+      const total = weights.reduce((sum, w) => sum + w, 0);
+      let left = hour.secs;
+      weights.forEach((w, i) => {
+        const last = i === rows.length - 1;
+        const secs = last ? left : Math.min(left, Math.round((hour.secs * w) / total));
+        left -= secs;
+        const key = scope === "day" ? hour.key : isoDateOffset(day);
+        if (secs > 0) buckets[i].set(key, (buckets[i].get(key) ?? 0) + secs);
+      });
+    });
+  }
+  return {
+    titles: rows
+      .map(([title, , host], i) => ({
+        title,
+        host,
+        secs: [...buckets[i].values()].reduce((sum, s) => sum + s, 0),
+        buckets: [...buckets[i]].map(([key, secs]) => ({ key, secs })),
+      }))
+      .filter((row) => row.secs > 0)
+      .sort((a, b) => b.secs - a.secs),
+    isBrowser,
+  };
 }
 
 function sameIgnoreRule(processName: string, titleKeyword: string | null) {
