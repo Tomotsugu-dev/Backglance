@@ -302,16 +302,25 @@ async function openCloudSync(page, shot, labels) {
     .waitFor({ state: "detached" });
 }
 
-/** 点开「最常用应用」排行第一的应用，等它的应用页里窗口标题列出来。 */
-async function openAppDetail(page, ranking) {
+/**
+ * 在「最常用应用」里点开 shot.detail 这个应用，进到它的应用页，再点中 shot.window 那个窗口或网站，
+ * 等时间图上面写出它。点网站会顺便展开它的页面，网站图标要另外去拿，所以最后等页面静下来。
+ */
+async function openAppDetail(page, shot, ranking) {
   await ranking
     .locator("xpath=ancestor::section[1]")
     .locator("ol > li")
-    .first()
+    .filter({ has: page.getByText(shot.detail, { exact: true }) })
     .locator("button")
     .first()
     .click();
-  await page.locator('main [data-part="card"]:has(nav) li:not(nav li)').first().waitFor();
+  await page
+    .locator('main [data-part="card"]:has(nav) li:not(nav li)')
+    .filter({ hasText: shot.window })
+    .locator("button[aria-pressed]")
+    .click();
+  await page.locator('main [data-part="picked-line"]').getByText(shot.window).waitFor();
+  await settle(page);
 }
 
 /** 打开 shot 要的那一页：先把视图和占比层写进 localStorage，重新载入后应用才会读到。 */
@@ -364,7 +373,7 @@ async function openPage(page, shot, labels, lang) {
   const barsLabel = scope === "today" ? toggle.ariaBars : toggle.ariaDays;
   const viewLabel = shot.view === "bars" ? barsLabel : toggle.ariaPie;
   await page.getByRole("button", { name: viewLabel, exact: true, pressed: true }).waitFor();
-  if (shot.detail) await openAppDetail(page, ranking);
+  if (shot.detail) await openAppDetail(page, shot, ranking);
 }
 
 /**
@@ -502,8 +511,8 @@ export async function shoot(demo, shot, { output, clip }) {
   await page.locator("main").evaluate((element, toEnd) => {
     element.scrollTop = toEnd ? element.scrollHeight : 0;
   }, Boolean(shot.scrollToEnd));
-  // 鼠标移到角落，免得停在某一行上触发悬停效果。详情抽屉占着右边，就移到左下角。
-  await page.mouse.move(shot.detail ? 1 : width - 1, height - 1);
+  // 鼠标移到角落，免得停在某一行上触发悬停效果。
+  await page.mouse.move(width - 1, height - 1);
   // 字体、窗口尺寸及圆环完成布局后再截图。
   await page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
