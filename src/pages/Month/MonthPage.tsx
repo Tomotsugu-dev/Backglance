@@ -8,6 +8,7 @@ import { PeriodLegend } from "../../components/PeriodLegend/PeriodLegend";
 import { EmptyHint } from "../../components/EmptyHint/EmptyHint";
 import { InsightTiles } from "../../components/InsightTiles/InsightTiles";
 import { useMonthCache } from "../../hooks/useMonthCache";
+import { usePickedDay } from "../../hooks/usePickedDay";
 import { useSelectedDayApps } from "../../hooks/useSelectedDayApps";
 import { useClickOutsideBars } from "../../hooks/useClickOutsideBars";
 import { useDeviceFilter } from "../../state/deviceFilter";
@@ -43,32 +44,30 @@ import {
 import type { DaySummary } from "../../api/hindsight";
 import { barMinutes } from "../../lib/segments";
 import { appsInCategories } from "../../utils/appCategoryTime";
-import { dateKey } from "../../utils/insightWindows";
 import styles from "./MonthPage.module.css";
-
-/** 见 WeekPage 同名函数：days[i].date → 相对今天的 dayOffset。 */
-function dayOffsetForDate(date: Date): number {
-  const a = new Date(date);
-  a.setHours(0, 0, 0, 0);
-  const b = new Date();
-  b.setHours(0, 0, 0, 0);
-  return Math.round((a.getTime() - b.getTime()) / 86400000);
-}
 
 export default function MonthPage() {
   const { t, i18n } = useTranslation();
   const { selectedDeviceId } = useDeviceFilter();
   const { offset, delta, transitioning, canGoForward, frameRef, commit, step, jumpToCurrent } =
     usePeriodNavigation();
-  const { get: getMonth } = useMonthCache(offset, selectedDeviceId);
-  const fmtHM = useDurationFormatter();
-
-  const { days, apps } = useMemo(() => getMonth(offset), [getMonth, offset]);
-
+  // 点应用 → 进到它的应用页。在那里换月、换设备、点某一天都不丢掉它
+  const appPage = useAppPage();
+  const pageOpen = appPage.app !== null;
   /** 「时段 / 占比」segmented + drill state（跟 TodayPage 同款，见那边注释；
    *  切月不清 drill——钉着大类翻上/下月对比才是动线）。
    *  view 本页独立记忆并持久化（state/statsView.ts，scope="month"）。 */
   const view = useSyncExternalStore(subscribeStatsView, () => getStatsView("month"));
+  // 点某天 → 高亮 + 筛排行；toggle；offset / device 切换时清
+  const picked = usePickedDay("month", offset, selectedDeviceId, view === "bars" || pageOpen);
+  const selectedIndex = picked.index;
+  // 选着今天时排行每 30 秒重查，合计要跟它同一个钟
+  const month = useMonthCache(offset, selectedDeviceId, pageOpen || picked.dayOffset === 0);
+  const getMonth = month.get;
+  const fmtHM = useDurationFormatter();
+
+  const { days, apps } = useMemo(() => getMonth(offset), [getMonth, offset]);
+
   const [drillId, setDrillId] = useState<string | null>(null);
   /** 占比视图里选中的小类（跟 TodayPage 同款） */
   const [catId, setCatId] = useState<string | null>(null);
@@ -130,24 +129,16 @@ export default function MonthPage() {
   const avgPerCompletedDay =
     completedDays.length > 0 ? Math.round(completedMinutes / completedDays.length) : undefined;
 
-  // 点某天 → 高亮 + 筛排行；toggle；offset / device 切换时清
-  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
-  // 点应用 → 进到它的应用页。在那里换月、换设备、点某一天都不丢掉它
-  const appPage = useAppPage();
   // 鼠标停在哪个应用上（占比视图下圆环和统计卡片突出它）
   const [hoverAppId, setHoverAppId] = useState<string | null>(null);
   // The legend entry under the mouse: the bars fade every other category
   const [legendHighlight, setLegendHighlight] = useState<string | null>(null);
   useEffect(() => {
-    setSelectedIndex(null);
     setHoverAppId(null);
   }, [offset, selectedDeviceId]);
-  const handleDayClick = (i: number) => setSelectedIndex((prev) => (prev === i ? null : i));
-  useClickOutsideBars(selectedIndex !== null, () => setSelectedIndex(null));
+  useClickOutsideBars(selectedIndex !== null, () => picked.pick(null));
 
-  const selectedDay = selectedIndex !== null ? days[selectedIndex] : null;
-  const selectedDayOffset = selectedDay ? dayOffsetForDate(selectedDay.date) : null;
-  const dayApps = useSelectedDayApps(selectedDayOffset, selectedDeviceId);
+  const dayApps = useSelectedDayApps(picked.dayOffset, selectedDeviceId);
 
   const segmentsForRanks = useMemo(
     () => (selectedIndex === null || !days[selectedIndex] ? days : [days[selectedIndex]]),
@@ -172,15 +163,15 @@ export default function MonthPage() {
   const { categoryRanks, appRanks } = usePeriodRankings(segmentsForRanks, appsForRanks, rankLevel);
 
   const selectionLabel =
-    selectedDay !== null
+    picked.date !== null
       ? t("month.selection.label", {
-          month: selectedDay.date.getMonth() + 1,
-          day: selectedDay.date.getDate(),
+          month: picked.date.getMonth() + 1,
+          day: picked.date.getDate(),
           // 月度 30+ 天的密集柱图里光看 6/6 不直观，加星期帮用户判断"这是星期几"。
           // Intl.DateTimeFormat 跟系统 locale 走：zh→"周六" / ja→"土" / en→"Sat"
           weekday: new Intl.DateTimeFormat(i18n.language, {
             weekday: "short",
-          }).format(selectedDay.date),
+          }).format(picked.date),
         })
       : null;
 
@@ -313,7 +304,7 @@ export default function MonthPage() {
                   days={slideDaysList[1]}
                   xLabel={buildXLabel(slideDaysList[1])}
                   selectedIndex={selectedIndex}
-                  onIndexClick={handleDayClick}
+                  onIndexClick={picked.toggle}
                   level={barLevel}
                   highlightedId={legendHighlight}
                 />,
@@ -362,7 +353,8 @@ export default function MonthPage() {
       />
 
       {/* 仅占比视图显示：tile 是饼图的数字摘要（drill 联动 / 主力 / 构成） */}
-      {view === "pie" && (
+      {/* 应用页开着时不画：它的查询会挤掉应用页的，编辑时还会一起收到 Esc */}
+      {view === "pie" && !appPage.app && (
         <InsightTiles
           scope="month"
           offset={offset}
@@ -396,6 +388,7 @@ export default function MonthPage() {
             <ScrollBox maxHeight={280}>
               <RankedList
                 items={displayedAppRanks}
+                opensPage
                 onItemHover={view === "pie" ? (item) => setHoverAppId(item?.id ?? null) : undefined}
                 onItemClick={(item) => {
                   setHoverAppId(null);
@@ -449,19 +442,13 @@ export default function MonthPage() {
               onCurrent={jumpToCurrent}
             />
           }
-          items={appRanks}
-          totalMinutes={scopedMinutes}
-          busiestDay={Math.max(0, ...days.map((d) => barMinutes(d.segments)))}
+          apps={{ items: appRanks, totalMinutes: scopedMinutes }}
+          ready={month.ready && dayApps.ready}
+          failed={month.failed || dayApps.failed}
+          busiest={Math.max(0, ...days.map((d) => barMinutes(d.segments)))}
           // 同 WeekPage：选中了某一天就看那天
-          day={
-            selectedDay && selectedDayOffset !== null && selectionLabel
-              ? { key: dateKey(selectedDay.date), offset: selectedDayOffset, label: selectionLabel }
-              : null
-          }
-          onPickDay={(key) => {
-            const i = days.findIndex((d) => dateKey(d.date) === key);
-            setSelectedIndex(i < 0 ? null : i);
-          }}
+          day={picked.key && selectionLabel ? { key: picked.key, label: selectionLabel } : null}
+          onPickDay={picked.pick}
           onPickApp={appPage.open}
           onClose={appPage.close}
         />

@@ -4,18 +4,22 @@ import type { DetailBucket } from "../../api/hindsight";
 import { formatAxisTick, useDurationFormatter } from "../../utils/duration";
 import { dateKey, parseDateKey, type DateKey, type InsightScope } from "../../utils/insightWindows";
 import { dateText, hourText, weekdayText } from "../InsightTiles/cardText";
-import { barPercent, fullMinutes, isLowChart, isMonthTick } from "./chartScale";
+import { barPercent, fullMinutes, isLowChart, isMonthTick, shownMinutes } from "./chartScale";
 import styles from "./AppTimeChart.module.css";
 
 const HOUR_TICKS = [0, 6, 12, 18, 24];
 
 interface AppTimeChartProps {
   scope: InsightScope;
-  /** 日统计每小时一格，周、月统计每天一格；还没查到时是空的 */
+  /** 日统计每小时一格，周、月统计每天一格 */
   buckets: DetailBucket[];
+  /** 还没查到：格子照画，不写用时 */
+  loading: boolean;
   color: string;
-  /** 这段时间里所有应用合计最多的一天有多少分钟 */
-  busiestDay: number;
+  /** 这段时间里所有应用合计最多的一格（日统计是小时，周、月是天）有多少分钟 */
+  busiest: number;
+  /** 日统计：从选中的某个小时进来时标出那一格，刚才点的数字在这里能找到 */
+  markedHour?: number | null;
   /** 选中的那天；null = 看整段 */
   selectedKey: DateKey | null;
   onSelectDay: (key: DateKey) => void;
@@ -29,14 +33,16 @@ export function AppTimeChart(props: AppTimeChartProps) {
 function Columns({
   scope,
   buckets,
+  loading,
   color,
-  busiestDay,
+  busiest,
+  markedHour = null,
   selectedKey,
   onSelectDay,
 }: AppTimeChartProps) {
   const { t } = useTranslation();
   const fmtHM = useDurationFormatter();
-  const full = fullMinutes(scope, busiestDay);
+  const full = fullMinutes(scope, busiest);
   const byHour = scope === "today";
   const low =
     byHour &&
@@ -45,10 +51,19 @@ function Columns({
       full,
     );
   const today = dateKey(new Date());
+  const whenOf = (key: string) =>
+    byHour ? hourText(parseInt(key, 10)) : `${dateText(t, key)} ${weekdayText(t, key)}`;
+  // 小时柱点不了，读屏时整张图读成一句
+  const summary = byHour
+    ? buckets
+        .filter((b) => b.secs > 0)
+        .map((b) => `${whenOf(b.key)} ${fmtHM(shownMinutes(b.secs))}`)
+        .join(", ")
+    : undefined;
 
   return (
     <div className={styles.columns} data-part="chart" style={{ "--bar": color } as CSSProperties}>
-      <div className={styles.plot}>
+      <div className={styles.plot} role={byHour ? "img" : undefined} aria-label={summary}>
         {[full / 2, full].map((m) => (
           <div key={m} className={styles.grid} style={{ bottom: `${(m / full) * 100}%` }}>
             <span className={styles.yTick}>{formatAxisTick(m)}</span>
@@ -56,11 +71,9 @@ function Columns({
         ))}
         <div className={styles.bars}>
           {buckets.map((b, i) => {
-            const minutes = b.secs > 0 ? Math.max(1, Math.round(b.secs / 60)) : 0;
+            const minutes = shownMinutes(b.secs);
             const height = barPercent(b.secs, full);
-            const when = byHour
-              ? hourText(parseInt(b.key, 10))
-              : `${dateText(t, b.key)} ${weekdayText(t, b.key)}`;
+            const future = !byHour && b.key > today;
             const inner = (
               <>
                 <span
@@ -70,24 +83,27 @@ function Columns({
                 />
                 {low && minutes > 0 && (
                   <span className={styles.value} style={{ bottom: `${height}%` }}>
-                    {t("common.duration.tickMinutes", { count: minutes })}
+                    {formatAxisTick(minutes)}
                   </span>
                 )}
-                {minutes > 0 && (
+                {!loading && !future && (
                   <span
                     className={styles.tip}
-                    style={{ bottom: `${height}%` }}
                     // 靠边的几格，提示往里对齐，免得被卡片切掉
-                    data-align={i < 4 ? "start" : i >= buckets.length - 4 ? "end" : undefined}
+                    data-align={i < 5 ? "start" : i >= buckets.length - 5 ? "end" : undefined}
                   >
-                    {when} · {fmtHM(minutes)}
+                    {whenOf(b.key)} · {fmtHM(minutes)}
                   </span>
                 )}
               </>
             );
             if (byHour) {
               return (
-                <div key={b.key} className={styles.column}>
+                <div
+                  key={b.key}
+                  className={styles.column}
+                  data-marked={String(markedHour) === b.key || undefined}
+                >
                   {inner}
                 </div>
               );
@@ -97,9 +113,9 @@ function Columns({
                 key={b.key}
                 type="button"
                 className={styles.column}
-                disabled={b.key > today}
+                disabled={future}
                 aria-pressed={selectedKey === b.key}
-                aria-label={`${when} ${fmtHM(minutes)}`}
+                aria-label={`${whenOf(b.key)} ${fmtHM(minutes)}`}
                 data-dimmed={(selectedKey !== null && selectedKey !== b.key) || undefined}
                 onClick={() => onSelectDay(b.key)}
               >
@@ -133,10 +149,17 @@ function Columns({
   );
 }
 
-function WeekRows({ buckets, color, busiestDay, selectedKey, onSelectDay }: AppTimeChartProps) {
+function WeekRows({
+  buckets,
+  loading,
+  color,
+  busiest,
+  selectedKey,
+  onSelectDay,
+}: AppTimeChartProps) {
   const { t } = useTranslation();
   const fmtHM = useDurationFormatter();
-  const full = fullMinutes("week", busiestDay);
+  const full = fullMinutes("week", busiest);
   const today = dateKey(new Date());
 
   return (
@@ -163,7 +186,7 @@ function WeekRows({ buckets, color, busiestDay, selectedKey, onSelectDay }: AppT
               <span className={styles.fill} style={{ width: `${barPercent(b.secs, full)}%` }} />
             </span>
             <span className={styles.dayTotal}>
-              {b.secs > 0 ? fmtHM(Math.max(1, Math.round(b.secs / 60))) : "—"}
+              {loading ? "" : b.secs > 0 ? fmtHM(shownMinutes(b.secs)) : "—"}
             </span>
           </button>
         );

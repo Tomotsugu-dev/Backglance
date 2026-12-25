@@ -4,28 +4,23 @@
   --list-width: calc(184px * var(--font-scale));
   /* 用时那一列，时间图和窗口列表共用，数字右边对齐 */
   --time-width: calc(80px * var(--font-scale));
-  --row-bar: 96px;
+  /* 跟着窗口慢慢变长，多出来的宽度大半留给标题 */
+  --row-bar: clamp(96px, 20vw - 96px, 220px);
 
   box-sizing: border-box;
   height: 100%;
   min-height: calc(480px * var(--size-density, var(--density)));
-  padding: calc(32px * var(--density)) calc(32px * var(--density)) calc(24px * var(--density));
+  /* 上边至少留出 36px：那是窗口的拖动条，盖在上面的按钮点不到。紧凑模式也不能缩进去 */
+  padding: max(36px, calc(32px * var(--density))) calc(32px * var(--density))
+    calc(24px * var(--density));
   display: flex;
   flex-direction: column;
-  gap: calc(20px * var(--density));
-  animation: appear 140ms var(--ease-out);
+  gap: calc(16px * var(--density));
 }
 
 @media (min-width: 1200px) {
   .page {
     --list-width: calc(220px * var(--font-scale));
-    --row-bar: 300px;
-  }
-}
-
-@keyframes appear {
-  from {
-    opacity: 0;
   }
 }
 
@@ -166,6 +161,12 @@
   color: var(--text-regular);
 }
 
+/* 手上的还是上一段时间的用时，新的正在查：数字变淡，不让人当真 */
+.apps[data-stale] .appsHead span,
+.apps[data-stale] .appTime {
+  opacity: 0.35;
+}
+
 /* —— 右：这个应用 —— */
 .detail {
   flex: 1;
@@ -241,22 +242,18 @@
   font-variant-numeric: tabular-nums;
 }
 
-.empty {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: calc(12px * var(--density));
+/* 查询中、没有标题时，窗口列表那里的一句话 */
+.note {
+  margin: 0;
   padding: calc(8px * var(--density)) var(--pad);
   font-size: calc(var(--font-size-body) * var(--font-scale));
   color: var(--text-muted);
 }
 
-.empty p {
-  margin: 0;
-}
-
-.empty button {
+/* 选了某天时的「看整周」。放在时间图上面，窗口列表往下滚它也还在 */
+.whole {
   flex-shrink: 0;
+  margin-left: auto;
   padding: 0;
   border: 0;
   background: transparent;
@@ -273,10 +270,4 @@
   border-top: 1px solid var(--border-default);
   border-radius: 0;
   box-shadow: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .page {
-    animation: none;
-  }
 }

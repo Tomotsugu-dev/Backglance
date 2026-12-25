@@ -38,6 +38,7 @@ import {
   useSuperCategoryBreakdown,
   catMinutesFromSegments,
 } from "../../hooks/useSuperCategoryBreakdown";
+import { barMinutes } from "../../lib/segments";
 import { useDurationFormatter } from "../../utils/duration";
 import { withViewTransition } from "../../utils/viewTransition";
 import { appsInCategories } from "../../utils/appCategoryTime";
@@ -64,7 +65,13 @@ export default function TodayPage() {
   const { selectedDeviceId } = useDeviceFilter();
   const { offset, delta, transitioning, canGoForward, frameRef, commit, step, jumpToCurrent } =
     usePeriodNavigation();
-  const { get: getDay } = useDayCache(offset, selectedDeviceId);
+  // 点应用 → 进到它的应用页。在那里换日期、换设备都不丢掉它
+  const appPage = useAppPage();
+  const {
+    get: getDay,
+    ready: dayReady,
+    failed: dayFailed,
+  } = useDayCache(offset, selectedDeviceId, appPage.app !== null);
   const { settings } = useSettings();
   const fmtHM = useDurationFormatter();
 
@@ -109,8 +116,6 @@ export default function TodayPage() {
   // 点柱子→选中那个小时；再点同一柱子取消（toggle）。
   // offset / device 切换时自动清，避免上一段选择跨日生效。
   const [selectedHour, setSelectedHour] = useState<number | null>(null);
-  // 点应用 → 进到它的应用页。在那里换日期、换设备都不丢掉它
-  const appPage = useAppPage();
   // 鼠标停在哪个应用上（占比视图下圆环和统计卡片突出它）
   const [hoverAppId, setHoverAppId] = useState<string | null>(null);
   // The legend entry under the mouse: the bars fade every other category
@@ -358,7 +363,8 @@ export default function TodayPage() {
       />
 
       {/* 仅占比视图显示：tile 是饼图的数字摘要（drill 联动 / 主力 / 构成） */}
-      {view === "pie" && (
+      {/* 应用页开着时不画：它的查询会挤掉应用页的，编辑时还会一起收到 Esc */}
+      {view === "pie" && !appPage.app && (
         <InsightTiles
           scope="today"
           offset={offset}
@@ -396,6 +402,7 @@ export default function TodayPage() {
             <ScrollBox maxHeight={280}>
               <RankedList
                 items={displayedAppRanks}
+                opensPage
                 onItemHover={view === "pie" ? (item) => setHoverAppId(item?.id ?? null) : undefined}
                 onItemClick={(item) => {
                   setHoverAppId(null);
@@ -450,8 +457,11 @@ export default function TodayPage() {
               onCurrent={jumpToCurrent}
             />
           }
-          items={dayAppRanks}
-          totalMinutes={totalMinutes}
+          apps={{ items: dayAppRanks, totalMinutes }}
+          ready={dayReady}
+          failed={dayFailed}
+          busiest={Math.max(0, ...hours.map((h) => barMinutes(h.segments)))}
+          markedHour={selectedHour}
           onPickApp={appPage.open}
           onClose={appPage.close}
         />

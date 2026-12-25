@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import type { CategoryTime } from "../../api/hindsight";
 import { useTranslation } from "react-i18next";
 import { useAutoAnimate } from "@formkit/auto-animate/react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp } from "lucide-react";
 import styles from "./RankedList.module.css";
 
 export interface RankedItem {
@@ -40,6 +40,8 @@ interface RankedListProps {
   selectedId?: string | null;
   /** 鼠标移入 / 键盘聚焦某行时传这一行，移出时传 null；只对可点的列表有效 */
   onItemHover?: (item: RankedItem | null) => void;
+  /** 点一行会进到另一页：行尾加一个「›」 */
+  opensPage?: boolean;
 }
 
 export function RankedList({
@@ -49,6 +51,7 @@ export function RankedList({
   onItemClick,
   selectedId,
   onItemHover,
+  opensPage = false,
 }: RankedListProps) {
   const { t } = useTranslation();
   const denom = totalMinutes ?? Math.max(...items.map((i) => i.minutes), 1);
@@ -99,6 +102,9 @@ export function RankedList({
               />
             </div>
             <span className={styles.time}>{fmtTime(item.minutes)}</span>
+            {opensPage && (
+              <ChevronRight size={12} strokeWidth={2} className={styles.opens} aria-hidden />
+            )}
           </>
         );
         // 排行行可点（仅 app 排行传 onItemClick）：用原生 button 包在 li 里——
@@ -112,7 +118,13 @@ export function RankedList({
               onClick={() => onItemClick(item)}
               onMouseEnter={onItemHover && (() => onItemHover(item))}
               onMouseLeave={onItemHover && (() => onItemHover(null))}
-              onFocus={onItemHover && (() => onItemHover(item))}
+              // restoring：从应用页回来时，useAppPage 把焦点放回这一行
+              onFocus={
+                onItemHover &&
+                ((e) => {
+                  if (e.currentTarget.dataset.restoring === undefined) onItemHover(item);
+                })
+              }
               onBlur={onItemHover && (() => onItemHover(null))}
               aria-pressed={selectedId === undefined ? undefined : item.id === selectedId}
             >

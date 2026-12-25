@@ -15,6 +15,7 @@ import { stripAppSuffix } from "../../utils/windowTitle";
 import { logError } from "../../lib/logger";
 import { api, type AppGroup, type TitleUsage } from "../../api/hindsight";
 import { useSettings } from "../../state/settings";
+import { usageChanged } from "../../state/usageVersion";
 import { IconButton } from "../Button/IconButton";
 import { ChartOffIcon } from "../icons/ChartOffIcon";
 import { SiteIcon } from "../SiteIcon/SiteIcon";
@@ -24,10 +25,17 @@ import { splitTitle } from "./splitTitle";
 import drawerStyles from "./AppDetailDrawer.module.css";
 import pageStyles from "./WindowTitlesPage.module.css";
 
-/** 标题放不下时才在悬停时显示全文 */
+/** 标题放不下时才在悬停时显示全文；上面露不出来就放到这一行下面，免得被滚动区切掉 */
 function markCut(e: MouseEvent<HTMLElement>): void {
-  const name = e.currentTarget.firstElementChild;
-  if (name) e.currentTarget.toggleAttribute("data-cut", name.scrollWidth > name.clientWidth);
+  const row = e.currentTarget;
+  const [name, full] = row.children;
+  if (!name || name.scrollWidth <= name.clientWidth) {
+    delete row.dataset.cut;
+    return;
+  }
+  const top = row.closest("[data-scroll-box]")?.getBoundingClientRect().top ?? 0;
+  const fits = row.getBoundingClientRect().top - full.getBoundingClientRect().height - 4 >= top;
+  row.dataset.cut = fits ? "above" : "below";
 }
 
 /** 「未识别网站」组的展开状态 key（域名里不可能出现 NUL，不会撞） */
@@ -58,8 +66,6 @@ interface WindowTitlesProps {
   className?: string;
   /** `page` = 应用页的样子：通栏的行、标题里的项目名用灰字、收起的网站后面带一条看得最多的页面 */
   look?: "drawer" | "page";
-  /** 应用页的小标题右边放什么，比如选中的那天 */
-  headExtra?: ReactNode;
 }
 
 /**
@@ -74,7 +80,6 @@ export function WindowTitles({
   showBars = true,
   className,
   look = "drawer",
-  headExtra,
 }: WindowTitlesProps) {
   const onPage = look === "page";
   const styles = onPage ? pageStyles : drawerStyles;
@@ -139,6 +144,7 @@ export function WindowTitles({
           window.clearTimeout(noticeTimer.current);
         }
         noticeTimer.current = window.setTimeout(() => setIgnoreNotice(null), 8000);
+        usageChanged();
       } catch (e) {
         logError("appDetail.ignore", e);
       } finally {
@@ -162,6 +168,7 @@ export function WindowTitles({
         return next;
       });
       setIgnoreNotice(null);
+      usageChanged();
     } catch (e) {
       logError("appDetail.ignoreUndo", e);
     } finally {
@@ -279,10 +286,11 @@ export function WindowTitles({
       </button>
     );
 
-  // 页面行：纯标题列表与「按网站」分组共用同一套行（含忽略按钮）
-  const renderPageRow = (row: { title: string; secs: number }, max: number, key: string) => (
+  // 页面行：纯标题列表与「按网站」分组共用同一套行（含忽略按钮）。
+  // key 用标题（同一组里已经合并过，不会重复）：用时每 30 秒会变，按名次的话按钮会换成别的窗口的
+  const renderPageRow = (row: { title: string; secs: number }, max: number) => (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
-    <li key={key} className={styles.titleRow} onMouseEnter={onPage ? markCut : undefined}>
+    <li key={row.title} className={styles.titleRow} onMouseEnter={onPage ? markCut : undefined}>
       <span
         className={styles.titleName}
         title={onPage ? undefined : row.title || t("appDetail.untitled")}
@@ -300,7 +308,10 @@ export function WindowTitles({
         <IconButton
           size="sm"
           icon={ChartOffIcon}
-          label={t("appDetail.ignore.button")}
+          // 每一行都有这个按钮，读屏时要听得出是哪个窗口
+          label={
+            onPage ? `${t("appDetail.ignore.button")} · ${row.title}` : t("appDetail.ignore.button")
+          }
           className={styles.ignoreBtn}
           disabled={ignoreBusy}
           onClick={() => void ignoreTitle(row.title)}
@@ -328,8 +339,7 @@ export function WindowTitles({
       )}
       {onPage && (
         <header className={styles.head}>
-          <h2>{t(hasHost ? "appDetail.sites.title" : "appDetail.windows")}</h2>
-          {headExtra}
+          <h2>{t(hasHost ? "appDetail.websites" : "appDetail.windows")}</h2>
         </header>
       )}
       {hasHost ? (
@@ -375,9 +385,7 @@ export function WindowTitles({
                   {isOpen && (
                     <>
                       <ul className={styles.pageList}>
-                        {cut(g.pages, allPages).map((p, i) =>
-                          renderPageRow(p, pageMax, `${key}:${i}`),
-                        )}
+                        {cut(g.pages, allPages).map((p) => renderPageRow(p, pageMax))}
                       </ul>
                       {moreToggle(g.pages.length, allPages, () => toggleAllPages(key))}
                     </>
@@ -397,7 +405,7 @@ export function WindowTitles({
             </p>
           )}
           <ul className={styles.titleList}>
-            {cut(byTitle, showAll).map((row, i) => renderPageRow(row, titleMax, String(i)))}
+            {cut(byTitle, showAll).map((row) => renderPageRow(row, titleMax))}
           </ul>
           {moreToggle(byTitle.length, showAll, () => setShowAll((v) => !v))}
         </>

@@ -8,6 +8,7 @@ import { PeriodLegend } from "../../components/PeriodLegend/PeriodLegend";
 import { EmptyHint } from "../../components/EmptyHint/EmptyHint";
 import { InsightTiles } from "../../components/InsightTiles/InsightTiles";
 import { useWeekCache } from "../../hooks/useWeekCache";
+import { usePickedDay } from "../../hooks/usePickedDay";
 import { useSelectedDayApps } from "../../hooks/useSelectedDayApps";
 import { useClickOutsideBars } from "../../hooks/useClickOutsideBars";
 import { useDeviceFilter } from "../../state/deviceFilter";
@@ -43,33 +44,30 @@ import {
 import type { DaySummary } from "../../api/hindsight";
 import { barMinutes } from "../../lib/segments";
 import { appsInCategories } from "../../utils/appCategoryTime";
-import { dateKey } from "../../utils/insightWindows";
 import styles from "./WeekPage.module.css";
-
-/** 把 days[i].date 折算成相对今天的 dayOffset（0=今天，-1=昨天）。
- *  用 startOfDay 做差，避免时区/夏令时错位一格。 */
-function dayOffsetForDate(date: Date): number {
-  const a = new Date(date);
-  a.setHours(0, 0, 0, 0);
-  const b = new Date();
-  b.setHours(0, 0, 0, 0);
-  return Math.round((a.getTime() - b.getTime()) / 86400000);
-}
 
 export default function WeekPage() {
   const { t } = useTranslation();
   const { selectedDeviceId } = useDeviceFilter();
   const { offset, delta, transitioning, canGoForward, frameRef, commit, step, jumpToCurrent } =
     usePeriodNavigation();
-  const { get: getWeek } = useWeekCache(offset, selectedDeviceId);
-  const fmtHM = useDurationFormatter();
-
-  const { days, apps } = useMemo(() => getWeek(offset), [getWeek, offset]);
-
+  // 点应用 → 进到它的应用页。在那里换周、换设备、点某一天都不丢掉它
+  const appPage = useAppPage();
+  const pageOpen = appPage.app !== null;
   /** 「时段 / 占比」segmented + drill state（跟 TodayPage 同款，见那边注释；
    *  切周不清 drill——钉着大类翻上/下周对比才是动线）。
    *  view 本页独立记忆并持久化（state/statsView.ts，scope="week"）。 */
   const view = useSyncExternalStore(subscribeStatsView, () => getStatsView("week"));
+  // 点某天 → 高亮这一天，其它淡化；toggle；换周、换设备时清
+  const picked = usePickedDay("week", offset, selectedDeviceId, view === "bars" || pageOpen);
+  const selectedIndex = picked.index;
+  // 选着今天时排行每 30 秒重查，合计要跟它同一个钟
+  const week = useWeekCache(offset, selectedDeviceId, pageOpen || picked.dayOffset === 0);
+  const getWeek = week.get;
+  const fmtHM = useDurationFormatter();
+
+  const { days, apps } = useMemo(() => getWeek(offset), [getWeek, offset]);
+
   const [drillId, setDrillId] = useState<string | null>(null);
   /** 占比视图里选中的小类（跟 TodayPage 同款） */
   const [catId, setCatId] = useState<string | null>(null);
@@ -135,24 +133,16 @@ export default function WeekPage() {
   const avgPerCompletedDay =
     completedDays.length > 0 ? Math.round(completedMinutes / completedDays.length) : undefined;
 
-  // 点某天 → 该 day index 高亮，其它淡化；toggle
-  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
-  // 点应用 → 进到它的应用页。在那里换周、换设备、点某一天都不丢掉它
-  const appPage = useAppPage();
   // 鼠标停在哪个应用上（占比视图下圆环和统计卡片突出它）
   const [hoverAppId, setHoverAppId] = useState<string | null>(null);
   // The legend entry under the mouse: the bars fade every other category
   const [legendHighlight, setLegendHighlight] = useState<string | null>(null);
   useEffect(() => {
-    setSelectedIndex(null);
     setHoverAppId(null);
   }, [offset, selectedDeviceId]);
-  const handleDayClick = (i: number) => setSelectedIndex((prev) => (prev === i ? null : i));
-  useClickOutsideBars(selectedIndex !== null, () => setSelectedIndex(null));
+  useClickOutsideBars(selectedIndex !== null, () => picked.pick(null));
 
-  const selectedDay = selectedIndex !== null ? days[selectedIndex] : null;
-  const selectedDayOffset = selectedDay ? dayOffsetForDate(selectedDay.date) : null;
-  const dayApps = useSelectedDayApps(selectedDayOffset, selectedDeviceId);
+  const dayApps = useSelectedDayApps(picked.dayOffset, selectedDeviceId);
 
   const segmentsForRanks = useMemo(
     () => (selectedIndex === null || !days[selectedIndex] ? days : [days[selectedIndex]]),
@@ -187,10 +177,10 @@ export default function WeekPage() {
   const nextBreakdown = useSuperCategoryBreakdown(nextCatMinutes);
 
   const selectionLabel =
-    selectedDay !== null
+    picked.date !== null
       ? t("week.selection.label", {
-          month: selectedDay.date.getMonth() + 1,
-          day: selectedDay.date.getDate(),
+          month: picked.date.getMonth() + 1,
+          day: picked.date.getDate(),
         })
       : null;
 
@@ -294,7 +284,7 @@ export default function WeekPage() {
                   key="current"
                   days={days}
                   selectedIndex={selectedIndex}
-                  onIndexClick={handleDayClick}
+                  onIndexClick={picked.toggle}
                   level={barLevel}
                   highlightedId={legendHighlight}
                 />,
@@ -338,7 +328,8 @@ export default function WeekPage() {
       />
 
       {/* 仅占比视图显示：tile 是饼图的数字摘要（drill 联动 / 主力 / 构成） */}
-      {view === "pie" && (
+      {/* 应用页开着时不画：它的查询会挤掉应用页的，编辑时还会一起收到 Esc */}
+      {view === "pie" && !appPage.app && (
         <InsightTiles
           scope="week"
           offset={offset}
@@ -372,6 +363,7 @@ export default function WeekPage() {
             <ScrollBox maxHeight={280}>
               <RankedList
                 items={displayedAppRanks}
+                opensPage
                 onItemHover={view === "pie" ? (item) => setHoverAppId(item?.id ?? null) : undefined}
                 onItemClick={(item) => {
                   setHoverAppId(null);
@@ -425,19 +417,13 @@ export default function WeekPage() {
               onCurrent={jumpToCurrent}
             />
           }
-          items={appRanks}
-          totalMinutes={scopedMinutes}
-          busiestDay={Math.max(0, ...days.map((d) => barMinutes(d.segments)))}
+          apps={{ items: appRanks, totalMinutes: scopedMinutes }}
+          ready={week.ready && dayApps.ready}
+          failed={week.failed || dayApps.failed}
+          busiest={Math.max(0, ...days.map((d) => barMinutes(d.segments)))}
           // 进来之前就选中了某一天的话，直接看那天
-          day={
-            selectedDay && selectedDayOffset !== null && selectionLabel
-              ? { key: dateKey(selectedDay.date), offset: selectedDayOffset, label: selectionLabel }
-              : null
-          }
-          onPickDay={(key) => {
-            const i = days.findIndex((d) => dateKey(d.date) === key);
-            setSelectedIndex(i < 0 ? null : i);
-          }}
+          day={picked.key && selectionLabel ? { key: picked.key, label: selectionLabel } : null}
+          onPickDay={picked.pick}
           onPickApp={appPage.open}
           onClose={appPage.close}
         />

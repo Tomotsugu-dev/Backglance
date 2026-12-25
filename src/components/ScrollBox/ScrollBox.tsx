@@ -63,6 +63,7 @@ export function ScrollBox({
     <div
       ref={ref}
       className={cls}
+      data-scroll-box
       style={
         {
           ...(fill || maxHeight === undefined

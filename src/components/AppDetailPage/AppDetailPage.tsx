@@ -1,10 +1,12 @@
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft } from "lucide-react";
-import { useAppBuckets, useAppTitles } from "../../hooks/useAppDetail";
+import { forgetAppQueries } from "../../hooks/insightQueries";
+import { forgetAppDetails, useAppBuckets, useAppTitles } from "../../hooks/useAppDetail";
 import { useInsightData, type InsightFocus } from "../../hooks/useInsightData";
+import { refreshLive } from "../../state/liveClock";
 import type { CardId } from "../../utils/insightCards";
-import type { DateKey, InsightScope } from "../../utils/insightWindows";
+import { dateKey, daysBetween, type DateKey, type InsightScope } from "../../utils/insightWindows";
 import { useDurationFormatter } from "../../utils/duration";
 import type { AppDetailTarget } from "../AppDetailDrawer/AppDetailDrawer";
 import { WindowTitles } from "../AppDetailDrawer/WindowTitles";
@@ -15,6 +17,7 @@ import type { RankedItem } from "../RankedList/RankedList";
 import { ScrollBox } from "../ScrollBox/ScrollBox";
 import { AppList } from "./AppList";
 import { AppTimeChart } from "./AppTimeChart";
+import { emptyBuckets, shownMinutes } from "./chartScale";
 import styles from "./AppDetailPage.module.css";
 
 /** 窗口标题先列这么多行，其余折叠；看一个月时标题能有上千条 */
@@ -24,10 +27,14 @@ const VS_PREV: readonly CardId[] = ["vsPrev"];
 /** 周、月里选中的那一天 */
 export interface PickedDay {
   key: DateKey;
-  /** 离今天几天，0 = 今天 */
-  offset: number;
   /** 界面上怎么写这一天 */
   label: string;
+}
+
+/** 这段时间（选了某天就是那天）的应用排行和合计 */
+export interface PeriodApps {
+  items: RankedItem[];
+  totalMinutes: number;
 }
 
 interface AppDetailPageProps {
@@ -41,11 +48,14 @@ interface AppDetailPageProps {
   period: string;
   /** 换日期的三个按钮 */
   periodNav: ReactNode;
-  /** 这段时间（选了某天就是那天）的应用排行和合计 */
-  items: RankedItem[];
-  totalMinutes: number;
-  /** 这段时间里所有应用合计最多的一天有多少分钟；日统计用不到 */
-  busiestDay?: number;
+  apps: PeriodApps;
+  /** `apps` 就是现在这段时间的；false = 还没查到，手上的是空的或上一段时间的 */
+  ready: boolean;
+  /** `apps` 没查到，而且是因为查询出错了 */
+  failed: boolean;
+  /** 这段时间里所有应用合计最多的一格（日统计是小时，周、月是天）有多少分钟 */
+  busiest: number;
+  markedHour?: number | null;
   day?: PickedDay | null;
   /** null = 回到整段 */
   onPickDay?: (key: DateKey | null) => void;
@@ -56,6 +66,20 @@ interface AppDetailPageProps {
 /** 有菜单或对话框开着时，Esc 归它们用 */
 function escTaken(): boolean {
   return document.querySelector('[aria-haspopup][aria-expanded="true"], [role="dialog"]') !== null;
+}
+
+/** 没查到新的之前，先留着上一次查到的。`stale` = 手上的是上一段时间的 */
+function useLastReady<T>(
+  value: T,
+  ready: boolean,
+  key: string,
+): { value: T | null; stale: boolean } {
+  const last = useRef<{ key: string; value: T } | null>(null);
+  useEffect(() => {
+    if (ready) last.current = { key, value };
+  }, [ready, key, value]);
+  if (ready) return { value, stale: false };
+  return { value: last.current?.value ?? null, stale: last.current?.key !== key };
 }
 
 /**
@@ -71,9 +95,11 @@ export function AppDetailPage({
   from,
   period,
   periodNav,
-  items,
-  totalMinutes,
-  busiestDay = 0,
+  apps,
+  ready,
+  failed,
+  busiest,
+  markedHour = null,
   day = null,
   onPickDay,
   onPickApp,
@@ -84,43 +110,65 @@ export function AppDetailPage({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented && !escTaken()) onClose();
+      if (e.key !== "Escape" || e.defaultPrevented || escTaken()) return;
+      e.preventDefault();
+      onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  // 换到没用过这个应用的日期时，名单末尾仍然留着它
-  const listed = items.find((i) => i.id === app.groupId);
-  const shown = useMemo<RankedItem[]>(
-    () =>
-      listed
-        ? items
-        : [
-            ...items,
-            {
-              id: app.groupId,
-              name: app.name,
-              subtitle: app.categoryLabel,
-              color: app.color,
-              minutes: 0,
-              iconProcess: app.iconProcess,
-            },
-          ],
-    [items, listed, app],
-  );
-  const minutes = listed?.minutes ?? 0;
-  const color = listed?.color ?? app.color;
-  const category = listed?.subtitle ?? app.categoryLabel;
+  // 每次打开都重新查：关着的时候可能又用了一会儿，也可能刚从别的设备同步过。
+  // 必须写在下面几个查询的前面，effect 按先后执行
+  useEffect(() => {
+    forgetAppDetails();
+    forgetAppQueries();
+  }, []);
+  // 换应用、选某天时，新的那部分是现查的；别的也一起重查，几处数字才是同一刻的
+  useEffect(() => refreshLive(), [app.groupId, day?.key]);
 
+  // 离今天几天在这里现算：过零点时这一页可能比统计页先知道，用它传来的就会查成另一天
+  const dayOffset = day ? daysBetween(dateKey(new Date()), day.key) : null;
   const chartScope = scope === "today" ? "day" : scope;
-  const { value: buckets } = useAppBuckets(chartScope, offset, app.groupId, deviceId);
-  const { value: titles } = useAppTitles(
+  const bars = useAppBuckets(chartScope, offset, app.groupId, deviceId);
+  const loaded = bars.value;
+  const buckets = loaded ?? emptyBuckets(scope, offset, new Date());
+  const { value: titles, failed: titlesFailed } = useAppTitles(
     day ? "day" : chartScope,
-    day ? day.offset : offset,
+    dayOffset ?? offset,
     app.groupId,
     deviceId,
   );
+  // 所有应用的合计比柱子晚回来时，先拿这个应用最高的一格当尺子，免得每条都顶满
+  const tallest = Math.max(busiest, ...buckets.map((b) => b.secs / 60));
+
+  const periodKey = `${scope}|${offset}|${day?.key ?? ""}|${deviceId ?? ""}`;
+  const { value: known, stale } = useLastReady(apps, ready, periodKey);
+  const listed = stale ? undefined : known?.items.find((i) => i.id === app.groupId);
+  // 用时少于半分钟的应用不在排行里，但柱子里有它：排行里没有时按柱子算，几处数字才一样
+  const usedSecs =
+    loaded === null
+      ? null
+      : loaded.reduce((sum, b) => (day && b.key !== day.key ? sum : sum + b.secs), 0);
+  const minutes = listed?.minutes ?? (usedSecs === null ? null : shownMinutes(usedSecs));
+  const unused = minutes === 0 && ready;
+  const color = listed?.color ?? app.color;
+  const category = listed?.subtitle ?? app.categoryLabel;
+
+  // 换到没用过这个应用的日期时，名单末尾仍然留着它
+  const items = useMemo<RankedItem[]>(() => {
+    const all = known?.items ?? [];
+    if (all.some((i) => i.id === app.groupId)) return all;
+    const self: RankedItem = {
+      id: app.groupId,
+      name: app.name,
+      subtitle: app.categoryLabel,
+      color: app.color,
+      minutes: minutes ?? 0,
+      iconProcess: app.iconProcess,
+    };
+    return [...all, self];
+  }, [known, app, minutes]);
 
   // 选了某天就拿那天和它前一天比
   const focus: InsightFocus = {
@@ -131,15 +179,17 @@ export function AppDetailPage({
   const compareScope = day ? "today" : scope;
   const { windows, values, now } = useInsightData({
     scope: compareScope,
-    offset: day ? day.offset : offset,
+    offset: dayOffset ?? offset,
     mode: "same",
     cards: VS_PREV,
     focus,
+    onLiveClock: true,
   });
   const vsPrev = values.vsPrev;
+  // 上一期一点没用过时，差值就是合计本身，再写一遍没有意义
   const versus =
-    minutes > 0 && vsPrev?.kind === "delta"
-      ? t("appDetail.versus", {
+    minutes && vsPrev?.kind === "delta" && vsPrev.minutes !== 0 && vsPrev.minutes < minutes
+      ? t(vsPrev.minutes > 0 ? "appDetail.versusMore" : "appDetail.versusLess", {
           label: cardLabel(
             t,
             "vsPrev",
@@ -147,14 +197,15 @@ export function AppDetailPage({
             vsPrev,
             fmtHM,
           ),
-          delta:
-            vsPrev.minutes === 0
-              ? t("components.insightCards.flat")
-              : `${vsPrev.minutes > 0 ? "+" : "−"}${fmtHM(Math.abs(vsPrev.minutes))}`,
+          delta: fmtHM(Math.abs(vsPrev.minutes)),
         })
       : null;
 
-  const hasTitles = titles !== null && titles.titles.some((r) => r.title !== "" || r.host !== null);
+  // 忽略掉最后一个窗口后列表会空，但「撤销」还在里面，所以这一段时间里有过标题就一直留着
+  const listKey = `${app.groupId}|${periodKey}`;
+  const titledKey = useRef<string | null>(null);
+  if (titles?.titles.some((r) => r.title !== "" || r.host !== null)) titledKey.current = listKey;
+  const hasTitles = titledKey.current === listKey;
 
   return (
     // data-keeps-bar-selection：周、月里选中的那天在这一页里一直有效，点别处不清掉
@@ -176,9 +227,13 @@ export function AppDetailPage({
 
       <section className={styles.card} data-part="card">
         <AppList
-          items={shown}
-          totalMinutes={totalMinutes}
+          items={items}
+          title={day?.label ?? t("appDetail.apps")}
+          // 只用了几十秒的一天，合计四舍五入是 0，下面却写着 1 分钟
+          totalMinutes={known && Math.max(known.totalMinutes, stale ? 0 : (minutes ?? 0))}
+          stale={stale}
           currentId={app.groupId}
+          periodKey={periodKey}
           onPick={onPickApp}
         />
 
@@ -194,55 +249,55 @@ export function AppDetailPage({
               )}
             </div>
             <div className={styles.totalRow}>
-              <span className={styles.total}>{fmtHM(minutes)}</span>
+              <span className={styles.total}>{minutes === null ? "—" : fmtHM(minutes)}</span>
               <span className={styles.versus}>
-                {[day?.label, versus].filter(Boolean).join(" · ")}
+                {[day?.label, unused ? t("appDetail.notUsed") : versus].filter(Boolean).join(" · ")}
               </span>
+              {day && (
+                <button type="button" className={styles.whole} onClick={() => onPickDay?.(null)}>
+                  {t(scope === "week" ? "appDetail.wholeWeek" : "appDetail.wholeMonth")}
+                </button>
+              )}
             </div>
           </div>
 
           <AppTimeChart
             scope={scope}
-            buckets={buckets ?? []}
+            buckets={buckets}
+            loading={loaded === null}
             color={color}
-            busiestDay={busiestDay}
+            busiest={tallest}
+            markedHour={markedHour}
             selectedKey={day?.key ?? null}
             onSelectDay={(key) => onPickDay?.(key === day?.key ? null : key)}
           />
 
           <ScrollBox
             // 换应用、换范围时从头看起
-            key={`${app.groupId}|${scope}|${offset}|${day?.key ?? ""}|${deviceId ?? ""}`}
+            key={listKey}
             fill
           >
-            {titles === null ? null : hasTitles ? (
-              <WindowTitles
-                app={{ ...app, color }}
-                titles={titles.titles}
-                isBrowser={titles.isBrowser}
-                limit={TITLE_LIMIT}
-                look="page"
-                headExtra={
-                  day && (
-                    <>
-                      <span>{day.label}</span>
-                      <button type="button" onClick={() => onPickDay?.(null)}>
-                        {t(scope === "week" ? "appDetail.wholeWeek" : "appDetail.wholeMonth")}
-                      </button>
-                    </>
-                  )
-                }
-              />
-            ) : (
-              <div className={styles.empty}>
-                <p>{t(minutes > 0 ? "appDetail.noTitles" : "appDetail.notUsed")}</p>
-                {day && (
-                  <button type="button" onClick={() => onPickDay?.(null)}>
-                    {t(scope === "week" ? "appDetail.wholeWeek" : "appDetail.wholeMonth")}
-                  </button>
-                )}
-              </div>
-            )}
+            {/* 一直有这一层：ScrollBox 看着它的高度，标题查到以后才知道下面还能滚 */}
+            <div>
+              {(titlesFailed || bars.failed || failed) && (
+                <p className={styles.note} role="status">
+                  {t("appDetail.failed")}
+                </p>
+              )}
+              {titles === null ? (
+                !titlesFailed && <p className={styles.note}>{t("appDetail.loading")}</p>
+              ) : hasTitles ? (
+                <WindowTitles
+                  app={{ ...app, color }}
+                  titles={titles.titles}
+                  isBrowser={titles.isBrowser}
+                  limit={TITLE_LIMIT}
+                  look="page"
+                />
+              ) : unused || minutes === null ? null : (
+                <p className={styles.note}>{t("appDetail.noTitles")}</p>
+              )}
+            </div>
           </ScrollBox>
         </div>
       </section>

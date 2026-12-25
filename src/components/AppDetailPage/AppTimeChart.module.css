@@ -1,4 +1,4 @@
-/* 日、周、月同高，换范围时下面的窗口列表不跳。--pad、--time-width 由应用页给。 */
+/* --pad、--time-width 由应用页给 */
 
 /* —— 日、月：竖着的柱子 —— */
 .columns {
@@ -55,6 +55,17 @@ button.column:not(:disabled) {
   cursor: pointer;
 }
 
+/* 没用过的那天没有柱子，靠这层底色知道停在哪一格、选中了哪一天 */
+.column:not(:disabled):hover {
+  background: var(--fill-default);
+}
+
+.column[aria-pressed="true"],
+.column[aria-pressed="true"]:hover,
+.column[data-marked] {
+  background: var(--color-accent-soft);
+}
+
 .bar {
   position: absolute;
   left: 0;
@@ -93,16 +104,15 @@ button.column:not(:disabled) {
   line-height: 1.4;
   color: var(--text-muted);
   white-space: nowrap;
-  /* 一格只有约 20px，收紧数字和单位之间的空格，相邻两格才不会贴在一起 */
-  word-spacing: -1.5px;
   font-variant-numeric: tabular-nums;
 }
 
+/* 一直在图的最上面，不跟着柱子走：矮柱旁边常有高柱，跟着走会把它们挡住 */
 .tip {
   position: absolute;
+  top: 0;
   left: 50%;
   z-index: 1;
-  margin-bottom: 6px;
   padding: calc(4px * var(--density)) calc(8px * var(--density));
   transform: translateX(-50%);
   border-radius: var(--radius-xs);
@@ -128,8 +138,14 @@ button.column:not(:disabled) {
 }
 
 .column:hover .tip,
-.column:focus-visible .tip {
+.column:focus-visible .tip,
+.column[data-marked] .tip {
   visibility: visible;
+}
+
+/* 停在别的小时上时，标出的那一格先把位置让出来 */
+.bars:hover .column[data-marked]:not(:hover) .tip {
+  visibility: hidden;
 }
 
 .column:hover .value {
@@ -190,7 +206,7 @@ button.column:not(:disabled) {
   align-items: center;
   gap: calc(10px * var(--density));
   width: 100%;
-  height: calc(20px * var(--size-density, var(--density)));
+  height: calc(24px * var(--size-density, var(--density)));
   padding: 0 var(--pad);
   border: 0;
   background: transparent;
@@ -237,7 +253,7 @@ button.column:not(:disabled) {
 .track {
   flex: 1;
   min-width: 0;
-  height: 8px;
+  height: 10px;
   overflow: hidden;
   border-radius: var(--radius-pill);
   background: var(--fill-default);
@@ -264,10 +280,9 @@ button.column:not(:disabled) {
   font-variant-numeric: tabular-nums;
 }
 
+/* 只有还没到的日子文字变灰；选了某天以后，别的日子仍然能点，只把条变淡 */
 .day:disabled .dow,
-.day:disabled .dayTotal,
-.day[data-dimmed] .dow,
-.day[data-dimmed] .dayTotal {
+.day:disabled .dayTotal {
   color: var(--text-muted);
 }
 
