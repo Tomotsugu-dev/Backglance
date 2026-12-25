@@ -834,10 +834,31 @@
     "wholeMonth": "Whole month",
     "noTitles": "No window titles were recorded.",
     "notUsed": "Not used in this period.",
+    "untitledWindows": "Windows with no title",
+    "moreTitles": "+{{more}} more",
+    "pickHint": "Pick one to see when you used it",
+    "share": "{{percent}}% of the app",
+    "rest": "Rest of the app",
+    "wholeApp": "Back to the whole app",
+    "chart": {
+      "hours": "Time in each hour",
+      "window": "Window",
+      "site": "Website",
+      "page": "Page",
+      "app": "App",
+      "windowTime": "Window time",
+      "siteTime": "Website time",
+      "pageTime": "Page time",
+      "appTime": "App time"
+    },
     "ignore": {
       "button": "Exclude this window from stats",
       "done": "Ignored — {{count}} past records excluded",
-      "undo": "Undo"
+      "undo": "Undo",
+      "what": "Ignore windows with “{{keyword}}” in the title",
+      "here_one": "Removes {{time}} here, from 1 row",
+      "here_other": "Removes {{time}} here, from {{count}} rows",
+      "always": "Past and future records with it stop counting too"
     },
     "sites": {
       "title": "By site",

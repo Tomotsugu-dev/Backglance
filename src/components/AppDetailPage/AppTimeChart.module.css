@@ -56,7 +56,8 @@ button.column:not(:disabled) {
 }
 
 /* 没用过的那天没有柱子，靠这层底色知道停在哪一格、选中了哪一天 */
-.column:not(:disabled):hover {
+.column:not(:disabled):hover,
+.column[data-at] {
   background: var(--fill-default);
 }
 
@@ -87,6 +88,51 @@ button.column:not(:disabled) {
   opacity: 0.35;
 }
 
+/* 点了一个窗口：深色是它，淡色是应用其余的时间，接在它上面 */
+.rest {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 3px 3px 0 0;
+  background: var(--bar);
+  opacity: var(--rest-opacity);
+}
+
+.columns[data-split] .bar {
+  border-radius: 0;
+}
+
+/* 用过，但短得看不见：底线下面一道短线。淡色 = 应用用过，这个窗口没用过 */
+.trace {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--bar);
+}
+
+.columns[data-split] .trace[data-rest] {
+  opacity: var(--rest-opacity);
+}
+
+.columns,
+.week {
+  --rest-opacity: 0.28;
+}
+
+:global([data-mode="dark"]) .columns,
+:global([data-mode="dark"]) .week {
+  --rest-opacity: 0.4;
+}
+
+.plot:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 4px;
+  border-radius: var(--radius-xs);
+}
+
 .column:focus-visible,
 .day:focus-visible {
   outline: 2px solid var(--color-accent);
@@ -107,49 +153,42 @@ button.column:not(:disabled) {
   font-variant-numeric: tabular-nums;
 }
 
-/* 一直在图的最上面，不跟着柱子走：矮柱旁边常有高柱，跟着走会把它们挡住 */
-.tip {
-  position: absolute;
-  top: 0;
-  left: 50%;
-  z-index: 1;
-  padding: calc(4px * var(--density)) calc(8px * var(--density));
-  transform: translateX(-50%);
-  border-radius: var(--radius-xs);
-  background: var(--surface-tooltip);
-  color: var(--text-on-tooltip);
+/* 停在某一格上时的读数。写在横轴那一行，刻度先让开：不挡柱子，也不占上面写合计的地方 */
+.readout {
+  display: flex;
+  gap: calc(10px * var(--density));
   font-size: calc(var(--font-size-caption) * var(--font-scale));
   line-height: 1.4;
+  color: var(--text-regular);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  pointer-events: none;
-  visibility: hidden;
 }
 
-.tip[data-align="start"] {
+.readout b {
+  font-weight: var(--font-weight-600);
+  color: var(--text-strong);
+}
+
+.when {
+  color: var(--text-strong);
+}
+
+.start,
+.middle,
+.end {
+  position: absolute;
+}
+
+.start {
   left: 0;
-  transform: none;
 }
 
-.tip[data-align="end"] {
-  left: auto;
+.middle {
+  transform: translateX(-50%);
+}
+
+.end {
   right: 0;
-  transform: none;
-}
-
-.column:hover .tip,
-.column:focus-visible .tip,
-.column[data-marked] .tip {
-  visibility: visible;
-}
-
-/* 停在别的小时上时，标出的那一格先把位置让出来 */
-.bars:hover .column[data-marked]:not(:hover) .tip {
-  visibility: hidden;
-}
-
-.column:hover .value {
-  visibility: hidden;
 }
 
 .hourAxis,
@@ -164,16 +203,16 @@ button.column:not(:disabled) {
   font-variant-numeric: tabular-nums;
 }
 
-.hourAxis > span {
+.hourTick {
   position: absolute;
   transform: translateX(-50%);
 }
 
-.hourAxis > span:first-child {
+.hourTick:first-child {
   transform: none;
 }
 
-.hourAxis > span:last-child {
+.hourTick:last-child {
   transform: translateX(-100%);
 }
 
@@ -182,7 +221,7 @@ button.column:not(:disabled) {
   gap: 4px;
 }
 
-.dayAxis > span {
+.daySlot {
   position: relative;
   flex: 1;
   min-width: 0;
@@ -199,6 +238,21 @@ button.column:not(:disabled) {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* 左边从条那里开始，右边和用时那一列对齐 */
+.weekHead {
+  display: flex;
+  align-items: center;
+  height: calc(18px * var(--size-density, var(--density)));
+  padding: 0 var(--pad) 0 calc(var(--pad) + 66px * var(--font-scale) + 10px * var(--density));
+}
+
+.weekOf {
+  margin-left: auto;
+  font-size: calc(var(--font-size-micro) * var(--font-scale));
+  color: var(--text-faint);
+  white-space: nowrap;
 }
 
 .day {
@@ -251,6 +305,7 @@ button.column:not(:disabled) {
 }
 
 .track {
+  position: relative;
   flex: 1;
   min-width: 0;
   height: 10px;
@@ -269,6 +324,19 @@ button.column:not(:disabled) {
     opacity 160ms var(--ease-out);
 }
 
+.restFill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
+  background: var(--bar);
+  opacity: var(--rest-opacity);
+}
+
+.week[data-split] .fill {
+  border-radius: 0;
+}
+
 .dayTotal {
   flex-shrink: 0;
   min-width: var(--time-width);
@@ -282,7 +350,8 @@ button.column:not(:disabled) {
 
 /* 只有还没到的日子文字变灰；选了某天以后，别的日子仍然能点，只把条变淡 */
 .day:disabled .dow,
-.day:disabled .dayTotal {
+.day:disabled .dayTotal,
+.day[data-zero] .dayTotal {
   color: var(--text-muted);
 }
 

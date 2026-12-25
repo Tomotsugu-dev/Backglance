@@ -1153,11 +1153,7 @@ export const api = {
     offset: number,
     groupId: string,
     deviceId?: string,
-  ): Promise<AppTitles> =>
-    mockAppTitles(
-      groupId,
-      mockAppBuckets(scope, offset, groupId, deviceId).reduce((sum, b) => sum + b.secs, 0),
-    ),
+  ): Promise<AppTitles> => mockAppTitles(scope, offset, groupId, deviceId),
   getAppRangeDetail: async (
     from: string,
     to: string,
@@ -1842,18 +1838,46 @@ const OTHER_TITLES: [string, number, string | null][] = [
   ["Weekly sync", 16, null],
 ];
 
-function mockAppTitles(groupId: string, total: number): AppTitles {
+/** 每个标题在每一格里用了多久，加起来正好是时间柱。周、月由每天的小时加出来，和点开那天看到的一样 */
+function mockAppTitles(
+  scope: DetailScope,
+  offset: number,
+  groupId: string,
+  deviceId?: string,
+): AppTitles {
   const isBrowser = /chrome|firefox|safari|edge/i.test(groupId);
   const rows = isBrowser
     ? BROWSER_TITLES
     : /code|cursor/i.test(groupId)
       ? EDITOR_TITLES
       : OTHER_TITLES;
+  const buckets = rows.map(() => new Map<string, number>());
+  const days = scope === "day" ? [offset] : daysOf(scope, offset).filter((o) => o <= 0);
+  for (const day of days) {
+    mockAppBuckets("day", day, groupId, deviceId).forEach((hour, h) => {
+      // 每个小时偏重的窗口不一样，不然每个窗口的图都长得一样
+      const weights = rows.map(([, pct], i) => pct * [0.1, 1, 2.4][(i * 5 + h * 2 - day) % 3]);
+      const total = weights.reduce((sum, w) => sum + w, 0);
+      let left = hour.secs;
+      weights.forEach((w, i) => {
+        const last = i === rows.length - 1;
+        const secs = last ? left : Math.min(left, Math.round((hour.secs * w) / total));
+        left -= secs;
+        const key = scope === "day" ? hour.key : isoDateOffset(day);
+        if (secs > 0) buckets[i].set(key, (buckets[i].get(key) ?? 0) + secs);
+      });
+    });
+  }
   return {
-    titles:
-      total > 0
-        ? rows.map(([title, pct, host]) => ({ title, secs: Math.round((total * pct) / 100), host }))
-        : [],
+    titles: rows
+      .map(([title, , host], i) => ({
+        title,
+        host,
+        secs: [...buckets[i].values()].reduce((sum, s) => sum + s, 0),
+        buckets: [...buckets[i]].map(([key, secs]) => ({ key, secs })),
+      }))
+      .filter((row) => row.secs > 0)
+      .sort((a, b) => b.secs - a.secs),
     isBrowser,
   };
 }

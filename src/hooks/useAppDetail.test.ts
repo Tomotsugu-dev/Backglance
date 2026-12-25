@@ -21,7 +21,10 @@ function buckets(secs: number): DetailBucket[] {
 }
 
 function titles(secs: number): AppTitles {
-  return { titles: [{ title: "main.rs", secs, host: null }], isBrowser: false };
+  return {
+    titles: [{ title: "main.rs", secs, host: null, buckets: buckets(secs) }],
+    isBrowser: false,
+  };
 }
 
 describe("每天的时长和标题的缓存", () => {

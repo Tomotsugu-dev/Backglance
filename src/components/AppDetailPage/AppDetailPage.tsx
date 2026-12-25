@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft } from "lucide-react";
 import { forgetAppQueries } from "../../hooks/insightQueries";
@@ -10,14 +10,22 @@ import { dateKey, daysBetween, type DateKey, type InsightScope } from "../../uti
 import { useDurationFormatter } from "../../utils/duration";
 import type { AppDetailTarget } from "../AppDetailDrawer/AppDetailDrawer";
 import { WindowTitles } from "../AppDetailDrawer/WindowTitles";
+import {
+  isBySite,
+  pickBuckets,
+  pickExists,
+  pickSecs,
+  type WindowPick,
+} from "../AppDetailDrawer/windowPick";
 import { Button } from "../Button/Button";
 import { DevicePicker } from "../DevicePicker/DevicePicker";
 import { cardContext, cardLabel } from "../InsightTiles/cardText";
 import type { RankedItem } from "../RankedList/RankedList";
 import { ScrollBox } from "../ScrollBox/ScrollBox";
 import { AppList } from "./AppList";
-import { AppTimeChart } from "./AppTimeChart";
+import { AppTimeChart, type ChartPart } from "./AppTimeChart";
 import { emptyBuckets, shownMinutes } from "./chartScale";
+import { PickedLine } from "./PickedLine";
 import styles from "./AppDetailPage.module.css";
 
 /** 窗口标题先列这么多行，其余折叠；看一个月时标题能有上千条 */
@@ -108,15 +116,20 @@ export function AppDetailPage({
   const { t } = useTranslation();
   const fmtHM = useDurationFormatter();
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || escTaken()) return;
-      e.preventDefault();
-      onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  // 点中的窗口。换应用就清掉；换日期先留着，新的列表里没有它再清掉。
+  // 记着是哪个应用的：刚换应用、下面的清除还没跑的那一次渲染里，也不能算到新的应用头上
+  const [picked, setPicked] = useState<{ groupId: string; pick: WindowPick } | null>(null);
+  useEffect(() => setPicked(null), [app.groupId]);
+  const cardRef = useRef<HTMLElement>(null);
+  const onPick = useCallback(
+    (next: WindowPick | null) => {
+      // 取消以后焦点回到那一行，键盘接着往下走，不用从头来
+      const row = cardRef.current?.querySelector<HTMLElement>("[data-picked] [aria-pressed]");
+      if (next === null) row?.focus({ preventScroll: true });
+      setPicked(next && { groupId: app.groupId, pick: next });
+    },
+    [app.groupId],
+  );
 
   // 每次打开都重新查：关着的时候可能又用了一会儿，也可能刚从别的设备同步过。
   // 必须写在下面几个查询的前面，effect 按先后执行
@@ -139,6 +152,38 @@ export function AppDetailPage({
     app.groupId,
     deviceId,
   );
+  const wanted = picked?.groupId === app.groupId ? picked.pick : null;
+  const gone = wanted !== null && titles !== null && !pickExists(titles.titles, wanted, app.name);
+  const pick = gone ? null : wanted;
+  useEffect(() => {
+    if (gone) setPicked(null);
+  }, [gone]);
+  // 选了某天时，列表只有那天的，图还是整周、整月：另外拿整段的那份来画
+  const whole = useAppTitles(chartScope, offset, day && pick ? app.groupId : null, deviceId);
+  const chartTitles = day ? whole.value : titles;
+  const bySite = titles !== null && isBySite(titles.titles);
+  const pickKind = pick?.title === undefined ? "site" : bySite ? "page" : "window";
+  const part = useMemo<ChartPart | null>(
+    () =>
+      pick && {
+        kind: pickKind,
+        secs: chartTitles && pickBuckets(chartTitles.titles, pick, app.name),
+      },
+    [pick, pickKind, chartTitles, app.name],
+  );
+
+  // Esc 先退回整个应用，再退出这一页
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || escTaken()) return;
+      e.preventDefault();
+      if (pick) onPick(null);
+      else onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [pick, onPick, onClose]);
+
   // 所有应用的合计比柱子晚回来时，先拿这个应用最高的一格当尺子，免得每条都顶满
   const tallest = Math.max(busiest, ...buckets.map((b) => b.secs / 60));
 
@@ -204,7 +249,8 @@ export function AppDetailPage({
   // 忽略掉最后一个窗口后列表会空，但「撤销」还在里面，所以这一段时间里有过标题就一直留着
   const listKey = `${app.groupId}|${periodKey}`;
   const titledKey = useRef<string | null>(null);
-  if (titles?.titles.some((r) => r.title !== "" || r.host !== null)) titledKey.current = listKey;
+  // 全都没有标题时也列出来：点了看得到是什么时候用的
+  if (titles && titles.titles.length > 0) titledKey.current = listKey;
   const hasTitles = titledKey.current === listKey;
 
   return (
@@ -225,7 +271,7 @@ export function AppDetailPage({
         {periodNav}
       </header>
 
-      <section className={styles.card} data-part="card">
+      <section ref={cardRef} className={styles.card} data-part="card">
         <AppList
           items={items}
           title={day?.label ?? t("appDetail.apps")}
@@ -250,15 +296,28 @@ export function AppDetailPage({
             </div>
             <div className={styles.totalRow}>
               <span className={styles.total}>{minutes === null ? "—" : fmtHM(minutes)}</span>
-              <span className={styles.versus}>
-                {[day?.label, unused ? t("appDetail.notUsed") : versus].filter(Boolean).join(" · ")}
-              </span>
+              {day && <span className={styles.when}>{day.label}</span>}
               {day && (
                 <button type="button" className={styles.whole} onClick={() => onPickDay?.(null)}>
                   {t(scope === "week" ? "appDetail.wholeWeek" : "appDetail.wholeMonth")}
                 </button>
               )}
             </div>
+            {/* 这一行一直占着位置，点窗口前后下面的图不动 */}
+            {pick !== null && titles !== null ? (
+              <PickedLine
+                pick={pick}
+                kind={pickKind}
+                color={color}
+                secs={pickSecs(titles.titles, pick, app.name)}
+                appSecs={usedSecs}
+                onPick={onPick}
+              />
+            ) : (
+              <p className={styles.versus}>
+                {pick === null && (unused ? t("appDetail.notUsed") : versus)}
+              </p>
+            )}
           </div>
 
           <AppTimeChart
@@ -270,6 +329,7 @@ export function AppDetailPage({
             markedHour={markedHour}
             selectedKey={day?.key ?? null}
             onSelectDay={(key) => onPickDay?.(key === day?.key ? null : key)}
+            part={part}
           />
 
           <ScrollBox
@@ -279,7 +339,7 @@ export function AppDetailPage({
           >
             {/* 一直有这一层：ScrollBox 看着它的高度，标题查到以后才知道下面还能滚 */}
             <div>
-              {(titlesFailed || bars.failed || failed) && (
+              {(titlesFailed || whole.failed || bars.failed || failed) && (
                 <p className={styles.note} role="status">
                   {t("appDetail.failed")}
                 </p>
@@ -293,6 +353,8 @@ export function AppDetailPage({
                   isBrowser={titles.isBrowser}
                   limit={TITLE_LIMIT}
                   look="page"
+                  pick={pick}
+                  onPick={titles.titles.length > 0 ? onPick : undefined}
                 />
               ) : unused || minutes === null ? null : (
                 <p className={styles.note}>{t("appDetail.noTitles")}</p>

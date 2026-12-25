@@ -834,10 +834,31 @@
     "wholeMonth": "Mês inteiro",
     "noTitles": "Nenhum título de janela foi registrado.",
     "notUsed": "Não foi usado neste período.",
+    "untitledWindows": "Janelas sem título",
+    "moreTitles": "+{{more}}",
+    "pickHint": "Escolha uma para ver quando você a usou",
+    "share": "{{percent}}% do app",
+    "rest": "Restante do app",
+    "wholeApp": "Voltar ao app inteiro",
+    "chart": {
+      "hours": "Tempo em cada hora",
+      "window": "Janela",
+      "site": "Site",
+      "page": "Página",
+      "app": "App",
+      "windowTime": "Tempo da janela",
+      "siteTime": "Tempo do site",
+      "pageTime": "Tempo da página",
+      "appTime": "Tempo do app"
+    },
     "ignore": {
       "button": "Ignorar esta janela nas estatísticas",
       "done": "Ignorada — {{count}} registros antigos excluídos",
-      "undo": "Desfazer"
+      "undo": "Desfazer",
+      "what": "Ignorar janelas com “{{keyword}}” no título",
+      "here_one": "Tira {{time}} daqui, de 1 linha",
+      "here_other": "Tira {{time}} daqui, de {{count}} linhas",
+      "always": "Registros antigos e futuros com ele também deixam de contar"
     },
     "sites": {
       "title": "Por site",

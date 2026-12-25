@@ -834,10 +834,30 @@
     "wholeMonth": "看整月",
     "noTitles": "沒有記錄到視窗標題",
     "notUsed": "這段時間沒用過",
+    "untitledWindows": "沒有標題的視窗",
+    "moreTitles": "等 {{total}} 個標題",
+    "pickHint": "點一列，看它什麼時候用的",
+    "share": "占應用程式 {{percent}}%",
+    "rest": "應用程式其餘",
+    "wholeApp": "看整個應用程式",
+    "chart": {
+      "hours": "每小時用時",
+      "window": "視窗",
+      "site": "網站",
+      "page": "頁面",
+      "app": "應用程式",
+      "windowTime": "視窗用時",
+      "siteTime": "網站用時",
+      "pageTime": "頁面用時",
+      "appTime": "應用程式用時"
+    },
     "ignore": {
       "button": "從統計中忽略此視窗",
       "done": "已忽略，{{count}} 筆歷史記錄已排除",
-      "undo": "復原"
+      "undo": "復原",
+      "what": "忽略標題裡有「{{keyword}}」的視窗",
+      "here": "這裡會少 {{time}}，涉及 {{count}} 列",
+      "always": "以前和以後的記錄裡有它的，也不再計入統計"
     },
     "sites": {
       "title": "按網站",

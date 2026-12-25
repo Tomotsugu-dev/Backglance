@@ -4,8 +4,9 @@ import {
   useMemo,
   useRef,
   useState,
-  type MouseEvent,
+  type CSSProperties,
   type ReactNode,
+  type SyntheticEvent,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, ChevronUp, Info } from "lucide-react";
@@ -21,12 +22,14 @@ import { ChartOffIcon } from "../icons/ChartOffIcon";
 import { SiteIcon } from "../SiteIcon/SiteIcon";
 import { useSiteIcons } from "../SiteIcon/useSiteIcons";
 import { groupBySite, type SiteGroup } from "./groupBySite";
+import { IgnoreButton } from "./IgnoreButton";
 import { splitTitle } from "./splitTitle";
+import { samePick, type WindowPick } from "./windowPick";
 import drawerStyles from "./AppDetailDrawer.module.css";
 import pageStyles from "./WindowTitlesPage.module.css";
 
 /** 标题放不下时才在悬停时显示全文；上面露不出来就放到这一行下面，免得被滚动区切掉 */
-function markCut(e: MouseEvent<HTMLElement>): void {
+function markCut(e: SyntheticEvent<HTMLElement>): void {
   const row = e.currentTarget;
   const [name, full] = row.children;
   if (!name || name.scrollWidth <= name.clientWidth) {
@@ -66,6 +69,10 @@ interface WindowTitlesProps {
   className?: string;
   /** `page` = 应用页的样子：通栏的行、标题里的项目名用灰字、收起的网站后面带一条看得最多的页面 */
   look?: "drawer" | "page";
+  /** 点中的那一行 */
+  pick?: WindowPick | null;
+  /** 点了一行，或者再点一次取消（null）。不传就不能点 */
+  onPick?: (pick: WindowPick | null) => void;
 }
 
 /**
@@ -80,6 +87,8 @@ export function WindowTitles({
   showBars = true,
   className,
   look = "drawer",
+  pick = null,
+  onPick,
 }: WindowTitlesProps) {
   const onPage = look === "page";
   const styles = onPage ? pageStyles : drawerStyles;
@@ -97,8 +106,10 @@ export function WindowTitles({
     targets: string[];
   } | null>(null);
   const [ignoreBusy, setIgnoreBusy] = useState(false);
-  // 「按网站」里展开了的组
-  const [openKeys, setOpenKeys] = useState<Set<string>>(new Set());
+  // 「按网站」里展开了的组。换了日期会重新打开，点中的那一页所在的网站要展开着
+  const [openKeys, setOpenKeys] = useState<Set<string>>(
+    () => new Set(pick && pick.title !== undefined ? [pick.host ?? UNKNOWN_SITE_KEY] : []),
+  );
   // 传了 limit 时：顶层列表是否展开全部、哪些网站组展开了全部页面
   const [showAll, setShowAll] = useState(false);
   const [allPagesKeys, setAllPagesKeys] = useState<Set<string>>(new Set());
@@ -238,15 +249,43 @@ export function WindowTitles({
     });
   };
 
+  // 换了日期，点中的那一行可能换了位置：带着它打开时滚到看得见的地方
+  const rootRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    void rootRef.current?.querySelector("[data-picked]")?.scrollIntoView({ block: "nearest" });
+  }, []);
+
+  /** 点中的那一行排在第几。它在折叠起来的部分里时要展开；取消选中以后也别收回去，焦点还在那一行上 */
+  const isFolded = (at: number) => limit !== undefined && at >= limit;
+  const pickedAt =
+    pick === null
+      ? -1
+      : hasHost
+        ? siteGroups.findIndex((g) => g.host === pick.host)
+        : byTitle.findIndex((r) => r.title === pick.title);
+  const pickFolded = isFolded(pickedAt);
+  useEffect(() => {
+    if (pickFolded) setShowAll(true);
+  }, [pickFolded]);
+  const allShown = showAll || pickFolded;
+  const toggleAll = () => {
+    setShowAll(!allShown);
+    // 收起时它跟着藏起来，图上就不能还画着它
+    if (allShown && pickFolded) onPick?.(null);
+  };
+
   // 忽略掉最后一行后列表会空，但通知条（含撤销）必须还在
   if (byTitle.length === 0 && !ignoreNotice) return null;
+
+  const togglePick = (p: WindowPick) => onPick?.(samePick(pick, p) ? null : p);
 
   const fmtSecs = (secs: number): string => fmtHM(Math.max(1, Math.round(secs / 60)));
   // 应用页的条和上面的时间图是同一个颜色
   const barColor = onPage ? app.color : `color-mix(in oklab, ${app.color} 70%, transparent)`;
   const titleText = (title: string): ReactNode => {
-    if (title === "") return t("appDetail.untitled");
-    if (!onPage) return title;
+    if (!onPage) return title || t("appDetail.untitled");
+    // 没读到标题的几个窗口合在这一行里，不是某一个叫「无标题」的窗口
+    if (title === "") return t("appDetail.untitledWindows");
     const [head, tail] = splitTitle(title);
     return (
       <>
@@ -286,42 +325,187 @@ export function WindowTitles({
       </button>
     );
 
+  /** 应用页里一行的主体：能点时是按钮，点了看它什么时候用的 */
+  const rowMain = (self: WindowPick, children: ReactNode) =>
+    onPick ? (
+      <button
+        type="button"
+        className={styles.rowMain}
+        aria-pressed={samePick(pick, self)}
+        onClick={() => togglePick(self)}
+        onMouseEnter={markCut}
+        onFocus={markCut}
+      >
+        {children}
+      </button>
+    ) : (
+      // eslint-disable-next-line jsx-a11y/no-static-element-interactions
+      <div className={styles.rowMain} onMouseEnter={markCut}>
+        {children}
+      </div>
+    );
+
   // 页面行：纯标题列表与「按网站」分组共用同一套行（含忽略按钮）。
   // key 用标题（同一组里已经合并过，不会重复）：用时每 30 秒会变，按名次的话按钮会换成别的窗口的
-  const renderPageRow = (row: { title: string; secs: number }, max: number) => (
-    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
-    <li key={row.title} className={styles.titleRow} onMouseEnter={onPage ? markCut : undefined}>
-      <span
-        className={styles.titleName}
-        title={onPage ? undefined : row.title || t("appDetail.untitled")}
-      >
-        {titleText(row.title)}
-      </span>
-      {onPage && (
-        <span className={styles.fullTitle} aria-hidden>
-          {row.title}
+  const renderPageRow = (row: { title: string; secs: number }, max: number, self: WindowPick) => {
+    const time = <span className={styles.titleTime}>{fmtSecs(row.secs)}</span>;
+    if (onPage) {
+      return (
+        <li
+          key={row.title}
+          className={styles.titleRow}
+          data-picked={samePick(pick, self) || undefined}
+        >
+          {rowMain(
+            self,
+            <>
+              <span className={styles.titleName}>{titleText(row.title)}</span>
+              <span className={styles.fullTitle} aria-hidden>
+                {row.title}
+              </span>
+              {bar(row.secs, max)}
+              {time}
+            </>,
+          )}
+          {row.title !== "" && (
+            <IgnoreButton
+              title={row.title}
+              titles={titles}
+              appName={app.name}
+              disabled={ignoreBusy}
+              onIgnore={() => void ignoreTitle(row.title)}
+            />
+          )}
+        </li>
+      );
+    }
+    return (
+      <li key={row.title} className={styles.titleRow}>
+        <span className={styles.titleName} title={row.title || t("appDetail.untitled")}>
+          {titleText(row.title)}
         </span>
-      )}
-      {bar(row.secs, max)}
-      <span className={styles.titleTime}>{fmtSecs(row.secs)}</span>
-      {row.title !== "" && (
-        <IconButton
-          size="sm"
-          icon={ChartOffIcon}
-          // 每一行都有这个按钮，读屏时要听得出是哪个窗口
-          label={
-            onPage ? `${t("appDetail.ignore.button")} · ${row.title}` : t("appDetail.ignore.button")
-          }
-          className={styles.ignoreBtn}
-          disabled={ignoreBusy}
-          onClick={() => void ignoreTitle(row.title)}
-        />
-      )}
-    </li>
-  );
+        {bar(row.secs, max)}
+        {time}
+        {row.title !== "" && (
+          <IconButton
+            size="sm"
+            icon={ChartOffIcon}
+            label={t("appDetail.ignore.button")}
+            className={styles.ignoreBtn}
+            disabled={ignoreBusy}
+            onClick={() => void ignoreTitle(row.title)}
+          />
+        )}
+      </li>
+    );
+  };
+
+  const renderSite = (g: SiteGroup) => {
+    const key = siteKey(g);
+    const self: WindowPick = { host: g.host };
+    const pickedPage = g.pages.findIndex((p) => samePick(pick, { host: g.host, title: p.title }));
+    const isOpen = openKeys.has(key);
+    const allPages = allPagesKeys.has(key) || isFolded(pickedPage);
+    const label = g.host ?? t("appDetail.sites.unknown");
+    const toggle = () => {
+      toggleSite(key);
+      // 收起以后看不见那一页了，图上换成整个网站
+      if (isOpen && pickedPage >= 0) onPick?.(self);
+    };
+    const chevron = (
+      <ChevronRight
+        size={14}
+        strokeWidth={2}
+        className={`${styles.siteChevron} ${isOpen ? styles.siteChevronOpen : ""}`}
+        aria-hidden
+      />
+    );
+    const main = (
+      <>
+        <SiteIcon path={g.host === null ? undefined : icons[g.host]} />
+        <span className={`${styles.siteHost} ${g.host === null ? styles.siteHostUnknown : ""}`}>
+          {label}
+        </span>
+        {g.host === null && (
+          <Info size={13} strokeWidth={2} className={styles.siteInfo} aria-hidden />
+        )}
+        {onPage && !isOpen && (
+          // 露出来的只是其中一个标题，行尾是整个网站的用时，所以写明一共几个
+          <span className={styles.sitePeek}>
+            <span>{g.pages[0]?.title}</span>
+            {g.pages.length > 1 && (
+              <span>
+                {t("appDetail.moreTitles", { total: g.pages.length, more: g.pages.length - 1 })}
+              </span>
+            )}
+          </span>
+        )}
+        {bar(g.secs, siteMax)}
+        <span className={styles.titleTime}>{fmtSecs(g.secs)}</span>
+      </>
+    );
+    return (
+      <li key={key} className={styles.siteGroup}>
+        {onPick ? (
+          // 箭头只管展开；点别处看这个网站什么时候用的，顺便展开
+          <div className={styles.siteRow} data-picked={samePick(pick, self) || undefined}>
+            <button
+              type="button"
+              className={styles.siteToggle}
+              aria-expanded={isOpen}
+              aria-label={label}
+              onClick={toggle}
+            >
+              {chevron}
+            </button>
+            <button
+              type="button"
+              className={styles.rowMain}
+              title={g.host === null ? t("appDetail.sites.unknownHint") : label}
+              aria-pressed={samePick(pick, self)}
+              onClick={() => {
+                if (!isOpen) toggleSite(key);
+                togglePick(self);
+              }}
+            >
+              {main}
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className={styles.siteHead}
+            onClick={toggle}
+            aria-expanded={isOpen}
+            title={g.host === null ? t("appDetail.sites.unknownHint") : label}
+          >
+            {chevron}
+            {main}
+          </button>
+        )}
+        {isOpen && (
+          <>
+            <ul className={styles.pageList}>
+              {cut(g.pages, allPages).map((p) =>
+                renderPageRow(p, pageMax, { host: g.host, title: p.title }),
+              )}
+            </ul>
+            {moreToggle(g.pages.length, allPages, () => {
+              if (allPagesKeys.has(key) === allPages) toggleAllPages(key);
+              if (allPages && isFolded(pickedPage)) onPick?.(self);
+            })}
+          </>
+        )}
+      </li>
+    );
+  };
 
   return (
-    <section className={className}>
+    <section
+      ref={rootRef}
+      className={className}
+      style={onPage ? ({ "--row": app.color } as CSSProperties) : undefined}
+    >
       {ignoreNotice && (
         <div className={styles.ignoreNotice} role="status">
           <span className={styles.ignoreNoticeText}>
@@ -340,61 +524,14 @@ export function WindowTitles({
       {onPage && (
         <header className={styles.head}>
           <h2>{t(hasHost ? "appDetail.websites" : "appDetail.windows")}</h2>
+          {onPick && pick === null && <span>{t("appDetail.pickHint")}</span>}
         </header>
       )}
       {hasHost ? (
         <>
           {!onPage && <h3 className={styles.sectionTitle}>{t("appDetail.sites.title")}</h3>}
-          <ul className={styles.siteList}>
-            {cut(siteGroups, showAll).map((g) => {
-              const key = siteKey(g);
-              const isOpen = openKeys.has(key);
-              const isUnknown = g.host === null;
-              const label = g.host ?? t("appDetail.sites.unknown");
-              const allPages = allPagesKeys.has(key);
-              return (
-                <li key={key} className={styles.siteGroup}>
-                  <button
-                    type="button"
-                    className={styles.siteHead}
-                    onClick={() => toggleSite(key)}
-                    aria-expanded={isOpen}
-                    title={isUnknown ? t("appDetail.sites.unknownHint") : label}
-                  >
-                    <ChevronRight
-                      size={14}
-                      strokeWidth={2}
-                      className={`${styles.siteChevron} ${isOpen ? styles.siteChevronOpen : ""}`}
-                      aria-hidden
-                    />
-                    <SiteIcon path={g.host === null ? undefined : icons[g.host]} />
-                    <span
-                      className={`${styles.siteHost} ${isUnknown ? styles.siteHostUnknown : ""}`}
-                    >
-                      {label}
-                    </span>
-                    {isUnknown && (
-                      <Info size={13} strokeWidth={2} className={styles.siteInfo} aria-hidden />
-                    )}
-                    {onPage && !isOpen && (
-                      <span className={styles.sitePeek}>{g.pages[0]?.title}</span>
-                    )}
-                    {bar(g.secs, siteMax)}
-                    <span className={styles.titleTime}>{fmtSecs(g.secs)}</span>
-                  </button>
-                  {isOpen && (
-                    <>
-                      <ul className={styles.pageList}>
-                        {cut(g.pages, allPages).map((p) => renderPageRow(p, pageMax))}
-                      </ul>
-                      {moreToggle(g.pages.length, allPages, () => toggleAllPages(key))}
-                    </>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-          {moreToggle(siteGroups.length, showAll, () => setShowAll((v) => !v))}
+          <ul className={styles.siteList}>{cut(siteGroups, allShown).map(renderSite)}</ul>
+          {moreToggle(siteGroups.length, allShown, toggleAll)}
         </>
       ) : (
         <>
@@ -405,9 +542,11 @@ export function WindowTitles({
             </p>
           )}
           <ul className={styles.titleList}>
-            {cut(byTitle, showAll).map((row) => renderPageRow(row, titleMax))}
+            {cut(byTitle, allShown).map((row) =>
+              renderPageRow(row, titleMax, { host: null, title: row.title }),
+            )}
           </ul>
-          {moreToggle(byTitle.length, showAll, () => setShowAll((v) => !v))}
+          {moreToggle(byTitle.length, allShown, toggleAll)}
         </>
       )}
     </section>

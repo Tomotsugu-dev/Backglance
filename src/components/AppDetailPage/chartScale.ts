@@ -20,6 +20,11 @@ export function barPercent(secs: number, full: number): number {
   return Math.min((secs / 60 / full) * 100, 100);
 }
 
+/** 用过，但在图上不到 1 像素（图高约 114 像素），看着像没用过 */
+export function isTooSmall(secs: number, full: number): boolean {
+  return secs > 0 && barPercent(secs, full) < 0.9;
+}
+
 /** 整张图都很矮（最高不到满格的六分之一）：看不出长短，柱顶写上数字 */
 export function isLowChart(secs: readonly number[], full: number): boolean {
   const max = Math.max(0, ...secs);

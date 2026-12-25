@@ -246,11 +246,11 @@ export function useAppBuckets(
   return useCached(bucketCache.cached, bucketCache.reload, scope, offset, groupId, deviceId, true);
 }
 
-/** 应用页的窗口列表用；周、月里选了某天时，范围和时间图不一样，所以分开查 */
+/** 应用页的窗口列表用；周、月里选了某天时，范围和时间图不一样，所以分开查。`groupId === null` = 不用查 */
 export function useAppTitles(
   scope: DetailScope,
   offset: number,
-  groupId: string,
+  groupId: string | null,
   deviceId?: string,
 ): Loaded<AppTitles> {
   return useCached(titleCache.cached, titleCache.reload, scope, offset, groupId, deviceId, true);

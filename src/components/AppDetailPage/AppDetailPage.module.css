@@ -169,6 +169,7 @@
 
 /* —— 右：这个应用 —— */
 .detail {
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
   /* 宽窗口里不把名字和数字拉得太远 */
@@ -236,10 +237,112 @@
   font-variant-numeric: tabular-nums;
 }
 
-.versus {
+/* 选了某天时，大数字旁边写是哪天：它不是整周的 */
+.when {
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  color: var(--text-regular);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 大数字下面固定的一行：平时写和上一期比，点了窗口就写那个窗口。两种一样高，下面的图不动 */
+.versus,
+.picked {
+  height: calc(22px * var(--font-scale));
+  margin: 0;
+  display: flex;
+  align-items: center;
   font-size: calc(var(--font-size-body) * var(--font-scale));
   color: var(--text-muted);
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+.swatch {
+  flex-shrink: 0;
+  width: 9px;
+  height: 9px;
+  margin-right: calc(7px * var(--density));
+  border-radius: 3px;
+  background: var(--bar);
+}
+
+.swatch[data-rest] {
+  opacity: 0.28;
+}
+
+:global([data-mode="dark"]) .swatch[data-rest] {
+  opacity: 0.4;
+}
+
+.pickedSite {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--density));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-regular);
+  font: inherit;
+  cursor: pointer;
+}
+
+.pickedSite:hover {
+  color: var(--text-strong);
+}
+
+.pickedSep {
+  flex-shrink: 0;
+  margin: 0 calc(5px * var(--density));
+}
+
+/* 放不下时先收起网站名（图标还在），再截标题 */
+.pickedTitle {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: var(--font-weight-600);
+  color: var(--text-strong);
+}
+
+.pickedTitle span {
+  font-weight: var(--font-weight-regular);
+  color: var(--text-muted);
+}
+
+.pickedTime {
+  flex-shrink: 0;
+  margin-left: calc(12px * var(--density));
+  font-weight: var(--font-weight-600);
+  color: var(--text-strong);
+}
+
+.pickedShare {
+  flex-shrink: 0;
+  margin-left: calc(8px * var(--density));
+}
+
+.pickedRest {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+  padding-left: calc(14px * var(--density));
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+}
+
+.picked .pickedClose {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  margin: 0 -4px 0 calc(6px * var(--density));
+}
+
+@container (max-width: 640px) {
+  .pickedSite > span:last-child {
+    display: none;
+  }
 }
 
 /* 查询中、没有标题时，窗口列表那里的一句话 */

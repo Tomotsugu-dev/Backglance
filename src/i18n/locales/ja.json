@@ -834,10 +834,30 @@
     "wholeMonth": "月全体を見る",
     "noTitles": "ウィンドウのタイトルは記録されていません",
     "notUsed": "この期間は使っていません",
+    "untitledWindows": "タイトルのないウィンドウ",
+    "moreTitles": "ほか {{more}} 件",
+    "pickHint": "行を選ぶと、いつ使ったかが見られます",
+    "share": "アプリの {{percent}}%",
+    "rest": "アプリの残り",
+    "wholeApp": "アプリ全体を見る",
+    "chart": {
+      "hours": "1 時間ごとの使用時間",
+      "window": "ウィンドウ",
+      "site": "サイト",
+      "page": "ページ",
+      "app": "アプリ",
+      "windowTime": "ウィンドウの時間",
+      "siteTime": "サイトの時間",
+      "pageTime": "ページの時間",
+      "appTime": "アプリの時間"
+    },
     "ignore": {
       "button": "このウィンドウを統計から除外",
       "done": "除外しました — 過去の記録 {{count}} 件を統計から外しました",
-      "undo": "元に戻す"
+      "undo": "元に戻す",
+      "what": "タイトルに「{{keyword}}」を含むウィンドウを除外",
+      "here": "ここから {{time}} 減ります（{{count}} 行）",
+      "always": "過去と今後の記録も、含むものは統計に入りません"
     },
     "sites": {
       "title": "サイト別",

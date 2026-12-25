@@ -834,10 +834,31 @@
     "wholeMonth": "Mes completo",
     "noTitles": "No se registró ningún título de ventana.",
     "notUsed": "No se usó en este periodo.",
+    "untitledWindows": "Ventanas sin título",
+    "moreTitles": "+{{more}} más",
+    "pickHint": "Elige una para ver cuándo la usaste",
+    "share": "{{percent}}% de la app",
+    "rest": "Resto de la app",
+    "wholeApp": "Volver a toda la app",
+    "chart": {
+      "hours": "Tiempo en cada hora",
+      "window": "Ventana",
+      "site": "Sitio",
+      "page": "Página",
+      "app": "App",
+      "windowTime": "Tiempo de la ventana",
+      "siteTime": "Tiempo del sitio",
+      "pageTime": "Tiempo de la página",
+      "appTime": "Tiempo de la app"
+    },
     "ignore": {
       "button": "Excluir esta ventana de las estadísticas",
       "done": "Excluida: se descartaron {{count}} registros anteriores",
-      "undo": "Deshacer"
+      "undo": "Deshacer",
+      "what": "Excluir las ventanas con «{{keyword}}» en el título",
+      "here_one": "Quita {{time}} aquí, de 1 fila",
+      "here_other": "Quita {{time}} aquí, de {{count}} filas",
+      "always": "Los registros pasados y futuros que lo tengan tampoco contarán"
     },
     "sites": {
       "title": "Por sitio",

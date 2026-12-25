@@ -2,7 +2,16 @@
    行铺满整栏，内容和上面的时间图左右对齐；类名和 AppDetailDrawer.module.css 里的一一对应 */
 
 .head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: calc(12px * var(--density));
   padding: calc(4px * var(--density)) var(--pad) calc(6px * var(--density));
+}
+
+.head span {
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--text-muted);
 }
 
 .head h2 {
@@ -25,21 +34,63 @@
   padding-bottom: calc(12px * var(--density));
 }
 
+/* 一行 = 主体（点了看它什么时候用的）+ 右边距里的忽略按钮，或者左边距里的展开箭头 */
 .titleRow,
+.siteRow,
 .siteHead {
   position: relative;
+  height: calc(32px * var(--size-density, var(--density)));
+}
+
+.rowMain,
+.siteHead {
   display: flex;
   align-items: center;
   gap: calc(10px * var(--density));
   box-sizing: border-box;
   width: 100%;
-  height: calc(32px * var(--size-density, var(--density)));
   padding: 0 var(--pad);
 }
 
+.rowMain {
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.rowMain {
+  cursor: pointer;
+}
+
 .titleRow:hover,
+.siteRow:hover,
 .siteHead:hover {
   background: var(--fill-default);
+}
+
+/* 点中的那一行：和柱子同一个颜色，左边一道竖线，标题加粗 */
+.titleRow[data-picked],
+.siteRow[data-picked] {
+  background: color-mix(in oklab, var(--row) var(--picked-tint), transparent);
+  box-shadow: inset 3px 0 0 var(--row);
+  --picked-tint: 16%;
+}
+
+:global([data-mode="dark"]) .titleRow[data-picked],
+:global([data-mode="dark"]) .siteRow[data-picked] {
+  --picked-tint: 26%;
+}
+
+[data-picked] .titleName,
+[data-picked] .siteHost {
+  font-weight: var(--font-weight-600);
+}
+
+[data-picked] .titleTail {
+  font-weight: var(--font-weight-regular);
 }
 
 .titleName {
@@ -75,25 +126,72 @@
   visibility: hidden;
 }
 
-.titleRow[data-cut="below"] .fullTitle {
+.rowMain[data-cut="below"] .fullTitle {
   top: calc(100% + 2px);
   bottom: auto;
 }
 
-.titleRow[data-cut]:hover .fullTitle {
+.rowMain[data-cut]:hover .fullTitle,
+.rowMain[data-cut]:focus-visible .fullTitle {
   visibility: visible;
   transition: visibility 0s 400ms;
 }
 
-/* 次序：标题、忽略、条、用时。忽略按钮一直占着位置，出现时不挤动别的 */
-.titleRow .ignoreBtn {
-  order: 1;
-  flex-shrink: 0;
+/* 忽略在右边距里，和点整行分开，不容易误点 */
+.ignoreSlot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: max(20px, var(--pad));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.titleRow .ignoreSlot .ignoreBtn {
+  width: 20px;
+  height: 20px;
+  min-width: 0;
   opacity: 0;
 }
 
+/* 图标小一点，和左边的用时隔开 */
+.titleRow .ignoreSlot .ignoreBtn svg {
+  width: 12px;
+  height: 12px;
+}
+
+.ignoreTip {
+  position: absolute;
+  top: calc(100% + 2px);
+  right: 6px;
+  z-index: 3;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 320px;
+  padding: calc(8px * var(--density)) calc(11px * var(--density));
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-sm);
+  background: var(--surface-tooltip);
+  color: var(--text-on-tooltip);
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.ignoreTip[data-above] {
+  top: auto;
+  bottom: calc(100% + 2px);
+}
+
+.ignoreTip > span:not(:first-child) {
+  opacity: 0.75;
+}
+
 .titleBarWrap {
-  order: 2;
   flex-shrink: 0;
   width: var(--row-bar);
   height: 4px;
@@ -110,7 +208,6 @@
 }
 
 .titleTime {
-  order: 3;
   flex-shrink: 0;
   min-width: var(--time-width);
   text-align: right;
@@ -145,9 +242,29 @@
   cursor: pointer;
 }
 
-.siteHead:focus-visible {
+.siteHead:focus-visible,
+.rowMain:focus-visible,
+.siteToggle:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: -2px;
+}
+
+/* 箭头那一小块盖在行的左边距上，单独能点 */
+.siteToggle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 1;
+  width: var(--pad);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.siteToggle .siteChevron {
+  top: calc(50% - 7px);
 }
 
 /* 箭头放在左边距里，网站图标和窗口标题从同一条线开始 */
@@ -184,15 +301,26 @@
 .sitePeek {
   flex: 1 1 0;
   min-width: 0;
+  display: flex;
+  gap: calc(4px * var(--density));
   font-size: calc(var(--font-size-body-sm) * var(--font-scale));
   color: var(--text-muted);
   white-space: nowrap;
+}
+
+/* 标题放不下就截断，后面的「等几个标题」一直看得见 */
+.sitePeek > span:first-child {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.sitePeek > span + span {
+  flex-shrink: 0;
+}
+
 /* 页面行从域名那里开始；条只画在网站那一级，省下的地方给标题 */
-.pageList .titleRow {
+.pageList .rowMain {
   padding-left: calc(var(--pad) + 16px + 10px * var(--density));
 }
 
