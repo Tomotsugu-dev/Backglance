@@ -9,8 +9,8 @@
 //! - `daily_usage.rs`: keeps the daily totals that `by_date.rs` reads up to date (ADR-0016).
 //! - `app_detail.rs`: queries the details shown after clicking an app, for daily, weekly and
 //!   monthly time ranges.
-//! - `time.rs`: provides helpers for parsing times, splitting time ranges by hour, and calculating
-//!   date ranges.
+//! - `time.rs`: provides helpers for parsing times, splitting time ranges by date and hour, and
+//!   calculating date ranges.
 //!
 //! Every query must do two things: follow [`DeviceFilter`] to add up all devices or show one;
 //! leave out "Ignored windows" (`a.excluded = 0`).
@@ -193,6 +193,12 @@ pub struct TitleUsage {
     /// the address bar can't be read. The frontend uses it to put page rows into the "By site"
     /// groups.
     pub host: Option<String>,
+    /// Time spent on this title per bucket (same `key` format as [`AppDetail::buckets`]), summing
+    /// to `secs`.
+    ///
+    /// Sparse: only buckets with non-zero time are included (empty when `secs == 0`). Order is
+    /// unspecified; callers should look up entries by [`DetailBucket::key`].
+    pub buckets: Vec<DetailBucket>,
 }
 
 /// Which devices a report covers: All = add up all devices, Only(id) = one device only

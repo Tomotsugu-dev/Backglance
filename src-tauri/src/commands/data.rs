@@ -126,6 +126,9 @@ pub async fn get_app_buckets(
 }
 
 /// Returns one app's time per window title in the given range, and whether it is a browser.
+///
+/// Each title's per-bucket breakdown is grouped by hour on the Daily page, and by day on the
+/// Weekly and Monthly pages.
 #[tauri::command]
 pub async fn get_app_titles(
     pool: State<'_, DbPool>,
@@ -134,13 +137,14 @@ pub async fn get_app_titles(
     group_id: String,
     device_id: Option<String>,
 ) -> Result<AppTitles, String> {
-    let (from, to, _) = scope.range(Local::now().date_naive(), offset);
+    let (from, to, bucket_by) = scope.range(Local::now().date_naive(), offset);
     reports::app_titles(
         &pool,
         from,
         to,
         group_id,
         DeviceFilter::from_option(device_id),
+        bucket_by,
     )
     .await
     .map_err(Into::into)

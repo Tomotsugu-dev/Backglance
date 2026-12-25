@@ -1,7 +1,9 @@
-//! Details for one app: the time bars and window titles in the drawer opened by clicking an app,
-//! for a day, a week or a month.
+//! Details for one app: time bars and per-window-title usage (each broken down by hour or day)
+//! shown after opening an app, for a day, a week, a month, or a date range.
 
-use chrono::{Duration, Local, NaiveDate};
+use std::collections::{BTreeMap, HashMap};
+
+use chrono::{Duration, NaiveDate};
 use rusqlite::ToSql;
 
 use crate::error::{Error, Result};
@@ -9,20 +11,35 @@ use crate::repo::classification::sql::FROM_MEMBER_GROUP;
 use crate::storage::DbPool;
 use crate::storage::{DbResult, SqliteResultExt};
 
-use super::time::{parse_stored_time, slice_by_hour, split_by_date};
+use super::time::{parse_stored_time, secs_by_hour_on_day, split_by_date};
 use super::{daily_usage, AppDetail, AppTitles, DetailBucket, DeviceFilter, TitleUsage};
 
-/// How the detail time bars are grouped: by hour on the Daily page, by day on the Weekly and
-/// Monthly pages. Each bucket holds the total seconds for one clock hour or one activity date.
+/// How app-detail time bars and per-title buckets are grouped: by hour on the Daily page, by day
+/// on the Weekly and Monthly pages. Each bucket holds the total seconds for one clock hour or one
+/// activity date.
 #[derive(Debug, Clone, Copy)]
 pub enum BucketBy {
     Hour,
     Day,
 }
 
+impl BucketBy {
+    /// Validates that `[from, to]` is compatible with this granularity: [`BucketBy::Hour`]
+    /// requires a single day (`from == to`), otherwise returns [`Error::InvalidInputDyn`].
+    fn check_range(self, from: NaiveDate, to: NaiveDate) -> Result<()> {
+        if matches!(self, BucketBy::Hour) && from != to {
+            return Err(Error::InvalidInputDyn(format!(
+                "hour buckets cover one day, got {from} to {to}"
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Time bars and time per window title for one app in the inclusive `[from, to]` date range.
 /// `group_id` selects the app, as in [`AppUsage::group_id`](super::AppUsage::group_id).
-/// `bucket_by` controls whether the time bars are grouped by hour or by activity date.
+/// `bucket_by` controls whether the time bars and per-title buckets are grouped by hour or by
+/// activity date.
 pub async fn app_range_detail(
     pool: &DbPool,
     from: NaiveDate,
@@ -32,7 +49,8 @@ pub async fn app_range_detail(
     bucket_by: BucketBy,
 ) -> Result<AppDetail> {
     let buckets = app_buckets(pool, from, to, group_id.clone(), device.clone(), bucket_by).await?;
-    let AppTitles { titles, is_browser } = app_titles(pool, from, to, group_id, device).await?;
+    let AppTitles { titles, is_browser } =
+        app_titles(pool, from, to, group_id, device, bucket_by).await?;
     Ok(AppDetail {
         buckets,
         titles,
@@ -58,11 +76,7 @@ pub async fn app_buckets(
     device: DeviceFilter,
     bucket_by: BucketBy,
 ) -> Result<Vec<DetailBucket>> {
-    if matches!(bucket_by, BucketBy::Hour) && from != to {
-        return Err(Error::InvalidInputDyn(format!(
-            "hour bars cover one day, got {from} to {to}"
-        )));
-    }
+    bucket_by.check_range(from, to)?;
     let from_str = from.format("%Y-%m-%d").to_string();
     let to_str = to.format("%Y-%m-%d").to_string();
 
@@ -72,8 +86,7 @@ pub async fn app_buckets(
             let processes = group_processes(conn, &group_id)?;
             // Sparse totals keyed by hour ("0".."23") or date ("YYYY-MM-DD"). Missing keys get
             // zero seconds when the ordered time bars are built below.
-            let mut secs_by_bucket: std::collections::HashMap<String, u64> =
-                std::collections::HashMap::new();
+            let mut secs_by_bucket: HashMap<String, u64> = HashMap::new();
             match bucket_by {
                 BucketBy::Day => {
                     // TODO: the ranking leaves out sites set to Hidden but this counts them, so an
@@ -105,7 +118,7 @@ pub async fn app_buckets(
                 // not updated when the session is sealed (see the note on day_hour_apps), so a
                 // session crossing an hour lands whole in its first hour and won't match the
                 // day_hours bars. So, as there, fetch the rows and split them by clock hour with
-                // slice_by_hour in Rust.
+                // secs_by_hour_on_day in Rust.
                 BucketBy::Hour => {
                     let process_filter = process_filter(&processes);
                     // Activities assigned to this day,
@@ -133,20 +146,7 @@ pub async fn app_buckets(
                         .db()?;
                     for row in session_rows {
                         let (started, ended) = row.db()?;
-                        let (Some(s), Some(e)) =
-                            (parse_stored_time(&started), parse_stored_time(&ended))
-                        else {
-                            continue;
-                        };
-                        let Some((_, s, e)) = split_by_date(s, e)
-                            .into_iter()
-                            .find(|(date, ..)| *date == from)
-                        else {
-                            continue;
-                        };
-                        for (hour, secs) in
-                            slice_by_hour(s.with_timezone(&Local), e.with_timezone(&Local))
-                        {
+                        for (hour, secs) in secs_by_hour_on_day(&started, &ended, from) {
                             *secs_by_bucket.entry(hour.to_string()).or_insert(0) += secs;
                         }
                     }
@@ -185,131 +185,219 @@ pub async fn app_buckets(
 
 /// Returns one app's time per window title in the inclusive `[from, to]` date range, most first,
 /// and whether the app is a browser.
+///
+/// Each title's [`TitleUsage::buckets`] uses the same `bucket_by` granularity and key format as
+/// [`app_buckets`], but omits zero-second buckets.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidInputDyn`] when bucketing by hour and `from` and `to` are not the same
+/// day.
 pub async fn app_titles(
     pool: &DbPool,
     from: NaiveDate,
     to: NaiveDate,
     group_id: String,
     device: DeviceFilter,
+    bucket_by: BucketBy,
 ) -> Result<AppTitles> {
-    let from_str = from.format("%Y-%m-%d").to_string();
-    let to_str = to.format("%Y-%m-%d").to_string();
+    bucket_by.check_range(from, to)?;
 
-    let (titles, has_browser_member) = pool
+    let (buckets_by_title, has_browser_member) = pool
         .0
         .call(move |conn| {
             let processes = group_processes(conn, &group_id)?;
             let has_browser_member = processes
                 .iter()
                 .any(|p| crate::capture::browser_url::is_browser_app(p));
-            let process_filter = process_filter(&processes);
-
-            // Activities that cross midnight (end date not equal to local_date)
-            let crossing_sql = format!(
-                "SELECT COALESCE(a.window_title, '') AS title, a.url_host AS host,
-                        a.started_at, a.ended_at
-                 FROM activities a
-                 WHERE a.local_date >= ? AND a.local_date <= ?
-                   AND substr(a.ended_at, 1, 10) <> a.local_date
-                   AND {process_filter}
-                   AND a.excluded = 0
-                   {}",
-                device.sql_clause()
-            );
-            // Activities that cross midnight may start as early as the day before `from`.
-            // TODO: panics on the earliest date, which has no day before; only the main window
-            // calls this now
-            let crossing_from_str = (from - Duration::days(1)).format("%Y-%m-%d").to_string();
-            let crossing_params = bind(vec![&crossing_from_str, &to_str], &processes, &device);
-            let mut crossing_stmt = conn.prepare(&crossing_sql).db()?;
-            let crossing_rows = crossing_stmt
-                .query_map(crossing_params.as_slice(), |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                    ))
-                })
-                .db()?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .db()?;
-            // (title, host, seconds in range)
-            let crossing = crossing_rows
-                .into_iter()
-                .filter_map(|(title, host, started, ended)| {
-                    let (s, e) = (parse_stored_time(&started)?, parse_stored_time(&ended)?);
-                    let secs: i64 = split_by_date(s, e)
-                        .into_iter()
-                        .filter(|(date, ..)| *date >= from && *date <= to)
-                        .map(|(_, s, e)| (e - s).num_seconds())
-                        .sum();
-                    Some((title, host, secs))
-                })
-                .collect::<Vec<_>>();
-
-            // Time per window title: grouped by (window_title, url_host), with a missing title
-            // as an empty string, most first. The same title on different sites (e.g. "Home")
-            // is counted separately: they are pages of different sites.
-            // A window can be untitled, title reads can fail, and synced records can omit the
-            // title. Keep those records in the totals, treating NULL titles as empty strings.
-            let window_title_sql = format!(
-                "SELECT COALESCE(a.window_title, '') AS title, a.url_host AS host,
-                        SUM(a.duration_secs) AS total
-                 FROM activities a
-                 WHERE a.local_date >= ? AND a.local_date <= ?
-                   AND substr(a.ended_at, 1, 10) = a.local_date
-                   AND {process_filter}
-                   AND a.excluded = 0
-                   {}
-                 GROUP BY title, host",
-                device.sql_clause()
-            );
-            let window_title_params = bind(vec![&from_str, &to_str], &processes, &device);
-            let mut window_title_stmt = conn.prepare(&window_title_sql).db()?;
-            let window_title_rows = window_title_stmt
-                .query_map(window_title_params.as_slice(), |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, i64>(2)?,
-                    ))
-                })
-                .db()?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .db()?;
-            let mut secs_by_title: std::collections::HashMap<(String, Option<String>), i64> =
-                window_title_rows
-                    .into_iter()
-                    .map(|(title, host, secs)| ((title, host), secs))
-                    .collect();
-            for (title, host, secs) in crossing {
-                if secs > 0 {
-                    *secs_by_title.entry((title, host)).or_insert(0) += secs;
-                }
-            }
-            let mut titles: Vec<TitleUsage> = secs_by_title
-                .into_iter()
-                .map(|((title, host), secs)| TitleUsage {
-                    title,
-                    host,
-                    secs: secs.max(0) as u32,
-                })
-                .collect();
-            titles.sort_by(|a, b| {
-                b.secs
-                    .cmp(&a.secs)
-                    .then_with(|| a.title.cmp(&b.title))
-                    .then_with(|| a.host.cmp(&b.host))
-            });
-
-            Ok((titles, has_browser_member))
+            let buckets_by_title = match bucket_by {
+                BucketBy::Hour => title_buckets_by_hour(conn, from, &processes, &device)?,
+                BucketBy::Day => title_buckets_by_day(conn, from, to, &processes, &device)?,
+            };
+            Ok((buckets_by_title, has_browser_member))
         })
         .await?;
+
+    let mut titles: Vec<TitleUsage> = buckets_by_title
+        .into_iter()
+        .map(|((title, host), secs_by_bucket)| TitleUsage {
+            title,
+            host,
+            secs: secs_by_bucket.values().sum::<u64>() as u32,
+            buckets: secs_by_bucket
+                .into_iter()
+                .map(|(key, secs)| DetailBucket {
+                    key,
+                    secs: secs as u32,
+                })
+                .collect(),
+        })
+        .collect();
+    titles.sort_by(|a, b| {
+        b.secs
+            .cmp(&a.secs)
+            .then_with(|| a.title.cmp(&b.title))
+            .then_with(|| a.host.cmp(&b.host))
+    });
 
     // A browser if any process in the group is one, or any record has a site
     let is_browser = has_browser_member || titles.iter().any(|t| t.host.is_some());
     Ok(AppTitles { titles, is_browser })
+}
+
+/// Per-title bucket totals: `(window_title, url_host)` → `bucket_key` → `seconds`.
+///
+/// The same title on different sites (e.g. `"Home"`) is counted separately. Records without a
+/// title (`NULL`) are kept with an empty string `""` as the title.
+type BucketsByTitle = HashMap<(String, Option<String>), BTreeMap<String, u64>>;
+
+/// Queries each window title's usage per local clock hour (`"0"`–`"23"`) on `day`, splitting
+/// cross-midnight and cross-hour sessions via [`secs_by_hour_on_day`].
+fn title_buckets_by_hour(
+    conn: &rusqlite::Connection,
+    day: NaiveDate,
+    processes: &[String],
+    device: &DeviceFilter,
+) -> DbResult<BucketsByTitle> {
+    // Activities assigned to this day,
+    // plus previous-day activities that cross midnight into it.
+    let session_sql = format!(
+        "SELECT COALESCE(a.window_title, ''), a.url_host, a.started_at, a.ended_at
+         FROM activities a
+         WHERE (a.local_date = ?
+                OR (a.local_date = ? AND substr(a.ended_at, 1, 10) = ?))
+           AND {}
+           AND a.excluded = 0
+           {}",
+        process_filter(processes),
+        device.sql_clause()
+    );
+    let day_str = day.format("%Y-%m-%d").to_string();
+    // TODO: panics on the earliest date, which has no day before; only the main window calls
+    // this now
+    let prev_day_str = (day - Duration::days(1)).format("%Y-%m-%d").to_string();
+    let session_params = bind(vec![&day_str, &prev_day_str, &day_str], processes, device);
+    let mut session_stmt = conn.prepare(&session_sql).db()?;
+    let session_rows = session_stmt
+        .query_map(session_params.as_slice(), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .db()?;
+
+    let mut buckets_by_title = BucketsByTitle::new();
+    for row in session_rows {
+        let (title, host, started, ended) = row.db()?;
+        // Keep the entry even when duration is 0 so currently open windows still appear in the
+        // title list.
+        let secs_by_bucket = buckets_by_title.entry((title, host)).or_default();
+        for (hour, secs) in secs_by_hour_on_day(&started, &ended, day) {
+            *secs_by_bucket.entry(hour.to_string()).or_insert(0) += secs;
+        }
+    }
+    Ok(buckets_by_title)
+}
+
+/// Queries each window title's usage per activity date (`"YYYY-MM-DD"`) in `[from, to]`.
+///
+/// Same-day sessions are aggregated directly in SQL; sessions crossing midnight are split in Rust
+/// with [`split_by_date`] so each date receives only its own portion.
+fn title_buckets_by_day(
+    conn: &rusqlite::Connection,
+    from: NaiveDate,
+    to: NaiveDate,
+    processes: &[String],
+    device: &DeviceFilter,
+) -> DbResult<BucketsByTitle> {
+    let from_str = from.format("%Y-%m-%d").to_string();
+    let to_str = to.format("%Y-%m-%d").to_string();
+    let process_filter = process_filter(processes);
+    let mut buckets_by_title = BucketsByTitle::new();
+
+    // Activities that start and end on the same date.
+    let same_day_sql = format!(
+        "SELECT COALESCE(a.window_title, '') AS title, a.url_host AS host, a.local_date,
+                SUM(a.duration_secs)
+         FROM activities a
+         WHERE a.local_date >= ? AND a.local_date <= ?
+           AND substr(a.ended_at, 1, 10) = a.local_date
+           AND {process_filter}
+           AND a.excluded = 0
+           {}
+         GROUP BY title, host, a.local_date",
+        device.sql_clause()
+    );
+    let same_day_params = bind(vec![&from_str, &to_str], processes, device);
+    let mut same_day_stmt = conn.prepare(&same_day_sql).db()?;
+    let same_day_rows = same_day_stmt
+        .query_map(same_day_params.as_slice(), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })
+        .db()?;
+    for row in same_day_rows {
+        let (title, host, date, secs) = row.db()?;
+        // Keep the entry even when duration is 0 so currently open windows still appear in the
+        // title list.
+        let secs_by_bucket = buckets_by_title.entry((title, host)).or_default();
+        if secs > 0 {
+            secs_by_bucket.insert(date, secs as u64);
+        }
+    }
+
+    // Activities that cross midnight (end date not equal to local_date)
+    let crossing_sql = format!(
+        "SELECT COALESCE(a.window_title, ''), a.url_host, a.started_at, a.ended_at
+         FROM activities a
+         WHERE a.local_date >= ? AND a.local_date <= ?
+           AND substr(a.ended_at, 1, 10) <> a.local_date
+           AND {process_filter}
+           AND a.excluded = 0
+           {}",
+        device.sql_clause()
+    );
+    // Activities that cross midnight may start as early as the day before `from`.
+    // TODO: panics on the earliest date, which has no day before; only the main window
+    // calls this now
+    let crossing_from_str = (from - Duration::days(1)).format("%Y-%m-%d").to_string();
+    let crossing_params = bind(vec![&crossing_from_str, &to_str], processes, device);
+    let mut crossing_stmt = conn.prepare(&crossing_sql).db()?;
+    let crossing_rows = crossing_stmt
+        .query_map(crossing_params.as_slice(), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .db()?;
+    for row in crossing_rows {
+        let (title, host, started, ended) = row.db()?;
+        let (Some(start), Some(end)) = (parse_stored_time(&started), parse_stored_time(&ended))
+        else {
+            continue;
+        };
+        for (date, s, e) in split_by_date(start, end) {
+            let secs = (e - s).num_seconds() as u64;
+            if date >= from && date <= to && secs > 0 {
+                *buckets_by_title
+                    .entry((title.clone(), host.clone()))
+                    .or_default()
+                    .entry(date.format("%Y-%m-%d").to_string())
+                    .or_insert(0) += secs;
+            }
+        }
+    }
+    Ok(buckets_by_title)
 }
 
 /// Resolves the app identifier to process names: use active group members, or the identifier
@@ -536,9 +624,18 @@ mod tests {
         assert_eq!(secs, vec![600, 600]);
     }
 
-    /// 窗口标题也只算当天那段：日统计看 10-01 和 10-02，main.rs 各 600 秒。
+    /// 一个标题的格子换成（key，秒），方便对照。
+    fn bucket_pairs(title: &TitleUsage) -> Vec<(&str, u32)> {
+        title
+            .buckets
+            .iter()
+            .map(|b| (b.key.as_str(), b.secs))
+            .collect()
+    }
+
+    /// 日统计的窗口标题也只算当天那段：main.rs 在 10-01 的 23 点和 10-02 的 0 点各 600 秒。
     #[tokio::test]
-    async fn app_titles_split_record_crossing_midnight() {
+    async fn app_titles_by_hour_split_record_crossing_midnight() {
         let pool = fresh_test_pool().await;
         insert_session_titled(
             &pool,
@@ -553,14 +650,213 @@ mod tests {
         seed_solo_group(&pool, "Code", "code").await;
 
         let oct1 = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
-        for day in [oct1, oct1 + Duration::days(1)] {
-            let detail = app_titles(&pool, day, day, "Code".into(), DeviceFilter::All)
-                .await
-                .unwrap();
+        for (day, hour) in [(oct1, "23"), (oct1 + Duration::days(1), "0")] {
+            let detail = app_titles(
+                &pool,
+                day,
+                day,
+                "Code".into(),
+                DeviceFilter::All,
+                BucketBy::Hour,
+            )
+            .await
+            .unwrap();
             assert_eq!(detail.titles.len(), 1, "{day} 应该有 main.rs");
             assert_eq!(detail.titles[0].title, "main.rs");
             assert_eq!(detail.titles[0].secs, 600, "{day} 只算当天那 10 分钟");
+            assert_eq!(bucket_pairs(&detail.titles[0]), vec![(hour, 600)], "{day}");
         }
+    }
+
+    /// 周统计、月统计的窗口标题：跨午夜的记录按日期拆开，10-01 和 10-02 各 600 秒，
+    /// 没用过的 10-03 不在里面。
+    #[tokio::test]
+    async fn app_titles_by_day_split_record_crossing_midnight() {
+        let pool = fresh_test_pool().await;
+        insert_session_titled(
+            &pool,
+            TEST_SELF_ID,
+            "2026-10-01",
+            "Code",
+            "main.rs",
+            local_time(10, 1, 23, 50),
+            local_time(10, 2, 0, 10),
+        )
+        .await;
+        seed_solo_group(&pool, "Code", "code").await;
+
+        let oct1 = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let detail = app_titles(
+            &pool,
+            oct1,
+            oct1 + Duration::days(2),
+            "Code".into(),
+            DeviceFilter::All,
+            BucketBy::Day,
+        )
+        .await
+        .unwrap();
+        assert_eq!(detail.titles.len(), 1);
+        assert_eq!(detail.titles[0].secs, 1200);
+        assert_eq!(
+            bucket_pairs(&detail.titles[0]),
+            vec![("2026-10-01", 600), ("2026-10-02", 600)]
+        );
+    }
+
+    /// 跨整点的记录分到两个小时：10:30 到 11:30，10 点和 11 点各 1800 秒。
+    #[tokio::test]
+    async fn app_titles_by_hour_split_record_crossing_the_hour() {
+        let pool = fresh_test_pool().await;
+        insert_session_titled(
+            &pool,
+            TEST_SELF_ID,
+            "2026-10-01",
+            "Code",
+            "main.rs",
+            local_time(10, 1, 10, 30),
+            local_time(10, 1, 11, 30),
+        )
+        .await;
+        seed_solo_group(&pool, "Code", "code").await;
+
+        let oct1 = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let detail = app_titles(
+            &pool,
+            oct1,
+            oct1,
+            "Code".into(),
+            DeviceFilter::All,
+            BucketBy::Hour,
+        )
+        .await
+        .unwrap();
+        assert_eq!(detail.titles[0].secs, 3600);
+        assert_eq!(
+            bucket_pairs(&detail.titles[0]),
+            vec![("10", 1800), ("11", 1800)]
+        );
+    }
+
+    /// 标题的格子和应用的柱子对得上：每个标题的格子加起来等于它的 `secs`，同一格里所有标题
+    /// 加起来等于 [`app_buckets`] 的那一格。记录的起止带半秒、跨整点、跨午夜，还有一条没有标题。
+    #[tokio::test]
+    async fn title_buckets_add_up_to_title_secs_and_app_buckets() {
+        let pool = fresh_test_pool().await;
+        let half_sec = Duration::milliseconds(500);
+        for (title, started, ended) in [
+            (
+                "main.rs",
+                local_time(10, 1, 10, 59) + half_sec,
+                local_time(10, 1, 12, 1) + half_sec,
+            ),
+            (
+                "main.rs",
+                local_time(10, 1, 15, 0),
+                local_time(10, 1, 15, 7),
+            ),
+            (
+                "lib.rs",
+                local_time(10, 1, 11, 20) + half_sec,
+                local_time(10, 1, 11, 45),
+            ),
+            (
+                "",
+                local_time(10, 1, 23, 40),
+                local_time(10, 2, 0, 20) + half_sec,
+            ),
+        ] {
+            insert_session_titled(
+                &pool,
+                TEST_SELF_ID,
+                "2026-10-01",
+                "Code",
+                title,
+                started,
+                ended,
+            )
+            .await;
+        }
+        seed_solo_group(&pool, "Code", "code").await;
+
+        let oct1 = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let oct2 = oct1 + Duration::days(1);
+        for (from, to, bucket_by) in [
+            (oct1, oct1, BucketBy::Hour),
+            (oct2, oct2, BucketBy::Hour),
+            (oct1, oct2, BucketBy::Day),
+        ] {
+            let detail =
+                app_range_detail(&pool, from, to, "Code".into(), DeviceFilter::All, bucket_by)
+                    .await
+                    .unwrap();
+            for title in &detail.titles {
+                let sum: u32 = title.buckets.iter().map(|b| b.secs).sum();
+                assert_eq!(sum, title.secs, "{bucket_by:?} {from} {:?}", title.title);
+            }
+            for bar in &detail.buckets {
+                let sum: u32 = detail
+                    .titles
+                    .iter()
+                    .flat_map(|t| &t.buckets)
+                    .filter(|b| b.key == bar.key)
+                    .map(|b| b.secs)
+                    .sum();
+                assert_eq!(sum, bar.secs, "{bucket_by:?} {from} 的 {}", bar.key);
+            }
+        }
+    }
+
+    /// 正开着的窗口还没有结束时间，时长是 0：照样列出来，只是没有格子。
+    #[tokio::test]
+    async fn app_titles_list_the_window_still_open() {
+        let pool = fresh_test_pool().await;
+        let opened = local_time(10, 1, 10, 30);
+        insert_session_titled(
+            &pool,
+            TEST_SELF_ID,
+            "2026-10-01",
+            "Code",
+            "main.rs",
+            opened,
+            opened,
+        )
+        .await;
+        seed_solo_group(&pool, "Code", "code").await;
+
+        let oct1 = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        for bucket_by in [BucketBy::Hour, BucketBy::Day] {
+            let detail = app_titles(
+                &pool,
+                oct1,
+                oct1,
+                "Code".into(),
+                DeviceFilter::All,
+                bucket_by,
+            )
+            .await
+            .unwrap();
+            assert_eq!(detail.titles.len(), 1, "{bucket_by:?}");
+            assert_eq!(detail.titles[0].secs, 0, "{bucket_by:?}");
+            assert!(detail.titles[0].buckets.is_empty(), "{bucket_by:?}");
+        }
+    }
+
+    /// 标题按小时也只算一天：`from` 和 `to` 不是同一天就报错。
+    #[tokio::test]
+    async fn app_titles_by_hour_reject_more_than_one_day() {
+        let pool = fresh_test_pool().await;
+        let oct1 = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let result = app_titles(
+            &pool,
+            oct1,
+            oct1 + Duration::days(1),
+            "Code".into(),
+            DeviceFilter::All,
+            BucketBy::Hour,
+        )
+        .await;
+        assert!(matches!(result, Err(Error::InvalidInputDyn(_))));
     }
 
     /// 「按网站」分组的原料：titles 行带 url_host，同标题不同域名分开计
@@ -587,14 +883,15 @@ mod tests {
                     ("Code", "main.rs", None, 50),
                 ];
                 for (i, (p, t, h, secs)) in rows.iter().enumerate() {
-                    let at = format!("{d}T10:0{i}:00Z");
+                    let started = format!("{d}T10:0{i}:00Z");
+                    let ended = format!("{d}T10:0{}:{:02}Z", i as i64 + secs / 60, secs % 60);
                     conn.execute(
                         "INSERT INTO activities(
                             started_at, ended_at, duration_secs, local_date, local_hour,
                             process_name, window_title, category_id, device_id,
                             updated_at, origin, url_host
-                         ) VALUES(?1, ?1, ?2, ?3, 10, ?4, ?5, 'other', 'dev-a', ?1, 'local', ?6)",
-                        rusqlite::params![at, secs, d, p, t, h],
+                         ) VALUES(?1, ?2, ?3, ?4, 10, ?5, ?6, 'other', 'dev-a', ?2, 'local', ?7)",
+                        rusqlite::params![started, ended, secs, d, p, t, h],
                     )
                     .db()?;
                 }
@@ -603,9 +900,16 @@ mod tests {
             .await
             .unwrap();
 
-        let chrome = app_titles(&pool, day, day, "Google Chrome".into(), DeviceFilter::All)
-            .await
-            .unwrap();
+        let chrome = app_titles(
+            &pool,
+            day,
+            day,
+            "Google Chrome".into(),
+            DeviceFilter::All,
+            BucketBy::Hour,
+        )
+        .await
+        .unwrap();
         assert!(chrome.is_browser, "Google Chrome 是浏览器");
         let secs_of = |t: &str, h: Option<&str>| {
             chrome
@@ -628,9 +932,16 @@ mod tests {
         );
         assert_eq!(chrome.titles.len(), 4, "不掺入组外应用");
 
-        let code = app_titles(&pool, day, day, "Code".into(), DeviceFilter::All)
-            .await
-            .unwrap();
+        let code = app_titles(
+            &pool,
+            day,
+            day,
+            "Code".into(),
+            DeviceFilter::All,
+            BucketBy::Hour,
+        )
+        .await
+        .unwrap();
         assert!(!code.is_browser, "Code 不是浏览器");
         assert_eq!(code.titles.len(), 1);
         assert_eq!(code.titles[0].host, None);
