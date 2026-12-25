@@ -88,7 +88,7 @@ pub struct AppUsage {
 ///
 /// 1. `u64`: the app's accumulated total seconds.
 /// 2. [`AppUsage`]: app name, group ID, assigned category and icon process.
-///    Its `minutes` and `by_category` fields are filled by [`Self::finish`].
+///    Its `minutes` and `by_category` fields are filled by [`Self::into_app_usages`].
 /// 3. `HashMap<String, u64>`: effective category ID → accumulated seconds in that category.
 ///    Website rules can split a browser's time across several categories.
 #[derive(Default)]
@@ -127,7 +127,7 @@ impl AppTotals {
 
     /// Returns each app's total seconds and completed [`AppUsage`] record.
     /// Category durations are sorted from longest to shortest; callers rank the apps.
-    pub(super) fn finish(self) -> Vec<(u64, AppUsage)> {
+    pub(super) fn into_app_usages(self) -> Vec<(u64, AppUsage)> {
         self.0
             .into_values()
             .map(|(secs, mut app, by_category)| {

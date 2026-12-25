@@ -202,7 +202,7 @@ pub async fn day_hour_apps(
     }
 
     let mut list: Vec<AppUsage> = totals
-        .finish()
+        .into_app_usages()
         .into_iter()
         .map(|(_, app)| app)
         .filter(|a| a.minutes > 0)
