@@ -11,7 +11,7 @@ use rusqlite::OptionalExtension;
 
 use crate::error::{Error, Result};
 use crate::storage::{DbPool, SqliteResultExt};
-use crate::sync::file_name::Dataset;
+use crate::sync::file_name::{Dataset, FileName};
 
 use drive::DriveClient;
 use webdav::WebDavClient;
@@ -27,9 +27,96 @@ pub struct FileMeta {
     pub name: String,
     /// Time in RFC3339 format.
     pub modified_time: String,
+    /// WebDAV peer push sequence number when this file was uploaded; always
+    /// `None` for Google Drive.
+    pub push_count: Option<u64>,
     /// File size in bytes; reserved for future diagnostics / "cloud usage" display.
     #[allow(dead_code)]
     pub size: Option<u64>,
+}
+
+/// In-memory progress for a single pull round (discarded once the round ends;
+/// durable progress lives in `sync_cursor`).
+///
+/// Used only by Google Drive: Drive relies on time cursors and must know that
+/// earlier files are handled (merged or intentionally skipped) before advancing
+/// a cursor. WebDAV tracks bookmarks per file and leaves this empty.
+#[derive(Default)]
+pub struct RoundProgress {
+    /// All cloud files listed in this round, sorted by modification time ascending.
+    files: Vec<ListedFile>,
+}
+
+struct ListedFile {
+    id: String,
+    /// `None` when the file name does not match any known sync file format.
+    dataset: Option<Dataset>,
+    /// Raw RFC3339 modification time returned by the backend.
+    modified_time: String,
+    handled: bool,
+}
+
+impl RoundProgress {
+    /// Initializes round progress against per-dataset `cursors` and returns
+    /// `(files to handle, RoundProgress)`.
+    ///
+    /// Files modified at or before their dataset's cursor are treated as
+    /// already handled in prior rounds. Files outside `cursors` are excluded
+    /// from the work list but kept in `files` so cursor advancement can pass
+    /// over their timestamps.
+    fn start(files: Vec<FileMeta>, cursors: &[(Dataset, String)]) -> (Vec<FileMeta>, Self) {
+        let mut to_handle = Vec::new();
+        let mut listed = Vec::new();
+        for file in files {
+            let dataset = FileName::parse(&file.name).map(|name| name.kind.dataset());
+            let cursor = cursors.iter().find(|(d, _)| Some(*d) == dataset);
+            let handled = cursor.is_some_and(|(_, cursor)| file.modified_time <= *cursor);
+            listed.push(ListedFile {
+                id: file.id.clone(),
+                dataset,
+                modified_time: file.modified_time.clone(),
+                handled,
+            });
+            if cursor.is_some() && !handled {
+                to_handle.push(file);
+            }
+        }
+        (to_handle, Self { files: listed })
+    }
+
+    /// Marks `file_id` as handled and returns its dataset, or `None` if the ID
+    /// is unknown or its file name cannot be parsed.
+    fn mark_handled(&mut self, file_id: &str) -> Option<Dataset> {
+        let file = self.files.iter_mut().find(|f| f.id == file_id)?;
+        file.handled = true;
+        file.dataset
+    }
+
+    /// Returns the latest RFC3339 timestamp (inclusive) that `dataset`'s cursor
+    /// can safely advance to, or `None` if no advancement is possible.
+    ///
+    /// If every file for `dataset` in this round is handled, returns the last
+    /// listed file's timestamp; otherwise returns the latest timestamp strictly
+    /// earlier than the first unhandled file of `dataset`. Unrecognized files
+    /// and files from other datasets do not block advancement.
+    fn handled_until(&self, dataset: Dataset) -> Option<&str> {
+        let first_unhandled = self
+            .files
+            .iter()
+            .position(|f| !f.handled && f.dataset == Some(dataset));
+        let Some(first_unhandled) = first_unhandled else {
+            return self.files.last().map(|f| f.modified_time.as_str());
+        };
+        // Next round lists only files strictly after the cursor, so we must stop
+        // strictly before the first unhandled file; stopping at its timestamp
+        // would skip it permanently.
+        let stop = self.files[first_unhandled].modified_time.as_str();
+        self.files[..first_unhandled]
+            .iter()
+            .rev()
+            .map(|f| f.modified_time.as_str())
+            .find(|t| *t < stop)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,15 +192,6 @@ impl CloudBackend {
         }
     }
 
-    /// How much pull should rewind its cursor to avoid missing files that share
-    /// the same timestamp.
-    pub fn time_precision(&self) -> Duration {
-        match &self.0 {
-            Backend::Drive(c) => c.time_precision(),
-            Backend::WebDav(c) => c.time_precision(),
-        }
-    }
-
     /// How long the background loop sleeps between ticks. Every tick pushes;
     /// a tick also pulls once `pull_interval` has passed since the last pull.
     /// A backend that counts requests (WebDAV, ADR-0007 §3) sets minutes.
@@ -155,17 +233,9 @@ impl CloudBackend {
         }
     }
 
-    /// What a dataset's pull cursor on this backend is called in `sync_cursor`.
-    /// Each backend has its own names, so no backend reads another's progress
-    /// (ADR-0011 §3).
-    pub fn pull_cursor_name(&self, dataset: Dataset) -> String {
-        match &self.0 {
-            Backend::Drive(c) => c.pull_cursor_name(dataset),
-            Backend::WebDav(c) => c.pull_cursor_name(dataset),
-        }
-    }
-
-    /// The same for an optional dataset's push fingerprint.
+    /// Returns the `sync_cursor` key for optional `dataset`'s push fingerprint;
+    /// each backend uses a distinct namespace so backends never read one
+    /// another's progress (ADR-0011 §3).
     pub fn push_fingerprint_name(&self, dataset: Dataset) -> String {
         match &self.0 {
             Backend::Drive(c) => c.push_fingerprint_name(dataset),
@@ -173,8 +243,9 @@ impl CloudBackend {
         }
     }
 
-    /// 本机版本文件的推送指纹名（ADR-0024）。和可选数据集的一样以 `push.` 开头，
-    /// 所以 [`clear_all_push_fingerprints`] 也会清掉它。
+    /// Returns the `sync_cursor` key for this device's version-file push
+    /// fingerprint (ADR-0024). Shares the `push.` prefix with dataset
+    /// fingerprints so [`clear_all_push_fingerprints`] clears it too.
     pub fn version_fingerprint_name(&self) -> String {
         match &self.0 {
             Backend::Drive(c) => c.version_fingerprint_name(),
@@ -182,29 +253,37 @@ impl CloudBackend {
         }
     }
 
-    /// Lists the files the running datasets still have to merge, oldest first.
-    /// `streams` lists each running dataset with the cursor it got to. Drive
-    /// lists everything modified strictly after the earliest cursor; WebDAV
-    /// reads the peers' manifests and answers per dataset. Pull passes its
-    /// cursors here, so "strictly after" and the ordering are part of the
-    /// contract.
-    pub async fn list(&self, streams: &[(Dataset, &str)]) -> Result<Vec<FileMeta>> {
+    /// Lists unhandled remote files for `datasets` in ascending order of
+    /// modification time, together with this round's [`RoundProgress`].
+    ///
+    /// Each backend persists its own pull progress; call [`Self::mark_handled`]
+    /// after each file finishes processing.
+    pub async fn list(&self, datasets: &[Dataset]) -> Result<(Vec<FileMeta>, RoundProgress)> {
         match &self.0 {
-            Backend::Drive(c) => c.list(streams).await,
-            Backend::WebDav(c) => c.list(streams).await,
+            Backend::Drive(c) => c.list(datasets).await,
+            Backend::WebDav(c) => Ok((c.list(datasets).await?, RoundProgress::default())),
         }
     }
 
-    /// Lists the always-on datasets from the start for commands that clear the cloud.
-    /// On WebDAV this lists peers' files, not this device's own.
+    /// Records `file` as handled (merged or intentionally skipped) and advances
+    /// durable pull progress as appropriate for the backend.
+    pub async fn mark_handled(&self, progress: &mut RoundProgress, file: &FileMeta) -> Result<()> {
+        match &self.0 {
+            Backend::Drive(c) => c.mark_handled(progress, file).await,
+            Backend::WebDav(c) => c.mark_handled(file).await,
+        }
+    }
+
+    /// Lists all files in the cloud regardless of pull progress, used when
+    /// cleaning up stale files written by this device.
+    ///
+    /// WebDAV always returns an empty list because its listing reads peer
+    /// manifests and does not include this device's own files.
     pub async fn list_all(&self) -> Result<Vec<FileMeta>> {
-        self.list(&[
-            (Dataset::Version, ""),
-            (Dataset::Core, ""),
-            (Dataset::SiteRules, ""),
-            (Dataset::SuperCategories, ""),
-        ])
-        .await
+        match &self.0 {
+            Backend::Drive(c) => c.list_since("").await,
+            Backend::WebDav(_) => Ok(Vec::new()),
+        }
     }
 
     /// 删除指定设备在云端的全部数据文件（开启/更换口令/关闭加密时清理本机旧文件用）。
@@ -287,24 +366,6 @@ pub(crate) fn clear_all_push_fingerprints(tx: &rusqlite::Transaction) -> rusqlit
     Ok(())
 }
 
-/// Rewinds the cursor for backends whose timestamps have only coarse precision.
-/// Without the rewind, a file written in the same second as the last handled
-/// file could be skipped by the next listing.
-///
-/// The result keeps the backend's RFC3339 format so string comparison remains
-/// valid. An invalid cursor means the backend returned an invalid timestamp.
-pub(crate) fn rewind_cursor(cursor: &str, back: Duration) -> Result<String> {
-    if back.is_zero() {
-        return Ok(cursor.to_string());
-    }
-    let parsed = chrono::DateTime::parse_from_rfc3339(cursor)
-        .map_err(|_| Error::SyncTimeFormat(cursor.to_string()))?;
-    let back = chrono::Duration::from_std(back).expect("a backend's time precision is tiny");
-    Ok((parsed - back)
-        .with_timezone(&chrono::Utc)
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-}
-
 /// Maximum time to wait for a connection to the server.
 const MAX_WAIT_TO_CONNECT: Duration = Duration::from_secs(30);
 /// Maximum time to wait for the server to respond.
@@ -327,7 +388,7 @@ fn build_http_client(max_wait_for_reply: Duration) -> reqwest::Client {
 mod tests {
     use super::*;
     use crate::repo::test_util::fresh_test_pool;
-    use Dataset::{AiSummaries, Chat, Core, Memory, SiteRules, SuperCategories};
+    use Dataset::{AiSummaries, Chat, Core, Memory, SiteRules};
 
     /// 服务器接了连接却一直不回：请求要在读超时后失败，不能一直等下去。
     #[tokio::test]
@@ -349,48 +410,123 @@ mod tests {
         assert!(result.unwrap_err().is_timeout());
     }
 
-    /// 精度为 0 时原串返回，一个字节都不碰——Drive 的毫秒时间戳格式不能被改写。
-    #[test]
-    fn rewind_cursor_zero_precision_returns_input_untouched() {
-        let cursor = "2026-05-15T10:00:00.123456789Z";
-        assert_eq!(rewind_cursor(cursor, Duration::ZERO).unwrap(), cursor);
+    fn file(name: &str, time: &str) -> FileMeta {
+        FileMeta {
+            id: format!("id-{name}"),
+            name: name.to_string(),
+            modified_time: time.to_string(),
+            push_count: None,
+            size: None,
+        }
     }
 
-    /// 秒级精度退一秒，结果保持「秒 + Z」的形状，能跟后端返回的字符串按字典序比。
-    #[test]
-    fn rewind_cursor_one_second_keeps_rfc3339_shape() {
-        assert_eq!(
-            rewind_cursor("2026-05-15T10:00:00Z", Duration::from_secs(1)).unwrap(),
-            "2026-05-15T09:59:59Z"
-        );
+    /// 造一轮的进度：每个文件是 `(数据集, 修改时间, 处理完没有)`。
+    fn progress(files: &[(Option<Dataset>, &str, bool)]) -> RoundProgress {
+        let files = files.iter().enumerate();
+        RoundProgress {
+            files: files
+                .map(|(i, (dataset, time, handled))| ListedFile {
+                    id: i.to_string(),
+                    dataset: *dataset,
+                    modified_time: time.to_string(),
+                    handled: *handled,
+                })
+                .collect(),
+        }
     }
 
-    /// 解析不了的游标是后端的 bug，要整轮报错，不能悄悄跳过退格。
+    /// 要处理的只有：这一轮要同步的数据集里，晚于自己游标的文件。
     #[test]
-    fn rewind_cursor_unparseable_is_an_error() {
-        assert!(matches!(
-            rewind_cursor("not-a-time", Duration::from_secs(1)),
-            Err(Error::SyncTimeFormat(_))
-        ));
+    fn a_round_starts_with_files_newer_than_the_cursor_of_their_dataset() {
+        let files = vec![
+            file("device.b.categories.json", "09:59"),
+            file("device.b.meta.json", "10:00"),
+            file("device.b.site_rules.json", "10:00"),
+            file("device.b.chat.json", "10:01"),
+            file("device.b.a_future_kind.json", "10:01"),
+            file("device.b.icons.json", "10:01"),
+        ];
+        let cursors = [
+            (Core, "10:00".to_string()),
+            (SiteRules, "09:00".to_string()),
+        ];
+        let (to_handle, _) = RoundProgress::start(files, &cursors);
+        let names: Vec<&str> = to_handle.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["device.b.site_rules.json", "device.b.icons.json"]);
     }
 
-    /// Drive 的游标名字钉死：老用户的数据库里存的就是这些，改一个就找不到原来那一行。
+    /// 标上处理完以后，游标就能越过它。
+    #[test]
+    fn marking_a_file_lets_the_cursor_pass_it() {
+        let files = vec![
+            file("device.b.categories.json", "10:00"),
+            file("device.b.icons.json", "10:01"),
+        ];
+        let cursors = [(Core, "09:00".to_string())];
+        let (to_handle, mut progress) = RoundProgress::start(files, &cursors);
+        assert_eq!(progress.handled_until(Core), None);
+        assert_eq!(progress.mark_handled(&to_handle[0].id), Some(Core));
+        assert_eq!(progress.handled_until(Core), Some("10:00"));
+    }
+
+    /// 设计稿 2-pull.md 第 3 节的例子：f1、f2 处理完，f3 失败，游标停在 f2 的 10:01。
+    /// f3 后面的 f4、f5 合并成功也不越过。
+    #[test]
+    fn handled_until_stops_before_the_first_unhandled_file() {
+        let progress = progress(&[
+            (Some(Core), "10:00", true),
+            (Some(Core), "10:01", true),
+            (Some(Core), "10:02", false),
+            (Some(Core), "10:02", true),
+            (Some(Core), "10:03", true),
+        ]);
+        assert_eq!(progress.handled_until(Core), Some("10:01"));
+    }
+
+    /// f2 处理完了，但和失败的 f3 时间相同：游标退到 f1 的时间。
+    /// 游标停在 10:01 的话，下一轮只列晚于 10:01 的文件，f3 就再也列不到了。
+    #[test]
+    fn handled_until_stays_before_a_failed_file_with_the_same_time() {
+        let progress = progress(&[
+            (Some(Core), "10:00", true),
+            (Some(Core), "10:01", true),
+            (Some(Core), "10:01", false),
+        ]);
+        assert_eq!(progress.handled_until(Core), Some("10:00"));
+    }
+
+    /// 第一个文件就没处理完，游标不动。
+    #[test]
+    fn handled_until_is_none_when_the_first_file_is_unhandled() {
+        let progress = progress(&[(Some(Core), "10:00", false), (Some(Core), "10:01", true)]);
+        assert_eq!(progress.handled_until(Core), None);
+    }
+
+    /// 全部处理完，游标走到最后一个文件。
+    #[test]
+    fn handled_until_reaches_the_last_file_when_every_file_is_handled() {
+        let progress = progress(&[(Some(Core), "10:00", true), (Some(Core), "10:01", true)]);
+        assert_eq!(progress.handled_until(Core), Some("10:01"));
+    }
+
+    /// 别的数据集没处理完的文件、认不出的文件名，都挡不住这个数据集的游标。
+    #[test]
+    fn handled_until_ignores_other_datasets_and_unknown_files() {
+        let progress = progress(&[
+            (Some(Core), "10:00", false),
+            (None, "10:01", false),
+            (Some(SiteRules), "10:02", true),
+            (Some(Core), "10:03", false),
+        ]);
+        assert_eq!(progress.handled_until(SiteRules), Some("10:03"));
+        assert_eq!(progress.handled_until(Core), None);
+    }
+
+    /// 推送指纹的名字钉死，老用户的数据库里存的就是这些。
     /// 坚果云的名字都带自己的前缀，跟 Drive 的不会重。
     #[tokio::test]
     async fn each_backend_has_its_own_names() {
         let drive = CloudBackend::from(DriveClient::new(fresh_test_pool().await));
-        assert_eq!(
-            [Core, SiteRules, SuperCategories, AiSummaries, Chat, Memory]
-                .map(|d| drive.pull_cursor_name(d)),
-            [
-                "drive_files",
-                "pull.site_rules",
-                "pull.super_categories",
-                "pull.ai_summaries",
-                "pull.chat",
-                "pull.memory"
-            ]
-        );
         assert_eq!(
             [AiSummaries, Chat, Memory].map(|d| drive.push_fingerprint_name(d)),
             ["push.ai_summaries", "push.chat", "push.memory"]
@@ -406,24 +542,12 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(
-            nutstore.pull_cursor_name(Core),
-            "webdav.dav.jianguoyun.com.pull.core"
-        );
-        assert_eq!(
             nutstore.push_fingerprint_name(Chat),
             "webdav.dav.jianguoyun.com.push.chat"
         );
         assert_eq!(
             nutstore.version_fingerprint_name(),
             "webdav.dav.jianguoyun.com.push.version"
-        );
-        assert_eq!(
-            nutstore.pull_cursor_name(SiteRules),
-            "webdav.dav.jianguoyun.com.pull.site_rules"
-        );
-        assert_eq!(
-            nutstore.pull_cursor_name(SuperCategories),
-            "webdav.dav.jianguoyun.com.pull.super_categories"
         );
     }
 
@@ -453,8 +577,8 @@ mod tests {
         let nutstore = build().await;
         assert!(matches!(nutstore.0, Backend::WebDav(_)));
         assert_eq!(
-            nutstore.pull_cursor_name(Core),
-            "webdav.dav.jianguoyun.com.pull.core"
+            nutstore.version_fingerprint_name(),
+            "webdav.dav.jianguoyun.com.push.version"
         );
 
         // 记着 WebDAV，地址却建不出来（不是 HTTPS）：当成 Drive

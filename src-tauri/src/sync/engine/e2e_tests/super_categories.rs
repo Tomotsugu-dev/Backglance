@@ -5,13 +5,13 @@ use std::sync::Arc;
 use chrono::Local;
 
 use super::fixtures::{
-    count_for_device, insert_sealed, make_device, make_webdav_device, outbox_count, TestDevice,
+    bookmark_core_like_an_older_version, count_for_device, insert_sealed, make_device,
+    make_webdav_device, outbox_count, TestDevice,
 };
 use crate::repo::sync::sync_cursor;
 use crate::storage::SqliteResultExt;
 use crate::sync::cloud::drive::InMemoryDriveStore;
 use crate::sync::cloud::webdav::FakeDav;
-use crate::sync::file_name::Dataset;
 
 /// 大类跨设备同步:A 用真实的 repo 写入口,B 只 sync。
 async fn super_row(dev: &TestDevice, id: &str) -> Option<(String, i64, Option<String>)> {
@@ -233,31 +233,25 @@ async fn category_file_from_an_old_peer_keeps_local_super_category() {
     );
 }
 
-/// 旧版本不认识大类文件,Core 游标已经越过它。升级后大类走自己的游标,照样拉得到;
-/// 活动历史不重新下载。
-async fn super_category_skipped_by_an_older_version_arrives(a: &TestDevice, b: &TestDevice) {
+/// A 上传一条活动和大类「甲」，返回大类的 id。
+async fn push_activity_and_super_category(a: &TestDevice) -> String {
     use crate::repo::classification::super_categories as sc;
     insert_sealed(a, "Code", Local::now(), 30).await;
     let sup = sc::create(&a.pool, new_super("甲")).await.unwrap();
     a.engine.sync_now().await.unwrap();
-    let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
-    sync_cursor::write(&b.pool, &core_cursor, "2099-01-01T00:00:00Z")
-        .await
-        .unwrap();
+    sup.id
+}
 
+/// 旧版本不认识大类文件，核心数据的进度已经越过它。升级后大类有自己的进度，照样拉得到；
+/// 活动历史不重新下载。
+async fn only_the_super_category_arrives(b: &TestDevice, id: &str) {
     b.engine.sync_now().await.unwrap();
-    let row = super_row(b, &sup.id).await.expect("升级后应拉到大类");
+    let row = super_row(b, id).await.expect("升级后应拉到大类");
     assert_eq!(row.0, "甲");
     assert_eq!(
         count_for_device(b, "device-a").await,
         0,
         "活动历史不重新下载"
-    );
-    assert_eq!(
-        sync_cursor::read_or_epoch(&b.pool, &core_cursor)
-            .await
-            .unwrap(),
-        "2099-01-01T00:00:00Z"
     );
 }
 
@@ -266,7 +260,17 @@ async fn super_category_skipped_by_an_older_version_arrives_on_drive() {
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive.clone()).await;
     let b = make_device("device-b", drive.clone()).await;
-    super_category_skipped_by_an_older_version_arrives(&a, &b).await;
+    let id = push_activity_and_super_category(&a).await;
+    sync_cursor::write(&b.pool, "drive_files", "2099-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    only_the_super_category_arrives(&b, &id).await;
+    assert_eq!(
+        sync_cursor::read_or_epoch(&b.pool, "drive_files")
+            .await
+            .unwrap(),
+        "2099-01-01T00:00:00Z"
+    );
 }
 
 #[tokio::test]
@@ -274,14 +278,7 @@ async fn super_category_skipped_by_an_older_version_arrives_on_webdav() {
     let dav = Arc::new(FakeDav::new());
     let a = make_webdav_device("device-a", dav.clone()).await;
     let b = make_webdav_device("device-b", dav.clone()).await;
-    super_category_skipped_by_an_older_version_arrives(&a, &b).await;
-    // 清空云端的命令靠 list_all 找文件,大类文件也要在里面
-    assert!(b
-        .engine
-        .cloud()
-        .list_all()
-        .await
-        .unwrap()
-        .iter()
-        .any(|file| file.name == "device.device-a.super_categories.json"));
+    let id = push_activity_and_super_category(&a).await;
+    bookmark_core_like_an_older_version(&b, &dav, "device-a").await;
+    only_the_super_category_arrives(&b, &id).await;
 }

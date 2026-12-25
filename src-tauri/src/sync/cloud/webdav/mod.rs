@@ -164,10 +164,6 @@ impl WebDavClient {
         Ok(true)
     }
 
-    pub(crate) fn time_precision(&self) -> Duration {
-        TIME_PRECISION
-    }
-
     pub(crate) fn push_interval(&self) -> Duration {
         PUSH_INTERVAL
     }
@@ -184,10 +180,6 @@ impl WebDavClient {
             Error::Crypto(_) => FailureKind::CredentialInvalid,
             _ => dav::failure_kind(e),
         }
-    }
-
-    pub(crate) fn pull_cursor_name(&self, dataset: Dataset) -> String {
-        format!("{}pull.{}", self.name_prefix, dataset.name())
     }
 
     pub(crate) fn push_fingerprint_name(&self, dataset: Dataset) -> String {
@@ -254,17 +246,22 @@ mod tests {
     use super::manifest::{manifest_path, Manifest};
     use super::*;
     use crate::repo::test_util::fresh_test_pool;
-    use crate::sync::cloud::{rewind_cursor, FileMeta};
-
-    pub(super) const EPOCH: &str = "1970-01-01T00:00:00Z";
+    use crate::sync::cloud::FileMeta;
 
     pub(super) async fn client(dav: &Arc<FakeDav>) -> WebDavClient {
         WebDavClient::with_fake_server(dav.clone(), fresh_test_pool().await, "me".into())
     }
 
-    /// 只跑核心数据集的一轮拉取，游标是 `cursor`。
-    pub(super) async fn list_core(client: &WebDavClient, cursor: &str) -> Vec<FileMeta> {
-        client.list(&[(Dataset::Core, cursor)]).await.unwrap()
+    /// 只跑核心数据集的一轮拉取，列出要处理的文件。
+    pub(super) async fn list_core(client: &WebDavClient) -> Vec<FileMeta> {
+        client.list(&[Dataset::Core]).await.unwrap()
+    }
+
+    /// 把这些文件都标成处理完了。
+    pub(super) async fn mark_all(client: &WebDavClient, files: &[FileMeta]) {
+        for file in files {
+            client.mark_handled(file).await.unwrap();
+        }
     }
 
     pub(super) async fn seed_manifest(
@@ -545,16 +542,17 @@ mod tests {
         let a = signed_in("probe-a").await;
         let b = signed_in("probe-b").await;
 
-        assert!(list_core(&b, EPOCH).await.is_empty());
+        assert!(list_core(&b).await.is_empty());
         a.upsert_by_name("device.probe-a.categories.json", b"[]")
             .await
             .unwrap();
         a.end_push_round().await.unwrap();
 
-        let first = list_core(&b, EPOCH).await;
+        let first = list_core(&b).await;
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].name, "device.probe-a.categories.json");
         assert_eq!(b.download(&first[0].id).await.unwrap().unwrap(), b"[]");
+        mark_all(&b, &first).await;
 
         // 隔一秒以上再写，服务器时间才会不同
         tokio::time::sleep(Duration::from_millis(1100)).await;
@@ -563,8 +561,7 @@ mod tests {
             .unwrap();
         a.end_push_round().await.unwrap();
 
-        let cursor = rewind_cursor(&first[0].modified_time, TIME_PRECISION).unwrap();
-        let second = list_core(&b, &cursor).await;
+        let second = list_core(&b).await;
         assert_eq!(second.len(), 1);
         assert!(second[0].modified_time > first[0].modified_time);
         assert_eq!(b.download(&second[0].id).await.unwrap().unwrap(), b"[1]");
@@ -703,11 +700,7 @@ mod tests {
             ),
         )
         .await;
-        timed(
-            "[blocked] pull: list",
-            client.list(&[(Dataset::Core, EPOCH)]),
-        )
-        .await;
+        timed("[blocked] pull: list", client.list(&[Dataset::Core])).await;
         println!("[probe] done; the probe directory stays until the block lifts: {base}");
     }
 

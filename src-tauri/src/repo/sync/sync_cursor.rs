@@ -49,6 +49,40 @@ pub async fn write(pool: &DbPool, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Writes (or updates) `key` and deletes all rows whose key starts with `obsolete_prefix` in a
+/// single transaction.
+pub async fn write_and_delete_prefix(
+    pool: &DbPool,
+    key: &str,
+    value: &str,
+    obsolete_prefix: &str,
+) -> Result<()> {
+    let key = key.to_string();
+    let value = value.to_string();
+    let prefix = obsolete_prefix.to_string();
+    pool.0
+        .call(move |conn| {
+            let tx = conn.transaction().db()?;
+            tx.execute(
+                "INSERT INTO sync_cursor(entity, last_pulled_at) VALUES(?1, ?2)
+                 ON CONFLICT(entity) DO UPDATE SET last_pulled_at = excluded.last_pulled_at",
+                rusqlite::params![key, value],
+            )
+            .db()?;
+            // Use `substr` for literal prefix matching so `_` or `%` in `obsolete_prefix` are not
+            // interpreted as `LIKE` wildcards.
+            tx.execute(
+                "DELETE FROM sync_cursor WHERE substr(entity, 1, length(?1)) = ?1",
+                [&prefix],
+            )
+            .db()?;
+            tx.commit().db()?;
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
 /// 删掉这个名字的一行。本来就没有也算成功。
 pub async fn delete(pool: &DbPool, key: &str) -> Result<()> {
     let key = key.to_string();
@@ -109,6 +143,31 @@ mod tests {
             read_or_epoch(&pool, "drive_files").await.unwrap(),
             "2026-05-16T11:00:00Z"
         );
+    }
+
+    /// `write_and_delete_prefix` 写一行、删掉这个前缀的行；别的服务器的行还在。
+    #[tokio::test]
+    async fn write_and_delete_prefix_keeps_other_servers() {
+        let pool = fresh_test_pool().await;
+        for name in [
+            "webdav.a.pull.core",
+            "webdav.a.pull.chat",
+            "webdav.b.pull.core",
+        ] {
+            write(&pool, name, "x").await.unwrap();
+        }
+        write_and_delete_prefix(&pool, "webdav.a.peer.1", "{}", "webdav.a.pull.")
+            .await
+            .unwrap();
+        for (name, expected) in [
+            ("webdav.a.peer.1", Some("{}")),
+            ("webdav.a.pull.core", None),
+            ("webdav.a.pull.chat", None),
+            ("webdav.b.pull.core", Some("x")),
+        ] {
+            let value = read(&pool, name).await.unwrap();
+            assert_eq!(value.as_deref(), expected, "{name}");
+        }
     }
 
     /// `delete` 只删这个名字的一行，别的行还在；再删一次也不报错。

@@ -10,10 +10,10 @@
 //! client, shared by every device signed into the same account with the same
 //! client id.
 //!
-//! Each backend carries its own credential: [`DriveClient`] holds a `DbPool`,
-//! reads the access token from `auth_state` before every request and refreshes
-//! it once when Drive answers 401. That table is the only one a backend reads;
-//! the outbox, the cursors and the activity tables belong to the engine.
+//! [`DriveClient`] manages its own credentials and pull progress: it reads the
+//! access token from `auth_state` before each request (refreshing once on 401)
+//! and persists per-dataset pull cursors in `sync_cursor`. The outbox, push
+//! fingerprints, and activity tables belong to the sync engine.
 
 pub mod auth;
 mod auth_callback;
@@ -31,8 +31,9 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::error::{Error, Result};
+use crate::repo::sync::sync_cursor;
 use crate::storage::DbPool;
-use crate::sync::cloud::{http_client, FailureKind, FileMeta};
+use crate::sync::cloud::{http_client, FailureKind, FileMeta, RoundProgress};
 use crate::sync::file_name::{Dataset, FileKind, FileName};
 
 const DRIVE_BASE: &str = "https://www.googleapis.com/drive/v3";
@@ -41,10 +42,6 @@ const UPLOAD_BASE: &str = "https://www.googleapis.com/upload/drive/v3";
 /// Drive's sync cadence: 5 minutes.
 const DRIVE_PUSH_INTERVAL: Duration = Duration::from_secs(300);
 const DRIVE_PULL_INTERVAL: Duration = Duration::from_secs(300);
-
-/// Drive uses zero because its timestamps are precise enough, and pull already
-/// stops before failed files instead of advancing past them.
-const TIME_PRECISION: Duration = Duration::ZERO;
 
 /// One entry of Google's file listing, as it arrives. `size` comes as a string
 /// and is missing for folders; the rest of the engine sees the converted
@@ -107,18 +104,8 @@ fn push_fingerprint_name(dataset: Dataset) -> String {
     format!("push.{}", dataset.name())
 }
 
-/// The earliest of the streams' cursors: a listing by time from there covers
-/// every stream.
-fn earliest_cursor<'a>(streams: &[(Dataset, &'a str)]) -> &'a str {
-    streams
-        .iter()
-        .map(|(_, cursor)| *cursor)
-        .min()
-        .unwrap_or("")
-}
-
-/// The Google Drive backend. `pool` serves one purpose: reading and writing
-/// `auth_state`, which holds the access token and when it expires.
+/// Google Drive sync backend. Uses `pool` to read and write `auth_state`
+/// (access token) and `sync_cursor` (per-dataset pull cursors).
 pub struct DriveClient {
     pool: DbPool,
     server: Server,
@@ -142,10 +129,6 @@ impl DriveClient {
         }
     }
 
-    pub(super) fn time_precision(&self) -> Duration {
-        TIME_PRECISION
-    }
-
     pub(super) fn push_interval(&self) -> Duration {
         DRIVE_PUSH_INTERVAL
     }
@@ -166,10 +149,6 @@ impl DriveClient {
         failure_kind(e)
     }
 
-    pub(super) fn pull_cursor_name(&self, dataset: Dataset) -> String {
-        pull_cursor_name(dataset)
-    }
-
     pub(super) fn push_fingerprint_name(&self, dataset: Dataset) -> String {
         push_fingerprint_name(dataset)
     }
@@ -178,8 +157,67 @@ impl DriveClient {
         "push.version".into()
     }
 
-    pub(super) async fn list(&self, streams: &[(Dataset, &str)]) -> Result<Vec<FileMeta>> {
-        let modified_after = earliest_cursor(streams);
+    /// Lists unhandled remote files for `datasets` along with this round's
+    /// [`RoundProgress`].
+    ///
+    /// Drive only supports time-range queries, so this performs one listing from
+    /// the earliest dataset cursor and filters each dataset's files past its own
+    /// cursor. Also advances cursors immediately for datasets with no new files
+    /// so later rounds do not re-list from stale cursors.
+    pub(super) async fn list(
+        &self,
+        datasets: &[Dataset],
+    ) -> Result<(Vec<FileMeta>, RoundProgress)> {
+        let mut cursors = Vec::new();
+        for dataset in datasets {
+            let name = pull_cursor_name(*dataset);
+            let cursor = sync_cursor::read_or_epoch(&self.pool, &name).await?;
+            cursors.push((*dataset, cursor));
+        }
+        let earliest = cursors.iter().map(|(_, cursor)| cursor.as_str()).min();
+        let listed = self.list_since(earliest.unwrap_or("")).await?;
+        let (files, progress) = RoundProgress::start(listed, &cursors);
+        // Datasets with no new files this round will never trigger `mark_handled`,
+        // so advance their cursors now to avoid redundant listings next round.
+        for dataset in datasets {
+            self.advance_cursor(*dataset, &progress).await?;
+        }
+        Ok((files, progress))
+    }
+
+    /// Marks `file` as handled and advances its dataset's pull cursor if all
+    /// preceding files in that dataset are also handled.
+    pub(super) async fn mark_handled(
+        &self,
+        progress: &mut RoundProgress,
+        file: &FileMeta,
+    ) -> Result<()> {
+        match progress.mark_handled(&file.id) {
+            Some(dataset) => self.advance_cursor(dataset, progress).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Advances `dataset`'s pull cursor to the latest contiguously handled
+    /// timestamp from this round; does not write if it is not newer than the
+    /// stored cursor.
+    async fn advance_cursor(&self, dataset: Dataset, progress: &RoundProgress) -> Result<()> {
+        let Some(time) = progress.handled_until(dataset) else {
+            return Ok(());
+        };
+        let name = pull_cursor_name(dataset);
+        let cursor = sync_cursor::read_or_epoch(&self.pool, &name).await?;
+        // Never move this dataset's cursor backward when another lagging dataset
+        // caused earlier files to be listed.
+        if time > cursor.as_str() {
+            sync_cursor::write(&self.pool, &name, time).await?;
+        }
+        Ok(())
+    }
+
+    /// Lists all cloud files modified strictly after `modified_after` in
+    /// ascending order of modification time; an empty string lists all files.
+    pub(super) async fn list_since(&self, modified_after: &str) -> Result<Vec<FileMeta>> {
         self.with_token_retry(|tok| {
             let after = modified_after.to_string();
             async move { self.server.list(&tok, &after).await }
@@ -235,7 +273,7 @@ impl DriveClient {
             kind: FileKind::Tombstone,
         }
         .to_file_name();
-        let files = self.list(&[]).await?;
+        let files = self.list_since("").await?;
         let mut deleted = 0u64;
         for f in files
             .iter()
@@ -263,7 +301,7 @@ impl DriveClient {
             .map_err(|e| Error::Other(format!("上传 tombstone 失败（云端未动，请重试）: {e}")))?;
 
         let prefix = FileName::device_prefix(device_id);
-        let files = self.list(&[]).await?;
+        let files = self.list_since("").await?;
         let mut deleted = 0u64;
         for f in files
             .iter()
@@ -389,6 +427,7 @@ async fn http_list_appdata_files(
                 id: f.id,
                 name: f.name,
                 modified_time: f.modified_time,
+                push_count: None,
                 size: f.size.and_then(|s| s.parse::<u64>().ok()),
             });
         }
@@ -434,6 +473,7 @@ async fn http_find_by_name(
         id: f.id,
         name: f.name,
         modified_time: f.modified_time,
+        push_count: None,
         size: f.size.and_then(|s| s.parse::<u64>().ok()),
     }))
 }
@@ -574,6 +614,7 @@ async fn http_err(stage: &'static str, resp: reqwest::Response) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::repo::test_util::fresh_test_pool;
 
     fn oauth(operation: &'static str, status: u16) -> Error {
         Error::OAuthHttp {
@@ -581,6 +622,80 @@ mod tests {
             status,
             body: String::new(),
         }
+    }
+
+    /// 游标的名字钉死：老用户的数据库里存的就是这些，改一个就找不到原来那一行。
+    #[test]
+    fn pull_cursor_names_never_change() {
+        use Dataset::{AiSummaries, Chat, Core, Memory, SiteRules, SuperCategories, Version};
+        assert_eq!(
+            [
+                Version,
+                Core,
+                SiteRules,
+                SuperCategories,
+                AiSummaries,
+                Chat,
+                Memory
+            ]
+            .map(pull_cursor_name),
+            [
+                "pull.version",
+                "drive_files",
+                "pull.site_rules",
+                "pull.super_categories",
+                "pull.ai_summaries",
+                "pull.chat",
+                "pull.memory"
+            ]
+        );
+    }
+
+    /// Core 的 b 重新上传过，还没处理完。SiteRules 的游标更早，所以旧的 a 也列了出来：
+    /// 能移到的时间只有 a 的，但 Core 的游标不能退回去。b 处理完以后才往后移。
+    #[tokio::test]
+    async fn the_cursor_never_moves_back_when_another_dataset_is_behind() {
+        let pool = fresh_test_pool().await;
+        let drive = DriveClient::with_fake_drive(Default::default(), pool.clone());
+        let file = |name: &str, time: &str| FileMeta {
+            id: name.to_string(),
+            name: name.to_string(),
+            modified_time: time.to_string(),
+            push_count: None,
+            size: None,
+        };
+        let files = vec![
+            file("device.a.categories.json", "2026-05-15T10:01:00Z"),
+            file("device.b.categories.json", "2026-05-15T10:03:00Z"),
+        ];
+        let core_cursor = "2026-05-15T10:02:00Z";
+        sync_cursor::write(&pool, "drive_files", core_cursor)
+            .await
+            .unwrap();
+        let cursors = [
+            (Dataset::Core, core_cursor.to_string()),
+            (Dataset::SiteRules, "2026-05-15T10:00:00Z".to_string()),
+        ];
+        let (_, mut progress) = RoundProgress::start(files, &cursors);
+        assert_eq!(
+            progress.handled_until(Dataset::Core),
+            Some("2026-05-15T10:01:00Z")
+        );
+
+        drive
+            .advance_cursor(Dataset::Core, &progress)
+            .await
+            .unwrap();
+        let cursor = sync_cursor::read(&pool, "drive_files").await.unwrap();
+        assert_eq!(cursor.as_deref(), Some(core_cursor));
+
+        progress.mark_handled("device.b.categories.json");
+        drive
+            .advance_cursor(Dataset::Core, &progress)
+            .await
+            .unwrap();
+        let cursor = sync_cursor::read(&pool, "drive_files").await.unwrap();
+        assert_eq!(cursor.as_deref(), Some("2026-05-15T10:03:00Z"));
     }
 
     /// 要用户重新登录的只有三种：refresh 被 Google 拒（400 / 401）、本地解不开密、

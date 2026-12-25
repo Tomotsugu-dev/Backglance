@@ -12,7 +12,6 @@ use crate::repo::sync::sync_cursor;
 use crate::repo::test_util::DataDirOverride;
 use crate::storage::{DbPool, SqliteResultExt};
 use crate::sync::cloud::drive::InMemoryDriveStore;
-use crate::sync::file_name::Dataset;
 
 /// Test 1：A push 3 行 → B pull → B 看到 3 行 mirror，self 也保留 3 行；A/B 互不串
 #[tokio::test]
@@ -190,9 +189,8 @@ async fn pull_uses_default_settings_when_settings_cannot_be_read() {
         "核心数据照常合并"
     );
     assert_eq!(ai_summary_count(&b).await, 0, "AI 总结算关着");
-    let ai_cursor = cloud.pull_cursor_name(Dataset::AiSummaries);
     assert_eq!(
-        sync_cursor::read_or_epoch(&b.pool, &ai_cursor)
+        sync_cursor::read_or_epoch(&b.pool, "pull.ai_summaries")
             .await
             .unwrap(),
         "1970-01-01T00:00:00Z",

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use chrono::{Duration, Local};
 
 use super::fixtures::{
-    ai_summary_count, count_for_device, enable_ai_summaries_sync, insert_sealed, make_device,
-    make_webdav_device, webdav_day_file,
+    ai_summary_count, count_for_device, enable_ai_summaries_sync, gets_since, insert_sealed,
+    make_device, make_webdav_device, webdav_day_file,
 };
 use crate::repo::sync::sync_cursor;
 use crate::storage::{utc_now_rfc3339, SqliteResultExt};
@@ -15,7 +15,6 @@ use crate::sync::cloud::drive::InMemoryDriveStore;
 use crate::sync::cloud::webdav::{FakeDav, WebDavClient};
 use crate::sync::cloud::CloudBackend;
 use crate::sync::engine::encryption::generate_passphrase;
-use crate::sync::file_name::Dataset;
 
 /// 核心模型验证：
 /// 1. 短口令被拒（[SYNC_PASSPHRASE_TOO_SHORT]）；
@@ -234,16 +233,15 @@ async fn encryption_skips_tampered_renamed_and_missing_files_on_drive_and_webdav
     a.engine.sync_now().await.unwrap();
     assert_eq!(count_for_device(&a, "device-b").await, 0);
     assert!(a.engine.status().await.encryption.has_unreadable_ciphertext);
-    let core_cursor = a.engine.cloud().pull_cursor_name(Dataset::Core);
     assert!(
-        sync_cursor::read_or_epoch(&a.pool, &core_cursor)
+        sync_cursor::read_or_epoch(&a.pool, "drive_files")
             .await
             .unwrap()
             .as_str()
             > "1970-01-01T00:00:00Z"
     );
 
-    // 3. WebDAV：A 加密传、B 先未加密看不到 → B 开启同口令补拉成功；404 文件同样跳过推进游标
+    // 3. WebDAV：A 加密传、B 先未加密看不到 → B 开启同口令补拉成功；404 文件跳过，不再重试
     let dav = Arc::new(FakeDav::new());
     let wa = make_webdav_device("webdav-a", dav.clone()).await;
     let wb = make_webdav_device("webdav-b", dav.clone()).await;
@@ -273,20 +271,17 @@ async fn encryption_skips_tampered_renamed_and_missing_files_on_drive_and_webdav
             .has_unreadable_ciphertext
     );
 
-    // 删除 B 的一个已上传文件制造 404，A 加密模式 pull 跳过推进游标
+    // 删除 B 的一个已上传文件制造 404：A 开着加密，跳过它，下一轮不再下载
     insert_sealed(&wb, "Vanishing", today, 30).await;
     wb.engine.sync_now().await.unwrap();
     let vanished = webdav_day_file("webdav-b", today);
     assert!(dav.take_file(&vanished).await.is_some());
+    let from = dav.calls().await.len();
     wa.engine.sync_now().await.unwrap();
-    let wa_cursor = wa.engine.cloud().pull_cursor_name(Dataset::Core);
-    assert!(
-        sync_cursor::read_or_epoch(&wa.pool, &wa_cursor)
-            .await
-            .unwrap()
-            .as_str()
-            > "1970-01-01T00:00:00Z"
-    );
+    assert!(gets_since(&dav, from).await.contains(&vanished));
+    let from = dav.calls().await.len();
+    wa.engine.sync_now().await.unwrap();
+    assert!(!gets_since(&dav, from).await.contains(&vanished));
 }
 
 /// Drive 上已经不在的文件，下载得到 `None`；服务器出错还是报错，不能当成文件不在。
@@ -333,8 +328,7 @@ async fn an_unreadable_file_does_not_hold_the_cursor_back() {
     b.engine.sync_now().await.unwrap();
     assert_eq!(count_for_device(&b, "device-a").await, 0);
     assert!(b.engine.status().await.encryption.has_unreadable_ciphertext);
-    let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
-    let cursor = sync_cursor::read_or_epoch(&b.pool, &core_cursor)
+    let cursor = sync_cursor::read_or_epoch(&b.pool, "drive_files")
         .await
         .unwrap();
     assert!(

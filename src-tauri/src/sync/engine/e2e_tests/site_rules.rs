@@ -5,8 +5,8 @@ use std::sync::Arc;
 use chrono::{Local, Timelike};
 
 use super::fixtures::{
-    count_for_device, gets_since, insert_sealed, make_device, make_webdav_device,
-    publish_version_file, TestDevice,
+    bookmark_core_like_an_older_version, count_for_device, gets_since, insert_sealed, make_device,
+    make_webdav_device, publish_version_file, TestDevice,
 };
 use crate::repo::sync::sync_cursor;
 use crate::storage::{DbPool, SqliteResultExt};
@@ -14,7 +14,6 @@ use crate::sync::cloud::drive::{DriveClient, InMemoryDriveStore};
 use crate::sync::cloud::webdav::{save_test_credentials, Call, FakeDav, WebDavClient};
 use crate::sync::cloud::CloudBackend;
 use crate::sync::engine::SyncEngine;
-use crate::sync::file_name::Dataset;
 
 fn site_rule_body(host: &str, category: &str) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!([{
@@ -222,9 +221,9 @@ async fn site_rules_first_pull_retries_and_preserves_progress_after_restart() {
     sync_cursor::write(&b.pool, "drive_files", "2099-01-01T00:00:00Z")
         .await
         .unwrap();
-    let rule_cursor = b.engine.cloud().pull_cursor_name(Dataset::SiteRules);
+    let rule_cursor = "pull.site_rules";
     assert_eq!(
-        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+        sync_cursor::read_or_epoch(&b.pool, rule_cursor)
             .await
             .unwrap(),
         "1970-01-01T00:00:00Z"
@@ -239,7 +238,7 @@ async fn site_rules_first_pull_retries_and_preserves_progress_after_restart() {
         .find(|file| file.name == "device.device-a.site_rules.json")
         .unwrap();
     assert!(
-        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+        sync_cursor::read_or_epoch(&b.pool, rule_cursor)
             .await
             .unwrap()
             < failed_file.modified_time
@@ -269,7 +268,7 @@ async fn site_rules_first_pull_retries_and_preserves_progress_after_restart() {
             .unwrap(),
         "2099-01-01T00:00:00Z"
     );
-    let saved_progress = sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+    let saved_progress = sync_cursor::read_or_epoch(&b.pool, rule_cursor)
         .await
         .unwrap();
     assert!(saved_progress.as_str() > "1970-01-01T00:00:00Z");
@@ -282,7 +281,7 @@ async fn site_rules_first_pull_retries_and_preserves_progress_after_restart() {
     );
     restarted.sync_now().await.unwrap();
     assert_eq!(
-        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+        sync_cursor::read_or_epoch(&b.pool, rule_cursor)
             .await
             .unwrap(),
         saved_progress
@@ -301,7 +300,7 @@ async fn site_rules_first_pull_retries_and_preserves_progress_after_restart() {
         ("video".into(), None)
     );
     assert!(
-        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+        sync_cursor::read_or_epoch(&b.pool, rule_cursor)
             .await
             .unwrap()
             > saved_progress
@@ -339,7 +338,7 @@ async fn site_rules_pull_retries_database_failures_without_blocking_core() {
         .into_iter()
         .find(|file| file.name == "device.device-a.categories.json")
         .unwrap();
-    let rule_cursor = b.engine.cloud().pull_cursor_name(Dataset::SiteRules);
+    let rule_cursor = "pull.site_rules";
     b.pool
         .0
         .call(|conn| {
@@ -364,7 +363,7 @@ async fn site_rules_pull_retries_database_failures_without_blocking_core() {
         .unwrap();
     assert_eq!(rows, 0);
     assert_eq!(
-        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+        sync_cursor::read_or_epoch(&b.pool, rule_cursor)
             .await
             .unwrap(),
         "1970-01-01T00:00:00Z"
@@ -389,7 +388,7 @@ async fn site_rules_pull_retries_database_failures_without_blocking_core() {
         ("video".into(), None)
     );
     assert!(
-        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+        sync_cursor::read_or_epoch(&b.pool, rule_cursor)
             .await
             .unwrap()
             .as_str()
@@ -424,9 +423,9 @@ async fn site_rules_pull_continues_when_a_core_file_fails() {
             .unwrap(),
         "1970-01-01T00:00:00Z"
     );
-    let rule_cursor = b.engine.cloud().pull_cursor_name(Dataset::SiteRules);
+    let rule_cursor = "pull.site_rules";
     assert!(
-        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
+        sync_cursor::read_or_epoch(&b.pool, rule_cursor)
             .await
             .unwrap()
             .as_str()
@@ -434,6 +433,7 @@ async fn site_rules_pull_continues_when_a_core_file_fails() {
     );
 }
 
+/// A 还没有网站规则文件：B 照样记下这一版清单，空转只发一个 PROPFIND；规则来了照样拉到。
 #[tokio::test]
 async fn site_rules_empty_webdav_stream_remembers_the_manifest_until_rules_arrive() {
     let dav = Arc::new(FakeDav::new());
@@ -441,17 +441,8 @@ async fn site_rules_empty_webdav_stream_remembers_the_manifest_until_rules_arriv
     let b = make_webdav_device("device-b", dav.clone()).await;
     insert_sealed(&a, "Code", Local::now(), 30).await;
     a.engine.sync_now().await.unwrap();
-    let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
-    sync_cursor::write(&b.pool, &core_cursor, "2099-01-01T00:00:00Z")
-        .await
-        .unwrap();
-    b.engine
-        .cloud()
-        .list(&[(Dataset::Core, "2099-01-01T00:00:00Z")])
-        .await
-        .unwrap();
 
-    // 版本流第一轮合并 A 的版本文件，第二轮才记下书签
+    // 第一轮合并 A 的文件，第二轮才记下这一版清单处理完了
     b.engine.sync_now().await.unwrap();
     b.engine.sync_now().await.unwrap();
     let before = dav.calls().await.len();
@@ -467,15 +458,10 @@ async fn site_rules_empty_webdav_stream_remembers_the_manifest_until_rules_arriv
         stored_site_rule(&b.pool, "example.com").await,
         ("code".into(), None)
     );
-    assert_eq!(count_for_device(&b, "device-a").await, 0);
-    assert_eq!(
-        sync_cursor::read_or_epoch(&b.pool, &core_cursor)
-            .await
-            .unwrap(),
-        "2099-01-01T00:00:00Z"
-    );
 }
 
+/// 旧版本拉完了核心数据，没认出网站规则。升级后网站规则有自己的书签，照样拉得到，
+/// 失败了会重试；核心数据不重新下载。
 #[tokio::test]
 async fn site_rules_first_pull_on_webdav_uses_its_own_bookmark_and_retries() {
     let dav = Arc::new(FakeDav::new());
@@ -487,46 +473,16 @@ async fn site_rules_first_pull_on_webdav_uses_its_own_bookmark_and_retries() {
         .await
         .unwrap();
     a.engine.sync_now().await.unwrap();
-    let core_cursor = b.engine.cloud().pull_cursor_name(Dataset::Core);
-    let rule_cursor = b.engine.cloud().pull_cursor_name(Dataset::SiteRules);
-    sync_cursor::write(&b.pool, &core_cursor, "2099-01-01T00:00:00Z")
-        .await
-        .unwrap();
-    assert!(b
-        .engine
-        .cloud()
-        .list(&[(Dataset::Core, "2099-01-01T00:00:00Z")])
-        .await
-        .unwrap()
-        .is_empty());
-    assert!(b
-        .engine
-        .cloud()
-        .list_all()
-        .await
-        .unwrap()
-        .iter()
-        .any(|file| file.name == "device.device-a.site_rules.json"));
+    bookmark_core_like_an_older_version(&b, &dav, "device-a").await;
 
+    // 第一轮清单下载失败，第二轮规则文件不在，第三轮才拉到
     let before = dav.calls().await.len();
     dav.fail_gets_under(Some(("manifest.device-a.json", 500)))
         .await;
-    assert!(b.engine.sync_now().await.is_err());
-    assert_eq!(
-        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
-            .await
-            .unwrap(),
-        "1970-01-01T00:00:00Z"
-    );
+    b.engine.sync_now().await.unwrap();
     dav.fail_gets_under(None).await;
     let body = dav.take_file("device-a/site_rules.json").await.unwrap();
     b.engine.sync_now().await.unwrap();
-    assert_eq!(
-        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
-            .await
-            .unwrap(),
-        "1970-01-01T00:00:00Z"
-    );
     dav.seed_file("device-a/site_rules.json", &body).await;
     b.engine.sync_now().await.unwrap();
     assert_eq!(
@@ -534,19 +490,6 @@ async fn site_rules_first_pull_on_webdav_uses_its_own_bookmark_and_retries() {
         ("code".into(), None)
     );
     assert_eq!(count_for_device(&b, "device-a").await, 0);
-    assert_eq!(
-        sync_cursor::read_or_epoch(&b.pool, &core_cursor)
-            .await
-            .unwrap(),
-        "2099-01-01T00:00:00Z"
-    );
-    assert!(
-        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
-            .await
-            .unwrap()
-            .as_str()
-            > "1970-01-01T00:00:00Z"
-    );
     assert!(gets_since(&dav, before).await.iter().all(|path| [
         "manifest.device-a.json",
         "device-a/site_rules.json",
@@ -574,26 +517,21 @@ async fn site_rules_pull_retries_older_peer_after_a_manifest_download_failure() 
         .await
         .unwrap();
     c.engine.sync_now().await.unwrap();
-    let rule_cursor = b.engine.cloud().pull_cursor_name(Dataset::SiteRules);
 
     dav.fail_gets_under(Some(("manifest.device-a.json", 500)))
         .await;
-    assert!(b.engine.sync_now().await.is_err());
+    b.engine.sync_now().await.unwrap();
     assert_eq!(
-        sync_cursor::read_or_epoch(&b.pool, &rule_cursor)
-            .await
-            .unwrap(),
-        "1970-01-01T00:00:00Z"
+        stored_site_rule(&b.pool, "newer.example").await,
+        ("video".into(), None),
+        "A 的清单读不了，不影响 C"
     );
     dav.fail_gets_under(None).await;
     b.engine.sync_now().await.unwrap();
     assert_eq!(
         stored_site_rule(&b.pool, "older.example").await,
-        ("code".into(), None)
-    );
-    assert_eq!(
-        stored_site_rule(&b.pool, "newer.example").await,
-        ("video".into(), None)
+        ("code".into(), None),
+        "C 的清单更新，A 照样补上"
     );
 }
 
@@ -624,16 +562,14 @@ async fn site_rules_pull_cursors_are_separate_when_switching_back_to_drive() {
         .pause_flushes()
         .await
         .replace_cloud(CloudBackend::from(client));
-    let webdav_cursor = b.engine.cloud().pull_cursor_name(Dataset::SiteRules);
     b.engine.sync_now().await.unwrap();
     assert_eq!(
         stored_site_rule(&b.pool, "webdav.example").await,
         ("video".into(), None)
     );
-    let webdav_progress = sync_cursor::read_or_epoch(&b.pool, &webdav_cursor)
-        .await
-        .unwrap();
-    assert!(webdav_progress.as_str() > "1970-01-01T00:00:00Z");
+    let bookmarks = "webdav.fake.peer.device-a";
+    let webdav_progress = sync_cursor::read(&b.pool, bookmarks).await.unwrap();
+    assert!(webdav_progress.is_some());
     assert_eq!(
         sync_cursor::read_or_epoch(&b.pool, "pull.site_rules")
             .await
@@ -659,9 +595,7 @@ async fn site_rules_pull_cursors_are_separate_when_switching_back_to_drive() {
             > "1970-01-01T00:00:00Z"
     );
     assert_eq!(
-        sync_cursor::read_or_epoch(&b.pool, &webdav_cursor)
-            .await
-            .unwrap(),
+        sync_cursor::read(&b.pool, bookmarks).await.unwrap(),
         webdav_progress
     );
 }
