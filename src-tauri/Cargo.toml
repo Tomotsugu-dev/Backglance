@@ -139,6 +139,14 @@ x11rb = { version = "0.14", default-features = false, features = ["screensaver",
 # nothing new is compiled.
 gtk = "0.18"
 
+# Tests only; none of this goes into the app.
+[dev-dependencies]
+# Random steps for the sync tests. When a run fails, it cuts the steps down to a short example.
+# Only "std": the other default features run each test in its own process, which is not needed.
+proptest = { version = "1", default-features = false, features = ["std"] }
+# test-util: skip the real one-second wait between two manifest uploads
+tokio = { version = "1", features = ["test-util"] }
+
 # CI / 本地开发期 lint。新成员加进来时 clippy 即报，不再依赖手动审计。
 # 不开 needless_pass_by_value：Tauri callback 强制按值签名（MenuEvent / TrayIconEvent）、
 # Tauri 命令参数惯例用 String（避免 lifetime 噪音），开了也是噪声多于收益。

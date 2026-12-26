@@ -1,7 +1,7 @@
 //! Outbox push: finds which cloud files are dirty from a batch of outbox rows,
 //! uploads these files, then deletes their rows.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 
@@ -129,8 +129,10 @@ impl PushRound<'_> {
 /// Callers must delete `unknown_ids` from `sync_outbox`. Batches are read from
 /// the lowest `id` with a fixed limit, so leaving unmapped rows behind would
 /// read them first every round and crowd out later rows.
-fn dirty_files(rows: &[OutboxRow]) -> (HashMap<FileKind, Vec<i64>>, Vec<i64>) {
-    let mut files: HashMap<FileKind, Vec<i64>> = HashMap::new();
+fn dirty_files(rows: &[OutboxRow]) -> (BTreeMap<FileKind, Vec<i64>>, Vec<i64>) {
+    // Files upload in the order of this map. A `HashMap` has a different order on
+    // every run, so a failure could not be reproduced.
+    let mut files: BTreeMap<FileKind, Vec<i64>> = BTreeMap::new();
     let mut unknown_ids: Vec<i64> = Vec::new();
     for row in rows {
         match from_outbox(row) {
