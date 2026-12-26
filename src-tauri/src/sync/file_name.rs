@@ -19,7 +19,7 @@ pub(crate) struct FileName {
     pub(crate) kind: FileKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum FileKind {
     /// One file per day: the date the rows belong to.
     Activities(NaiveDate),
