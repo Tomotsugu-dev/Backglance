@@ -66,14 +66,33 @@ impl World {
             }
             Step::Restart { device } => self.devices[device].restart(),
             Step::HoldClock(hold) => self.dav.hold_clock(hold).await,
+            Step::DeleteFolder => self.delete_folder().await,
+            Step::DeleteManifest { device } => {
+                self.dav.delete_manifest_of(DEVICE_IDS[device]).await;
+            }
         }
     }
 
-    /// 一切恢复正常：做完停在半路的，再让每台设备同步几轮。
+    /// 等每台设备手上的上传做完再删：上传到一半的时候删，刚传的文件可能漏，这种情况不处理
+    /// （ADR-0027）。
+    async fn delete_folder(&mut self) {
+        for device in &mut self.devices {
+            device.finish_sync().await;
+            if device.is_in_its_first_upload().await {
+                device.start_sync().await;
+                device.finish_sync().await;
+            }
+        }
+        self.dav.delete_sync_folder().await;
+    }
+
+    /// 一切恢复正常：做完停在半路的，每台设备再用一会儿、同步几轮，最后加入一台新设备。
     async fn recover(&mut self) {
         self.dav.hold_clock(false).await;
         for device in &mut self.devices {
             device.finish_sync().await;
+            // 有新活动要上传时，设备才会发现自己的清单没了
+            device.record(0).await;
         }
         for _ in 0..3 {
             for device in &mut self.devices {
@@ -81,6 +100,10 @@ impl World {
                 device.finish_sync().await;
             }
         }
+        let mut newcomer = Device::new("device-new", self.dav.clone()).await;
+        newcomer.start_sync().await;
+        newcomer.finish_sync().await;
+        self.devices.push(newcomer);
     }
 
     async fn problems(&self) -> Vec<String> {

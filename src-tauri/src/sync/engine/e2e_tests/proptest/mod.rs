@@ -1,5 +1,5 @@
-//! 随机测试：三台设备用 WebDAV 同步，步骤由 `proptest` 随机排，断网、退出、两台同时同步
-//! 都可能落在任何一个请求上。
+//! 随机测试：三台设备用 WebDAV 同步，步骤由 `proptest` 随机排，断网、退出、两台同时同步、
+//! 用户在网页上删文件，都可能落在任何一个请求上。
 //!
 //! 一层管一件事，从上往下读：
 //!
@@ -31,7 +31,8 @@ const DEVICE_IDS: [&str; 3] = ["device-a", "device-b", "device-c"];
 proptest! {
     #![proptest_config(config())]
 
-    /// 恢复正常以后，每台设备都有别的设备的全部活动，没变过的文件也没有下载第二次。
+    /// 恢复正常以后，每台设备都有别的设备的全部活动，最后加入的新设备也一样；没变过的文件
+    /// 没有下载第二次。
     #[test]
     fn random_steps_lose_nothing_and_download_nothing_twice(
         steps in prop::collection::vec(step::any_step(), 1..40)

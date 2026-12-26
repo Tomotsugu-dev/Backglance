@@ -22,6 +22,10 @@ pub(super) enum Step {
     Restart { device: usize },
     /// 按住或放开服务器的时钟：按住时，上传的文件都在同一秒。
     HoldClock(bool),
+    /// 用户在网页上删掉整个同步文件夹。
+    DeleteFolder,
+    /// 用户在网页上只删掉这台设备的清单。
+    DeleteManifest { device: usize },
 }
 
 /// 随机的一步。`=>` 前面的数字越大，这一种出现得越多。
@@ -39,7 +43,9 @@ pub(super) fn any_step() -> impl Strategy<Value = Step> {
         4 => device.clone().prop_map(|device| Step::StartSync { device }),
         8 => (device.clone(), 0..25usize, answer)
             .prop_map(|(device, requests, then)| Step::Continue { device, requests, then }),
-        1 => device.prop_map(|device| Step::Restart { device }),
+        1 => device.clone().prop_map(|device| Step::Restart { device }),
         1 => any::<bool>().prop_map(Step::HoldClock),
+        1 => Just(Step::DeleteFolder),
+        1 => device.prop_map(|device| Step::DeleteManifest { device }),
     ]
 }

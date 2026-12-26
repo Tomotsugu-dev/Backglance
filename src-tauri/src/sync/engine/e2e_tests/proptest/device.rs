@@ -10,6 +10,7 @@ use chrono::{Duration, Local, TimeZone};
 
 use super::super::fixtures::{count_for_device, insert_sealed, make_webdav_device, TestDevice};
 use super::downloads::Downloads;
+use crate::repo::sync::sync_cursor;
 use crate::sync::cloud::webdav::{Answer, Call, FakeDav, WebDavClient};
 use crate::sync::cloud::CloudBackend;
 use crate::sync::engine::SyncEngine;
@@ -48,6 +49,14 @@ impl Device {
     /// 这台设备上有几条 `owner` 记的活动。
     pub(super) async fn count_from(&self, owner: &str) -> i64 {
         count_for_device(&self.dev, owner).await
+    }
+
+    /// 第一次上传还没做完：传过文件，清单还一次都没写。
+    pub(super) async fn is_in_its_first_upload(&self) -> bool {
+        let pool = &self.dev.pool;
+        let pending = sync_cursor::read(pool, "webdav.fake.pending").await;
+        let push_count = sync_cursor::read(pool, "webdav.fake.push_count").await;
+        pending.unwrap().is_some() && push_count.unwrap().is_none()
     }
 
     pub(super) fn repeated_downloads(&self) -> &[String] {
