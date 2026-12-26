@@ -1,7 +1,13 @@
 {
   "markdown.extension.toc.levels": "2..6",
   "rust-analyzer.linkedProjects": ["src-tauri/Cargo.toml"],
+  "explorer.fileNesting.enabled": true,
+  "explorer.fileNesting.expand": false,
+  "explorer.fileNesting.patterns": {
+    "README.md": "0*.md",
+  },
   "files.exclude": {
+    "docs/pr": true,
     "**/node_modules": true,
     "**/dist": true,
     "**/dist-ssr": true,
