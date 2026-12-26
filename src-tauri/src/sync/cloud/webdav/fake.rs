@@ -140,6 +140,24 @@ impl FakeDav {
         self.state.lock().await.files.remove(path).map(|f| f.body)
     }
 
+    /// 用户在网页上删掉整个同步文件夹。
+    ///
+    /// 时钟多走一秒，按住时也一样：真的客户端两次上传清单至少隔一秒（`end_push_round`），
+    /// 所以删掉以后的新清单不会和旧的在同一秒。
+    pub(crate) async fn delete_sync_folder(&self) {
+        let mut st = self.state.lock().await;
+        st.files.clear();
+        st.dirs.clear();
+        st.clock += 1;
+    }
+
+    /// 用户在网页上只删掉这台设备的清单。时钟见 [`Self::delete_sync_folder`]。
+    pub(crate) async fn delete_manifest_of(&self, device_id: &str) {
+        let mut st = self.state.lock().await;
+        st.files.remove(&format!("manifest.{device_id}.json"));
+        st.clock += 1;
+    }
+
     /// 直接放一个文件进去，缺的父目录一并建好；不记调用、时钟照常推进。
     pub(crate) async fn seed_file(&self, path: &str, body: &[u8]) -> String {
         let mut st = self.state.lock().await;

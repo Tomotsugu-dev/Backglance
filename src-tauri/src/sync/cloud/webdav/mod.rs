@@ -80,8 +80,8 @@ pub(crate) async fn prepare_sync_root(server_url: &str, user: &str, password: &s
 /// The WebDAV backend. `pool` serves two purposes: reading the credentials from
 /// `auth_state` at the start of each round, and reading and writing this
 /// device's own rows in `sync_cursor` — its progress on each peer's manifest
-/// (`peer.*`) and the changes not yet written into its own manifest file
-/// (`pending`).
+/// (`peer.*`), pending changes not yet written into its own manifest
+/// (`pending`), and the push count used for its last manifest (`push_count`).
 pub(crate) struct WebDavClient {
     dav: Dav,
     upload_method: UploadMethod,

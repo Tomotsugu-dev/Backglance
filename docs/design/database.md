@@ -140,6 +140,7 @@ Each backend keeps its own rows, so one backend never reads another's progress, 
 | Push fingerprints | `push.ai_summaries`, `push.chat`, `push.memory`, `push.version` | `webdav.<host>.push.ai_summaries`, …, `webdav.<host>.push.version` |
 | Bookmarks | — | `webdav.<host>.peer.<device id>` |
 | Pending changes | — | `webdav.<host>.pending` |
+| Push count | — | `webdav.<host>.push_count` |
 
 Drive's names are the ones it had before WebDAV. Existing databases hold them, so they must not change. `<host>` is the server's host, with the port only when it is not the default, e.g. `dav.jianguoyun.com`.
 
@@ -153,13 +154,14 @@ The `push.*` rows record what each optional dataset looked like at its last uplo
 - `push.chat`: `<max updated_ts>:<row count>` of `chat_conversations`, then `|`, then `<max created_ts>:<row count>` of `chat_messages`. Both tables are in the memory database.
 - `push.memory`: the latest `ended_ts` among this device's own rows in `text_sessions` (memory database). It is also where the next upload starts: only the days with a session that ended after it are uploaded again.
 
-The bookmark and pending rows exist only on WebDAV, and the engine never reads them (ADR-0009, ADR-0026):
+The bookmark, pending and push count rows exist only on WebDAV, and the engine never reads them (ADR-0009, ADR-0026, ADR-0027):
 
 - `peer.<device id>`: that device's bookmarks, as JSON. The keys are dataset names (`core`, `ai_summaries`, `chat`, `memory`, …). A missing key means that dataset has not synced with this device yet. Each value has three fields:
   - `processed`: every file of the dataset up to this push count is finished.
   - `manifest_time`: the server time of the last manifest version in which every file was finished, or an empty string. While the manifest still has this time, it is not downloaded.
   - `handled`: the files finished after `processed`, as `{path: push count}`. It is written after each file, so a round that stops halfway loses nothing. It is left out when empty. When all files up to a push count are finished, they move into `processed`. Versions up to 0.14.3 ignore this field, so `processed` and `manifest_time` must always be written.
 - `pending`: this device's files that were uploaded or deleted but not yet written into its own manifest, as JSON `{uploaded, removed}`, with paths relative to the device directory. The row is deleted once the manifest is written.
+- `push_count`: the push count this device used for its last manifest. It is written before the manifest is uploaded, so it is never lower than the count in the cloud. When this row exists but the manifest is gone, the user has deleted it: the device uploads every file again and continues from this count.
 
 On WebDAV the listing does not go by time: a file is reported when its push count in the manifest is higher than the one in the bookmark. If the highest push count in a manifest is lower than the one in the bookmark, that device has started to count from 1 again, and the bookmark is dropped.
 
