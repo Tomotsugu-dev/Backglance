@@ -15,7 +15,7 @@ mod propfind;
 mod upload;
 
 #[cfg(test)]
-pub(crate) use fake::{Call, FakeDav};
+pub(crate) use fake::{Answer, Call, FakeDav};
 
 use std::time::{Duration, Instant};
 

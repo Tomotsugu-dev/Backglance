@@ -21,6 +21,7 @@ mod fixtures;
 mod optional_datasets;
 mod pause;
 mod private_data;
+mod proptest;
 mod push_round;
 mod reupload_progress;
 mod rounds;

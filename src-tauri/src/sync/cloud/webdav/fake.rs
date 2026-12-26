@@ -5,10 +5,13 @@
 //! 每次调用都记下来，测试据此断言「发了哪些请求、按什么顺序」。
 //! [`FakeDav::without_root`] 是新开的账号：同步根目录还不存在。
 //! [`FakeDav::refuse_move_overwrite`] 让它像坚果云那样不许 `MOVE` 覆盖已有的文件。
+//! [`FakeDav::hold_requests`] 让每个请求先停下，由测试决定什么时候回答、怎么回答。
 
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{poll_fn, Future};
+use std::task::Poll;
 
 use tokio::sync::Mutex;
 
@@ -25,6 +28,24 @@ pub(crate) enum Call {
     Move(String, String),
     Mkcol(String),
     Delete(String),
+}
+
+/// 请求停下以后，怎么回答它。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Normal,
+    /// 不处理，回这个状态码。
+    Refuse(u16),
+    /// 处理了，但回答在路上丢了，客户端看到的是失败。
+    LoseReply,
+}
+
+/// 见 [`FakeDav::hold_requests`]。
+struct Held {
+    on: bool,
+    /// 有一个请求刚停下，测试还没看到。
+    arrived: bool,
+    answer: Answer,
 }
 
 struct Stored {
@@ -66,6 +87,7 @@ pub(crate) struct FakeDav {
     /// 根目录在服务器上的路径，拼进 `href`，如 `/dav/hindsight/`。
     prefix: String,
     state: Mutex<State>,
+    held: std::sync::Mutex<Held>,
 }
 
 impl FakeDav {
@@ -93,6 +115,11 @@ impl FakeDav {
                 fail_propfinds: None,
                 without_modified: BTreeSet::new(),
                 calls: Vec::new(),
+            }),
+            held: std::sync::Mutex::new(Held {
+                on: false,
+                arrived: false,
+                answer: Answer::Normal,
             }),
         }
     }
@@ -204,6 +231,10 @@ impl FakeDav {
         self.state.lock().await.calls.clone()
     }
 
+    pub(crate) async fn last_call(&self) -> Option<Call> {
+        self.state.lock().await.calls.last().cloned()
+    }
+
     pub(crate) async fn file(&self, path: &str) -> Option<Vec<u8>> {
         self.state
             .lock()
@@ -251,8 +282,78 @@ fn http_err(stage: &'static str, status: u16, what: &str) -> Error {
     }
 }
 
+/// 停下请求，一个一个放行。
+impl FakeDav {
+    /// 之后每个请求都先停下：`poll` 一次停在那里，再 `poll` 一次才按 [`Self::answer_next`]
+    /// 定好的方式回答。所以同一时刻只能 `poll` 一台设备。
+    pub(crate) fn hold_requests(&self) {
+        self.held.lock().unwrap().on = true;
+    }
+
+    /// 有请求刚停下就返回 `true`，每个请求只报一次。
+    pub(crate) fn a_request_arrived(&self) -> bool {
+        std::mem::take(&mut self.held.lock().unwrap().arrived)
+    }
+
+    /// 定好下一个放行的请求怎么回答；再后面的照常。
+    pub(crate) fn answer_next(&self, answer: Answer) {
+        self.held.lock().unwrap().answer = answer;
+    }
+
+    async fn answered<T>(&self, request: impl Future<Output = Result<T>>) -> Result<T> {
+        let mut arrived = false;
+        let answer = poll_fn(|_| {
+            let mut held = self.held.lock().unwrap();
+            if !held.on {
+                return Poll::Ready(Answer::Normal);
+            }
+            if !arrived {
+                arrived = true;
+                held.arrived = true;
+                return Poll::Pending;
+            }
+            Poll::Ready(std::mem::replace(&mut held.answer, Answer::Normal))
+        })
+        .await;
+        match answer {
+            Answer::Normal => request.await,
+            Answer::Refuse(status) => Err(http_err("refused", status, "")),
+            Answer::LoseReply => {
+                let _ = request.await;
+                Err(http_err("reply lost", 504, ""))
+            }
+        }
+    }
+}
+
 impl DavOps for FakeDav {
     async fn propfind(&self, dir: &str) -> Result<Vec<DavEntry>> {
+        self.answered(self.do_propfind(dir)).await
+    }
+
+    async fn get(&self, path: &str) -> Result<Vec<u8>> {
+        self.answered(self.do_get(path)).await
+    }
+
+    async fn put(&self, path: &str, body: Vec<u8>) -> Result<()> {
+        self.answered(self.do_put(path, body)).await
+    }
+
+    async fn mv(&self, from: &str, to: &str) -> Result<()> {
+        self.answered(self.do_mv(from, to)).await
+    }
+
+    async fn mkcol(&self, dir: &str) -> Result<()> {
+        self.answered(self.do_mkcol(dir)).await
+    }
+
+    async fn delete(&self, path: &str) -> Result<()> {
+        self.answered(self.do_delete(path)).await
+    }
+}
+
+impl FakeDav {
+    async fn do_propfind(&self, dir: &str) -> Result<Vec<DavEntry>> {
         let dir = dir.trim_matches('/');
         let mut st = self.state.lock().await;
         st.calls.push(Call::Propfind(dir.to_string()));
@@ -291,7 +392,7 @@ impl DavOps for FakeDav {
         Ok(out)
     }
 
-    async fn get(&self, path: &str) -> Result<Vec<u8>> {
+    async fn do_get(&self, path: &str) -> Result<Vec<u8>> {
         let mut st = self.state.lock().await;
         st.calls.push(Call::Get(path.to_string()));
         if let Some(left) = &mut st.gets_left {
@@ -311,7 +412,7 @@ impl DavOps for FakeDav {
             .ok_or_else(|| http_err("get", 404, path))
     }
 
-    async fn put(&self, path: &str, body: Vec<u8>) -> Result<()> {
+    async fn do_put(&self, path: &str, body: Vec<u8>) -> Result<()> {
         let mut st = self.state.lock().await;
         st.calls.push(Call::Put(path.to_string()));
         if let Some((status, body)) = &st.fail_puts {
@@ -325,7 +426,7 @@ impl DavOps for FakeDav {
         Ok(())
     }
 
-    async fn mv(&self, from: &str, to: &str) -> Result<()> {
+    async fn do_mv(&self, from: &str, to: &str) -> Result<()> {
         let mut st = self.state.lock().await;
         st.calls.push(Call::Move(from.to_string(), to.to_string()));
         if !st.dirs.contains(parent_of(to)) {
@@ -338,11 +439,18 @@ impl DavOps for FakeDav {
             return Err(http_err("move", 404, from));
         };
         f.modified = st.tick();
+        // 同一台设备两次上传清单，真的客户端会隔开至少一秒（`end_push_round`）。
+        // 测试跳过了那次等待，所以这里补上，按住时钟时也一样。
+        let old = st.files.get(to).map(|old| old.modified.clone());
+        if to.starts_with("manifest.") && old.is_some_and(|old| old == f.modified) {
+            st.clock += 1;
+            f.modified = st.tick();
+        }
         st.files.insert(to.to_string(), f);
         Ok(())
     }
 
-    async fn mkcol(&self, dir: &str) -> Result<()> {
+    async fn do_mkcol(&self, dir: &str) -> Result<()> {
         let dir = dir.trim_matches('/');
         let mut st = self.state.lock().await;
         st.calls.push(Call::Mkcol(dir.to_string()));
@@ -365,7 +473,7 @@ impl DavOps for FakeDav {
         Ok(())
     }
 
-    async fn delete(&self, path: &str) -> Result<()> {
+    async fn do_delete(&self, path: &str) -> Result<()> {
         let names_a_dir = path.ends_with('/');
         let path = path.trim_matches('/');
         let mut st = self.state.lock().await;
