@@ -115,7 +115,7 @@ impl DriveClient {
     pub(crate) fn new(pool: DbPool) -> Self {
         Self {
             pool,
-            server: Server::Http(http_client()),
+            server: Server::Http,
         }
     }
 
@@ -347,8 +347,10 @@ impl DriveClient {
 
 /// Which server the requests go to: Google, or in tests a fake one in memory.
 enum Server {
-    /// All requests share this client, so they can reuse open connections.
-    Http(reqwest::Client),
+    /// Stores no HTTP client: each operation builds its own. A client reads the
+    /// system proxy only when it is built, so a stored one would keep using the
+    /// old proxy after the user changes it.
+    Http,
     #[cfg(test)]
     Fake(std::sync::Arc<InMemoryDriveStore>),
 }
@@ -356,7 +358,7 @@ enum Server {
 impl Server {
     async fn list(&self, token: &str, modified_after: &str) -> Result<Vec<FileMeta>> {
         match self {
-            Server::Http(client) => http_list_appdata_files(client, token, modified_after).await,
+            Server::Http => http_list_appdata_files(&http_client(), token, modified_after).await,
             #[cfg(test)]
             Server::Fake(store) => store.list_appdata_files(modified_after).await,
         }
@@ -364,7 +366,7 @@ impl Server {
 
     async fn download(&self, token: &str, file_id: &str) -> Result<Vec<u8>> {
         match self {
-            Server::Http(client) => http_download(client, token, file_id).await,
+            Server::Http => http_download(&http_client(), token, file_id).await,
             #[cfg(test)]
             Server::Fake(store) => store.download(file_id).await,
         }
@@ -372,7 +374,7 @@ impl Server {
 
     async fn upsert_by_name(&self, token: &str, name: &str, content: &[u8]) -> Result<String> {
         match self {
-            Server::Http(client) => http_upsert_by_name(client, token, name, content).await,
+            Server::Http => http_upsert_by_name(&http_client(), token, name, content).await,
             #[cfg(test)]
             Server::Fake(store) => store.upsert_by_name(name, content).await,
         }
@@ -380,7 +382,7 @@ impl Server {
 
     async fn delete(&self, token: &str, file_id: &str) -> Result<()> {
         match self {
-            Server::Http(client) => http_delete(client, token, file_id).await,
+            Server::Http => http_delete(&http_client(), token, file_id).await,
             #[cfg(test)]
             Server::Fake(store) => store.delete(file_id).await,
         }
@@ -613,6 +615,11 @@ async fn http_err(stage: &'static str, resp: reqwest::Response) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     use super::*;
     use crate::repo::test_util::fresh_test_pool;
 
@@ -721,5 +728,73 @@ mod tests {
             body: String::new(),
         };
         assert_eq!(failure_kind(&drive_500), Transient);
+    }
+
+    /// 软件开着的时候换了代理，后面的请求要走新的。代理用环境变量换，整个进程都会受影响，
+    /// 所以放到单独的子进程里跑。
+    #[test]
+    fn drive_follows_a_proxy_change() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args([
+            "--exact",
+            "--ignored",
+            "sync::cloud::drive::tests::proxy_change_in_its_own_process",
+        ]);
+        for name in ["ALL_PROXY", "HTTPS_PROXY", "NO_PROXY"] {
+            child.env_remove(name).env_remove(name.to_lowercase());
+        }
+        let output = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
+    }
+
+    /// 两个假代理都在本机，对每个连接回 502，所以请求到不了 Google。
+    #[tokio::test]
+    #[ignore = "由 drive_follows_a_proxy_change 在子进程里跑"]
+    async fn proxy_change_in_its_own_process() {
+        let (old_proxy, old_hits) = fake_proxy().await;
+        let (new_proxy, new_hits) = fake_proxy().await;
+        let hits = || {
+            (
+                old_hits.load(Ordering::SeqCst),
+                new_hits.load(Ordering::SeqCst),
+            )
+        };
+        std::env::set_var("HTTPS_PROXY", &old_proxy);
+        let server = DriveClient::new(fresh_test_pool().await).server;
+
+        assert!(server.download("token", "id").await.is_err());
+        assert_eq!(hits(), (1, 0));
+
+        std::env::set_var("HTTPS_PROXY", &new_proxy);
+        assert!(server.list("token", "").await.is_err());
+        assert!(server.download("token", "id").await.is_err());
+        assert!(server.upsert_by_name("token", "name", b"").await.is_err());
+        assert!(server.delete("token", "id").await.is_err());
+        assert_eq!(hits(), (1, 4), "（旧代理，新代理）收到的连接数");
+    }
+
+    /// 返回代理的地址，和它收到的、要连 Google 的连接数。
+    async fn fake_proxy() -> (String, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 1024];
+                let len = stream.read(&mut request).await.unwrap();
+                if request[..len].starts_with(b"CONNECT www.googleapis.com:443") {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }
+                let reply = b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n";
+                stream.write_all(reply).await.unwrap();
+            }
+        });
+        (url, hits)
     }
 }
