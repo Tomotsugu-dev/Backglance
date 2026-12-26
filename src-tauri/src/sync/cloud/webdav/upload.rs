@@ -9,7 +9,9 @@ use super::layout::{flat_name_to_path, temporary_upload_path};
 use super::manifest::{manifest_path, Manifest};
 use super::{UploadMethod, WebDavClient, TIME_PRECISION};
 use crate::error::{Error, Result};
-use crate::repo::sync::sync_cursor;
+use crate::repo::sync::{outbox, sync_cursor};
+use crate::storage::SqliteResultExt;
+use crate::sync::cloud::clear_all_push_fingerprints;
 
 impl WebDavClient {
     /// Uploads one sync file to this device's own directory and adds it to this
@@ -68,26 +70,38 @@ impl WebDavClient {
         ))
     }
 
-    /// Applies the changes in [`PendingChanges`] to this device's manifest (read
-    /// by [`Self::read_own_manifest`]) and uploads the result to the sync root as the
-    /// manifest file. With no changes, it returns at once and sends no request.
+    /// Applies [`PendingChanges`] to this device's manifest (read via
+    /// [`Self::read_own_manifest`]) and uploads the result to the sync root.
+    /// Returns immediately without sending a request if there are no pending
+    /// changes.
     ///
-    /// This round's push count = the highest push count in the manifest file + 1.
-    /// Uploaded files get this round's push count; deleted files are removed from
-    /// the manifest file. Example: the highest is 5, and this round uploaded
-    /// `categories.json` and deleted `icons.json` → `categories.json` gets 6 and
-    /// `icons.json` is removed.
+    /// This round's push count is `max(cloud manifest's latest push count, local
+    /// push_count) + 1`, keeping push counts monotonic even if the manifest was
+    /// deleted or restored from an older backup. Uploaded files receive this
+    /// push count; deleted files are removed from the manifest.
     ///
-    /// The pending changes are cleared only after the manifest file is uploaded.
-    /// If the upload fails, nothing changes locally, and the next round tries
-    /// again with the same pending changes.
+    /// If the cloud manifest is missing while a local `push_count` is already
+    /// recorded, the manifest was deleted externally, so all local files are
+    /// re-queued for upload before the new manifest is written (ADR-0027).
+    ///
+    /// Pending changes are cleared only after the manifest upload succeeds; on
+    /// failure, the next round retries with the same pending changes.
     pub(crate) async fn end_push_round(&self) -> Result<()> {
         let pending = self.load_pending().await?;
         if pending.is_empty() {
             return Ok(());
         }
-        let mut manifest = self.read_own_manifest().await?;
-        let push_count = manifest.latest_push_count() + 1;
+        let cloud_manifest = self.read_own_manifest().await?;
+        let last_push_count = self.load_push_count().await?;
+        if cloud_manifest.is_none() && last_push_count > 0 {
+            // Must run before uploading the new manifest: once a manifest exists
+            // in the cloud again, a mid-round exit would hide that it was deleted.
+            log::info!("webdav: own manifest is gone, uploading every file again");
+            self.requeue_every_file().await?;
+        }
+
+        let mut manifest = cloud_manifest.unwrap_or_else(Manifest::new);
+        let push_count = manifest.latest_push_count().max(last_push_count) + 1;
         for file in &pending.uploaded {
             manifest.files.insert(file.clone(), push_count);
         }
@@ -104,6 +118,9 @@ impl WebDavClient {
                 tokio::time::sleep(TIME_PRECISION - at.elapsed()).await;
             }
         }
+        // Persist before uploading so the local count is never lower than the
+        // cloud manifest if the upload succeeds but the response is lost.
+        self.store_push_count(push_count).await?;
         let uploaded = self.upload(&manifest_path(&self.self_id), &bytes).await;
         *last_attempt = Some(Instant::now());
         uploaded?;
@@ -111,25 +128,41 @@ impl WebDavClient {
         self.clear_pending().await
     }
 
-    /// Reads this device's manifest from the cloud. It is read fresh every time;
-    /// no copy is kept locally. If the cloud has none, this device has not pushed
-    /// yet, and the result is an empty manifest. A failed read is an error: if it
-    /// counted as empty, the push count would start from 1 again, and the other
-    /// devices would miss changes.
+    /// Atomically re-enqueues all outbox files and clears push fingerprints
+    /// (AI summaries, chat, screen memory, and version) so every local file is
+    /// uploaded again.
+    async fn requeue_every_file(&self) -> Result<()> {
+        let self_id = self.self_id.clone();
+        self.pool
+            .0
+            .call(move |conn| {
+                let tx = conn.transaction().db()?;
+                outbox::requeue_every_file(&tx, &self_id).db()?;
+                clear_all_push_fingerprints(&tx).db()?;
+                tx.commit().db()?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Reads this device's manifest fresh from the cloud without caching it
+    /// locally.
+    ///
+    /// Returns `Ok(None)` only when the server reports the file is missing; read
+    /// failures must remain errors rather than `None`, otherwise the caller would
+    /// treat the manifest as deleted and re-upload every file.
     ///
     /// With [`UploadMethod::TempThenMove`], a missing file falls back to the
     /// `.tmp-` copy: some servers delete the target of a `MOVE` before moving, and
     /// a failure in between leaves only that copy, which is the newest version.
-    async fn read_own_manifest(&self) -> Result<Manifest> {
+    async fn read_own_manifest(&self) -> Result<Option<Manifest>> {
         let path = manifest_path(&self.self_id);
         let mut content = self.dav.read(&path).await?;
         if content.is_none() && self.upload_method == UploadMethod::TempThenMove {
             content = self.dav.read(&temporary_upload_path(&path)).await?;
         }
-        match content {
-            Some(bytes) => Manifest::parse(&bytes),
-            None => Ok(Manifest::new()),
-        }
+        content.map(|bytes| Manifest::parse(&bytes)).transpose()
     }
 
     /// Uploads a file to the WebDAV server by its [`UploadMethod`], so that
@@ -203,6 +236,30 @@ impl WebDavClient {
     }
 }
 
+// ─────────────── Push count ───────────────
+
+impl WebDavClient {
+    fn push_count_name(&self) -> String {
+        format!("{}push_count", self.name_prefix)
+    }
+
+    /// Loads the push count used for this device's last manifest, or `0` if none
+    /// has been recorded yet.
+    async fn load_push_count(&self) -> Result<u64> {
+        match sync_cursor::read(&self.pool, &self.push_count_name()).await? {
+            Some(json) => serde_json::from_str(&json).map_err(|e| Error::SyncParse {
+                kind: "webdav push count",
+                source: e,
+            }),
+            None => Ok(0),
+        }
+    }
+
+    async fn store_push_count(&self, push_count: u64) -> Result<()> {
+        sync_cursor::write(&self.pool, &self.push_count_name(), &push_count.to_string()).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -210,6 +267,7 @@ mod tests {
 
     use super::*;
     use crate::repo::test_util::fresh_test_pool;
+    use crate::storage::DbPool;
     use crate::sync::cloud::webdav::dav::{failure_kind, Dav};
     use crate::sync::cloud::webdav::tests::{client, cloud_manifest, seed_manifest};
     use crate::sync::cloud::webdav::{Call, FakeDav};
@@ -474,7 +532,116 @@ mod tests {
         dav.fail_puts(None).await;
         let after = WebDavClient::with_fake_server(dav.clone(), pool, "me".into());
         after.end_push_round().await.unwrap();
-        assert_eq!(cloud_manifest(&dav, "me").await.files["categories.json"], 1);
+        // 没传上去的那次也占一个次数：服务器可能已经写进去了，只是没收到回复
+        assert_eq!(cloud_manifest(&dav, "me").await.files["categories.json"], 2);
+    }
+
+    // ───── 清单被用户删掉（ADR-0027）─────
+
+    /// 清单被删掉以后，推送次数接着本机记的往下数；以前的文件都不在新清单里，要等重新上传。
+    #[tokio::test]
+    async fn the_push_count_continues_after_the_manifest_is_deleted() {
+        let dav = Arc::new(FakeDav::new());
+        let client = client(&dav).await;
+        for name in ["device.me.categories.json", "device.me.icons.json"] {
+            client.upsert_by_name(name, b"[]").await.unwrap();
+            client.end_push_round().await.unwrap();
+        }
+        assert_eq!(cloud_manifest(&dav, "me").await.latest_push_count(), 2);
+
+        dav.delete_manifest_of("me").await;
+        client
+            .upsert_by_name("device.me.site_rules.json", b"[]")
+            .await
+            .unwrap();
+        client.end_push_round().await.unwrap();
+        let files = cloud_manifest(&dav, "me").await.files;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files["site_rules.json"], 3);
+    }
+
+    /// 用户从备份里恢复了旧的清单，次数比本机记的小：接着本机记的往下数。
+    #[tokio::test]
+    async fn the_push_count_never_goes_back_to_an_older_manifest() {
+        let dav = Arc::new(FakeDav::new());
+        let client = client(&dav).await;
+        sync_cursor::write(&client.pool, "webdav.fake.push_count", "9")
+            .await
+            .unwrap();
+        seed_manifest(&dav, "me", &[("icons.json", 5)]).await;
+        client
+            .upsert_by_name("device.me.categories.json", b"[]")
+            .await
+            .unwrap();
+        client.end_push_round().await.unwrap();
+        let files = cloud_manifest(&dav, "me").await.files;
+        assert_eq!(files["icons.json"], 5);
+        assert_eq!(files["categories.json"], 10);
+        // 清单还在，就不用全部重传
+        assert!(outbox_entities(&client.pool).await.is_empty());
+    }
+
+    /// 什么时候全部重新排队：清单被删了才排，第一次上传、平时上传、读清单出错都不排。
+    #[tokio::test]
+    async fn every_file_is_queued_again_only_after_the_manifest_is_deleted() {
+        let dav = Arc::new(FakeDav::new());
+        let client = client(&dav).await;
+        for round in ["第一次上传", "平时上传"] {
+            client
+                .upsert_by_name("device.me.categories.json", b"[]")
+                .await
+                .unwrap();
+            client.end_push_round().await.unwrap();
+            assert!(outbox_entities(&client.pool).await.is_empty(), "{round}");
+        }
+
+        client
+            .upsert_by_name("device.me.categories.json", b"[]")
+            .await
+            .unwrap();
+        dav.fail_gets_under(Some(("manifest.me.json", 503))).await;
+        assert!(client.end_push_round().await.is_err());
+        assert!(outbox_entities(&client.pool).await.is_empty(), "读清单出错");
+
+        dav.fail_gets_under(None).await;
+        dav.delete_manifest_of("me").await;
+        client.end_push_round().await.unwrap();
+        assert!(
+            !outbox_entities(&client.pool).await.is_empty(),
+            "清单被删了"
+        );
+    }
+
+    /// 清单被删掉以后，新清单一直写不上去：每一轮都重新排队，但不会越排越多。
+    #[tokio::test]
+    async fn queueing_again_does_not_pile_up_while_the_manifest_cannot_be_written() {
+        let dav = Arc::new(FakeDav::new());
+        let client = client(&dav).await;
+        client
+            .upsert_by_name("device.me.categories.json", b"[]")
+            .await
+            .unwrap();
+        client.end_push_round().await.unwrap();
+
+        dav.delete_manifest_of("me").await;
+        client
+            .upsert_by_name("device.me.categories.json", b"[]")
+            .await
+            .unwrap();
+        dav.fail_puts(Some((503, ""))).await;
+        let mut queued = Vec::new();
+        for _ in 0..2 {
+            assert!(client.end_push_round().await.is_err());
+            queued.push(outbox_entities(&client.pool).await);
+        }
+        assert!(!queued[0].is_empty());
+        assert_eq!(queued[0], queued[1]);
+    }
+
+    /// outbox 里每一行的 entity，按 id 排。
+    async fn outbox_entities(pool: &DbPool) -> Vec<String> {
+        let rows = outbox::read_due(pool, 1000, false).await.unwrap();
+        rows.into_iter().map(|row| row.entity).collect()
     }
 
     /// 没成功的那次 manifest 上传也算一次：服务器可能已经写进去了，只是没收到回复，

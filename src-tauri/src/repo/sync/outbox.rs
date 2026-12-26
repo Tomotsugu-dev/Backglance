@@ -149,6 +149,19 @@ pub fn enqueue_every_file(conn: &Connection, self_id: &str) -> rusqlite::Result<
     Ok(())
 }
 
+/// Clears `sync_outbox` and enqueues all of this device's files via
+/// [`enqueue_every_file`].
+///
+/// Clearing first makes repeated calls idempotent so rows do not accumulate if
+/// recovery retries across rounds (ADR-0027). Files tracked by push
+/// fingerprints (AI summaries, chat, screen memory, and the version file) do
+/// not use `sync_outbox`; callers must clear their push fingerprints
+/// separately.
+pub fn requeue_every_file(conn: &Connection, self_id: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM sync_outbox", [])?;
+    enqueue_every_file(conn, self_id)
+}
+
 /// Marks every row now in the outbox as [`OutboxOp::Reupload`] and returns the
 /// number of rows.
 pub fn mark_all_as_reupload(conn: &Connection) -> rusqlite::Result<usize> {

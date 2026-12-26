@@ -2,14 +2,16 @@
 //!
 //! 几台设备共用一个假 WebDAV 服务器，引擎走真的 push / pull；pull 靠 manifest 文件找改动。
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use chrono::{Duration, Local};
 use rusqlite::OptionalExtension;
 
 use super::fixtures::{
-    count_for_device, enable_ai_summaries_sync, gets_since, insert_sealed, make_device,
-    make_webdav_device, publish_version_file, sum_secs_for_device, webdav_day_file, TestDevice,
+    count_for_device, enable_ai_summaries_sync, enable_optional_sync, gets_since, insert_sealed,
+    insert_two_memory_sessions, make_device, make_webdav_device, publish_version_file,
+    sum_secs_for_device, webdav_day_file, TestDevice,
 };
 use crate::repo::sync::sync_cursor;
 use crate::storage::SqliteResultExt;
@@ -405,7 +407,107 @@ async fn webdav_a_first_sync_continues_when_the_server_is_busy() {
     assert_eq!(count_for_device(&b, "device-a").await, 20);
 }
 
-/// 用户在网页上删了 A 的清单，A 从第 1 次重新数推送：B 重新拉 A，新活动不丢。
+/// 用户在网页上删掉整个同步文件夹，或者只删掉 A 的清单，A 接着推送：B 不漏 A 的新活动，
+/// 之后加入的 C 也拿得到删除以前的活动（ADR-0027）。
+#[tokio::test(start_paused = true)]
+async fn webdav_nothing_is_lost_after_the_manifest_is_deleted() {
+    for whole_folder in [true, false] {
+        let dav = Arc::new(FakeDav::new());
+        let a = make_webdav_device("device-a", dav.clone()).await;
+        let b = make_webdav_device("device-b", dav.clone()).await;
+        let today = Local::now();
+        for d in 3..6 {
+            insert_sealed(&a, "Code", today - Duration::days(d), 30).await;
+            a.engine.sync_now().await.unwrap();
+        }
+        b.engine.sync_now().await.unwrap();
+        assert_eq!(count_for_device(&b, "device-a").await, 3);
+
+        if whole_folder {
+            dav.delete_sync_folder().await;
+        } else {
+            dav.delete_manifest_of("device-a").await;
+        }
+        // B 关着的时候，A 又推了 3 次
+        for d in 0..3 {
+            insert_sealed(&a, "Code", today - Duration::days(d), 30).await;
+            a.engine.sync_now().await.unwrap();
+        }
+
+        b.engine.sync_now().await.unwrap();
+        assert_eq!(count_for_device(&b, "device-a").await, 6, "{whole_folder}");
+        let c = make_webdav_device("device-c", dav.clone()).await;
+        c.engine.sync_now().await.unwrap();
+        assert_eq!(count_for_device(&c, "device-a").await, 6, "{whole_folder}");
+    }
+}
+
+/// 删掉同步文件夹以后，A 重新上传的不只是活动：以前传过的每种文件都传，AI 总结、聊天记录
+/// 和屏幕记忆也在里面（ADR-0027）。
+#[tokio::test(start_paused = true)]
+async fn webdav_every_kind_of_file_is_uploaded_again_after_the_folder_is_deleted() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("device-a", dav.clone()).await;
+    enable_optional_sync(&a).await;
+    insert_sealed(&a, "Code", Local::now(), 30).await;
+    insert_two_memory_sessions(&a).await;
+    crate::ai::features::chat::store::create_conversation(&a.mem, "测试会话")
+        .await
+        .unwrap();
+    a.pool
+        .0
+        .call(|conn| {
+            conn.execute(
+                "INSERT INTO ai_summaries(source, local_date, segment_idx, label, start_hour,
+                                          end_hour, content, model, status, error, generated_at)
+                 VALUES ('daily','2026-07-05',0,'深夜',0,6,'凌晨在写代码','m','ok',NULL,
+                         '2026-07-05T10:00:00Z')",
+                [],
+            )
+            .db()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    a.engine.sync_now().await.unwrap();
+    let before = files_in_manifest(&dav, "device-a").await;
+    for file in [
+        "ai_summaries.json",
+        "chat.json",
+        "memory/2026/2026-07-05.ndjson",
+        "version.json",
+    ] {
+        assert!(before.contains(file), "{file} 本来就在云上");
+    }
+
+    dav.delete_sync_folder().await;
+    insert_sealed(&a, "Chrome", Local::now(), 30).await;
+    a.engine.sync_now().await.unwrap();
+
+    let after = files_in_manifest(&dav, "device-a").await;
+    assert!(
+        after.is_superset(&before),
+        "删除以前 {before:?}，以后 {after:?}"
+    );
+    for file in after {
+        let path = format!("device-a/{file}");
+        assert!(dav.file(&path).await.is_some(), "{path}");
+    }
+}
+
+/// 云上这台设备的清单里列着哪些文件。
+async fn files_in_manifest(dav: &FakeDav, device_id: &str) -> BTreeSet<String> {
+    let body = dav
+        .file(&format!("manifest.{device_id}.json"))
+        .await
+        .unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let files = manifest["files"].as_object().unwrap();
+    files.keys().cloned().collect()
+}
+
+/// A 是旧版本，不记推送次数：用户在网页上删了 A 的清单，A 从第 1 次重新数。B 重新拉 A，
+/// 新活动不丢。
 #[tokio::test]
 async fn webdav_a_peer_that_counts_from_1_again_is_pulled_again() {
     let dav = Arc::new(FakeDav::new());
@@ -422,6 +524,9 @@ async fn webdav_a_peer_that_counts_from_1_again_is_pulled_again() {
     assert_eq!(count_for_device(&b, "device-a").await, 2);
 
     dav.take_file("manifest.device-a.json").await.unwrap();
+    sync_cursor::delete(&a.pool, "webdav.fake.push_count")
+        .await
+        .unwrap();
     insert_sealed(&a, "Chrome", today, 30).await;
     a.engine.sync_now().await.unwrap();
     b.engine.sync_now().await.unwrap();
