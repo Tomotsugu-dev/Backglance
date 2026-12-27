@@ -4,7 +4,7 @@
 //! 进程内所有 test 共享一份 `device::SELF_META`（OnceLock），约定固定 id
 //! `"test-self-device"`；fixture 行的 `device_id` 也填它，才匹配 [`device::self_id`] 过滤。
 
-use crate::storage::{migrations, DbPool};
+use crate::storage::{migrations, DbPool, SqliteResultExt};
 
 /// 进程内所有单元测试共用的"本机"device_id。第一个测试调 [`fresh_test_pool`] 时
 /// 通过 [`crate::device::init_for_tests`] 把它写入 `SELF_META`。
@@ -20,6 +20,49 @@ pub async fn fresh_test_pool() -> DbPool {
         .expect("open in-memory sqlite");
     migrations::run(&pool).await.expect("run migrations");
     pool
+}
+
+pub fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+/// 建一个应用组：`members` 这些进程都算进 `id` 这个组，组的分类是 `category`。
+pub async fn group(
+    pool: &DbPool,
+    id: &str,
+    display: &str,
+    category: Option<&str>,
+    members: &[&str],
+) {
+    let (id, display) = (id.to_string(), display.to_string());
+    let category = category.map(str::to_string);
+    let members = strings(members);
+    pool.0
+        .call(move |conn| {
+            let now = "2026-11-25T00:00:00Z";
+            conn.execute(
+                "INSERT INTO app_groups(id, display_name, category_id, updated_at, deleted_at)
+                 VALUES(?1, ?2, ?3, ?4, NULL)",
+                rusqlite::params![id, display, category, now],
+            )
+            .db()?;
+            for m in members {
+                conn.execute(
+                    "INSERT INTO app_group_members(process_name, group_id, updated_at, deleted_at)
+                     VALUES(?1, ?2, ?3, NULL)",
+                    rusqlite::params![m, id, now],
+                )
+                .db()?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// 只有一个进程、名字和进程名一样的应用组。
+pub async fn solo(pool: &DbPool, process: &str, category: &str) {
+    group(pool, process, process, Some(category), &[process]).await;
 }
 
 /// 串行化所有会改 `HINDSIGHT_DATA_DIR` 的测试（device.rs 的 env 覆盖组、

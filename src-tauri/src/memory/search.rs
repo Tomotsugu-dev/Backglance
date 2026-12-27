@@ -29,11 +29,14 @@ pub struct SessionSpan {
     pub title: String,
     pub started_ts: String,
     pub ended_ts: String,
+    /// Id of the device the screen text was synced from. `None` means it was recorded on this
+    /// device.
+    pub origin_device: Option<String>,
 }
 
 /// 找出文字连同标题里有全部关键词的段，从近到远。
 ///
-/// 搜索页不传 filter；工具传可见范围、应用和分类。
+/// `filter` 为 `None` 时，搜索所有进程的文字段。
 /// 每个关键词出现在这一段的文字里，或者它的窗口标题里，都算。英文不分大小写。
 pub fn find_sessions(
     conn: &Connection,
@@ -86,7 +89,8 @@ pub fn find_sessions(
         format!("WHERE {}", conds.join(" AND "))
     };
     let sql = format!(
-        "SELECT s.id, COALESCE(s.app_id, ''), COALESCE(s.title, ''), s.started_ts, s.ended_ts
+        "SELECT s.id, COALESCE(s.app_id, ''), COALESCE(s.title, ''), s.started_ts, s.ended_ts,
+                s.origin_device
          FROM text_sessions s
          {wheres}
          ORDER BY s.started_ts DESC, s.id DESC"
@@ -100,6 +104,7 @@ pub fn find_sessions(
                 title: r.get(2)?,
                 started_ts: r.get(3)?,
                 ended_ts: r.get(4)?,
+                origin_device: r.get(5)?,
             })
         })
         .db()?

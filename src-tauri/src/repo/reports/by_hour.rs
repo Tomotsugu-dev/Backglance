@@ -69,6 +69,8 @@ pub async fn day_hours(
         let (Some(s), Some(e)) = (parse_stored_time(&started), parse_stored_time(&ended)) else {
             continue;
         };
+        // TODO: days are cut in the time zone of the record, hours in the current one. Records
+        // from another time zone count toward the wrong hour
         let Some((_, s, e)) = split_by_date(s, e)
             .into_iter()
             .find(|(date, ..)| *date == day)
@@ -177,6 +179,8 @@ pub async fn day_hour_apps(
         let (Some(s), Some(e)) = (parse_stored_time(&started), parse_stored_time(&ended)) else {
             continue;
         };
+        // TODO: days are cut in the time zone of the record, hours in the current one. Records
+        // from another time zone count toward the wrong hour
         let Some((_, s, e)) = split_by_date(s, e)
             .into_iter()
             .find(|(date, ..)| *date == day)

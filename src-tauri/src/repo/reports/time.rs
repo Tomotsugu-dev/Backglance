@@ -8,7 +8,7 @@ use chrono::{
 
 /// Parses a stored time string (RFC 3339), keeping the UTC offset it was written with. Logs an
 /// error and returns None if the format is wrong.
-pub(super) fn parse_stored_time(s: &str) -> Option<DateTime<FixedOffset>> {
+pub(crate) fn parse_stored_time(s: &str) -> Option<DateTime<FixedOffset>> {
     match DateTime::parse_from_rfc3339(s) {
         Ok(dt) => Some(dt),
         Err(e) => {
@@ -23,7 +23,7 @@ pub(super) fn parse_stored_time(s: &str) -> Option<DateTime<FixedOffset>> {
 /// Uses `start`'s UTC offset as the local time zone for the whole interval, converting `end` to
 /// the same offset before splitting. This keeps the dates consistent with the stored `local_date`
 /// and avoids daylight saving time changes affecting the split.
-pub(super) fn split_by_date(
+pub(crate) fn split_by_date(
     start: DateTime<FixedOffset>,
     end: DateTime<FixedOffset>,
 ) -> Vec<(NaiveDate, DateTime<FixedOffset>, DateTime<FixedOffset>)> {
@@ -79,6 +79,8 @@ pub(super) fn secs_by_hour_on_day(started: &str, ended: &str, day: NaiveDate) ->
     let (Some(start), Some(end)) = (parse_stored_time(started), parse_stored_time(ended)) else {
         return Vec::new();
     };
+    // TODO: days are cut in the time zone of the record, hours in the current one. Records from
+    // another time zone count toward the wrong hour
     split_by_date(start, end)
         .into_iter()
         .filter(|(date, ..)| *date == day)
