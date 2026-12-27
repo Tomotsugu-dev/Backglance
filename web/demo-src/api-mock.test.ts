@@ -399,6 +399,22 @@ it("filters the demo screenshots by hours, app and device", async () => {
   expect(await mock.getScreenshots({ ...onDay(0), deviceId: "demo-mac" })).toEqual([]);
 });
 
+// 图片文件名写错，演示里就是一张裂图
+it("has a picture file for every demo screenshot", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  const { api: mock } = await import("./api-mock");
+  const files = Object.keys(import.meta.glob("./public/screenshots/*.jpg")).map((f) =>
+    f.replace("./public", "/demo"),
+  );
+
+  const used = new Set<string>();
+  for (let day = 0; day > -14; day--) {
+    for (const s of await mock.getScreenshots(onDay(day))) used.add(s.screenshotPath);
+  }
+  expect([...used].filter((path) => !files.includes(path))).toEqual([]);
+  expect(files.filter((path) => !used.has(path))).toEqual([]);
+});
+
 // 关键词搜索加日期、时段、设备；marks 是全部命中，只有第一页带
 it("narrows a demo search by day, hours and device, and marks every hit", async () => {
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
