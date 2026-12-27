@@ -1,4 +1,4 @@
-//! Queries the screenshots shown on the All time page.
+//! Queries the screenshots and color bars shown on the All time page.
 //!
 //! Entry points:
 //! - [`screenshots`]: returns the screenshots of one device that match a filter.
@@ -6,6 +6,9 @@
 //!   categories.
 //! - [`Screenshot`]: the file path, capture time, window title, app and category of one
 //!   screenshot.
+//! - [`app_segments`]: returns the color bars of one device, which show the app in use at each
+//!   time of the day.
+//! - [`AppSegment`]: the start time, end time, app and category of one segment of a color bar.
 //!
 //! Categories and exclusions follow the same rules as the stats pages: website rules come before
 //! the category of the app, and ignored windows and the "Excluded from stats" and "Private"
@@ -18,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::repo::classification::sql::{from_stats_category_sql, matching_rule_host_sql};
-use crate::repo::reports::parse_stored_time;
+use crate::repo::reports::{parse_stored_time, split_by_date};
 use crate::storage::{DbPool, SqliteResultExt};
 
 /// Filter for screenshots. A screenshot must match every field.
@@ -88,6 +91,40 @@ pub struct Screenshot {
     pub app_process: String,
     /// Category id, `other` if uncategorized.
     pub category_id: String,
+}
+
+/// One segment of a color bar: one app in one category, used without a break.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSegment {
+    /// Start time in RFC 3339, in the current time zone of this device.
+    pub started_at: String,
+    /// End time, in the same format as `started_at`. Midnight is 00:00 of the next day.
+    pub ended_at: String,
+    /// App group id, or the process name if the process has no group.
+    pub app_id: String,
+    /// Display name of the app group, or the process name if the process has no group.
+    pub app_name: String,
+    /// Process name, used to look up the app icon.
+    pub app_process: String,
+    /// Category id, `other` if uncategorized.
+    pub category_id: String,
+}
+
+impl AppSegment {
+    /// Checks whether this segment can extend `last`.
+    ///
+    /// Both must have the same day, app and category, with no gap between them.
+    fn can_extend(&self, last: &AppSegment) -> bool {
+        self.started_at == last.ended_at
+            // Two segments cut at midnight have no gap between them, but belong to different days.
+            // The first 10 characters of RFC 3339 are the date.
+            && self.started_at.get(..10) == last.started_at.get(..10)
+            // Different apps need separate segments, even if they have the same category.
+            && self.app_id == last.app_id
+            // Different websites in the same browser can have different categories.
+            && self.category_id == last.category_id
+    }
 }
 
 /// Returns the screenshots of `device` that match `filter`, oldest first.
@@ -164,6 +201,93 @@ async fn load_screenshots_for_days(
         })
         .await?;
     Ok(screenshots)
+}
+
+/// Returns the color bar segments of `device` in `days`, oldest first.
+///
+/// Each segment belongs to one day. A gap is time with no record, or with a record that is left
+/// out.
+pub async fn app_segments(pool: &DbPool, device: &str, days: DayRange) -> Result<Vec<AppSegment>> {
+    let mut segments: Vec<AppSegment> = Vec::new();
+    for record in load_records_for_days(pool, device, days).await? {
+        let (Some(start), Some(end)) = (
+            parse_stored_time(&record.started_at),
+            parse_stored_time(&record.ended_at),
+        ) else {
+            continue;
+        };
+        // `split_by_date` cuts at midnight in the time zone of its input, so convert to the current
+        // time zone of this device first.
+        let start = start.with_timezone(&Local).fixed_offset();
+        let end = end.with_timezone(&Local).fixed_offset();
+        for (day, start, end) in split_by_date(start, end) {
+            if day < days.from || day > days.to {
+                continue;
+            }
+            let segment = AppSegment {
+                started_at: start.to_rfc3339(),
+                ended_at: end.to_rfc3339(),
+                ..record.clone()
+            };
+            match segments.last_mut() {
+                Some(last) if segment.can_extend(last) => last.ended_at = segment.ended_at,
+                _ => segments.push(segment),
+            }
+        }
+    }
+    Ok(segments)
+}
+
+/// Loads the activity records of `device` that overlap `days`, oldest first.
+///
+/// Each record is one segment that can still cross midnight, with the times as stored.
+async fn load_records_for_days(
+    pool: &DbPool,
+    device: &str,
+    days: DayRange,
+) -> Result<Vec<AppSegment>> {
+    let device = device.to_string();
+    let from_day = days.from.to_string();
+    let to_day = days.to.to_string();
+    let records = pool
+        .0
+        .call(move |conn| {
+            let sql = format!(
+                "WITH RECURSIVE {host_rule}
+                 SELECT a.started_at, a.ended_at,
+                        COALESCE(g.id, a.process_name), COALESCE(g.display_name, a.process_name),
+                        a.process_name, COALESCE(c.id, 'other')
+                 {from}
+                  WHERE a.device_id = ?1
+                    AND date(a.ended_at, 'localtime') >= ?2
+                    AND date(a.started_at, 'localtime') <= ?3
+                    AND a.excluded = 0
+                    AND c.id IS NOT 'hidden' AND c.id IS NOT 'private'
+                  ORDER BY julianday(a.started_at)",
+                host_rule = matching_rule_host_sql(
+                    "SELECT DISTINCT url_host FROM activities WHERE url_host <> ''"
+                ),
+                from = from_stats_category_sql("activities"),
+            );
+            let mut stmt = conn.prepare(&sql).db()?;
+            let records = stmt
+                .query_map(rusqlite::params![device, from_day, to_day], |row| {
+                    Ok(AppSegment {
+                        started_at: row.get(0)?,
+                        ended_at: row.get(1)?,
+                        app_id: row.get(2)?,
+                        app_name: row.get(3)?,
+                        app_process: row.get(4)?,
+                        category_id: row.get(5)?,
+                    })
+                })
+                .db()?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .db()?;
+            Ok(records)
+        })
+        .await?;
+    Ok(records)
 }
 
 #[cfg(test)]
@@ -983,6 +1107,305 @@ mod tests {
                 "screenshotPath": "/shots/a.jpg",
                 "capturedAt": "2026-11-25T09:05:00+09:00",
                 "windowTitle": "GitHub",
+                "appId": "Chrome",
+                "appName": "Google Chrome",
+                "appProcess": "chrome.exe",
+                "categoryId": "browse"
+            })
+        );
+    }
+
+    // ---- 颜色条 ----
+
+    /// `process` 从 `start` 用到 `end` 的一条记录，没有截图：颜色条不看有没有截图。
+    fn used(process: &str, start: DateTime<Local>, end: DateTime<Local>) -> Row {
+        Row {
+            ended: end.to_rfc3339(),
+            path: None,
+            ..row_at(process, start)
+        }
+    }
+
+    /// 浏览器在 `day()` 从 9 点 `from` 分用到 9 点 `to` 分，开着 `host`。
+    fn browsed(browser: &str, from: u32, to: u32, host: &str) -> Row {
+        Row {
+            host: Some(host.into()),
+            ..used(browser, at(9, from), at(9, to))
+        }
+    }
+
+    /// 本机从 `from` 到 `to` 这几天的颜色条。
+    async fn bar(pool: &DbPool, from: NaiveDate, to: NaiveDate) -> Vec<AppSegment> {
+        app_segments(pool, TEST_SELF_ID, DayRange { from, to })
+            .await
+            .unwrap()
+    }
+
+    /// 每一段写成「应用 开始-结束」，日期是月-日，断言时一眼看出是哪段。
+    fn spans(segments: &[AppSegment]) -> Vec<String> {
+        let show = |time: &str| {
+            DateTime::parse_from_rfc3339(time)
+                .unwrap()
+                .format("%m-%d %H:%M")
+                .to_string()
+        };
+        segments
+            .iter()
+            .map(|s| {
+                let (from, to) = (show(&s.started_at), show(&s.ended_at));
+                format!("{} {from} ~ {to}", s.app_id)
+            })
+            .collect()
+    }
+
+    // 同一个应用接连的几条记录（换了窗口，或者是同一组的另一个进程）合成一段：从第一条开始，
+    // 到最后一条结束，进程用第一条的。
+    #[tokio::test]
+    async fn segments_join_neighbors_of_the_same_app() {
+        let pool = fresh_test_pool().await;
+        group(
+            &pool,
+            "Visual Studio Code",
+            "VS Code",
+            Some("code"),
+            &["Code", "Code Helper"],
+        )
+        .await;
+        insert(&pool, used("Code", at(9, 0), at(9, 10))).await;
+        insert(&pool, used("Code", at(9, 10), at(9, 20))).await;
+        insert(&pool, used("Code Helper", at(9, 20), at(9, 30))).await;
+
+        assert_eq!(
+            bar(&pool, day(), day()).await,
+            vec![AppSegment {
+                started_at: at(9, 0).to_rfc3339(),
+                ended_at: at(9, 30).to_rfc3339(),
+                app_id: "Visual Studio Code".into(),
+                app_name: "VS Code".into(),
+                app_process: "Code".into(),
+                category_id: "code".into(),
+            }]
+        );
+    }
+
+    // 换了应用就是新的一段，两个应用的分类相同也一样（Code 和 Slack 都没有分类）。同一个浏览器里
+    // 换到别的分类的网站，也是新的一段，因为颜色不同。
+    #[tokio::test]
+    async fn segments_split_when_the_app_or_the_category_changes() {
+        let pool = fresh_test_pool().await;
+        solo(&pool, "Chrome", "browse").await;
+        rule(&pool, "bilibili.com", "video").await;
+        insert(&pool, used("Code", at(8, 50), at(9, 0))).await;
+        insert(&pool, browsed("Chrome", 0, 10, "github.com")).await;
+        insert(&pool, browsed("Chrome", 10, 20, "bilibili.com")).await;
+        insert(&pool, browsed("Chrome", 20, 30, "live.bilibili.com")).await;
+        insert(&pool, used("Code", at(9, 30), at(9, 40))).await;
+        insert(&pool, used("Slack", at(9, 40), at(9, 50))).await;
+
+        let segments = bar(&pool, day(), day()).await;
+
+        assert_eq!(
+            spans(&segments),
+            vec![
+                "Code 11-25 08:50 ~ 11-25 09:00",
+                "Chrome 11-25 09:00 ~ 11-25 09:10",
+                "Chrome 11-25 09:10 ~ 11-25 09:30",
+                "Code 11-25 09:30 ~ 11-25 09:40",
+                "Slack 11-25 09:40 ~ 11-25 09:50",
+            ]
+        );
+        let categories: Vec<_> = segments.iter().map(|s| s.category_id.as_str()).collect();
+        assert_eq!(
+            categories,
+            vec!["other", "browse", "video", "other", "other"]
+        );
+    }
+
+    // 中间断开的不合并，哪怕只差一秒：断开的时候人不在，或者用的是不显示的应用。
+    #[tokio::test]
+    async fn segments_keep_the_gaps() {
+        let pool = fresh_test_pool().await;
+        solo(&pool, "Steam", "hidden").await;
+        insert(&pool, used("Code", at(9, 0), at(9, 10))).await;
+        insert(&pool, used("Code", at_on(day(), 9, 10, 1), at(9, 20))).await;
+        insert(&pool, used("Steam", at(9, 20), at(9, 30))).await;
+        insert(&pool, used("Code", at(9, 30), at(9, 40))).await;
+
+        assert_eq!(
+            spans(&bar(&pool, day(), day()).await),
+            vec![
+                "Code 11-25 09:00 ~ 11-25 09:10",
+                "Code 11-25 09:10 ~ 11-25 09:20",
+                "Code 11-25 09:30 ~ 11-25 09:40",
+            ]
+        );
+    }
+
+    // 跨午夜的一条记录按午夜切开，两天各得一段，不再合回去。只要其中一天时，只有那天的一段。
+    #[tokio::test]
+    async fn segments_are_cut_at_midnight() {
+        let pool = fresh_test_pool().await;
+        let night = at_on(day_off(-1), 23, 30, 0);
+        insert(&pool, used("Code", night, at(0, 40))).await;
+        insert(&pool, used("Code", at(0, 40), at(1, 0))).await;
+
+        let before = "Code 11-24 23:30 ~ 11-25 00:00";
+        let after = "Code 11-25 00:00 ~ 11-25 01:00";
+        assert_eq!(
+            spans(&bar(&pool, day_off(-1), day()).await),
+            vec![before, after]
+        );
+        assert_eq!(
+            spans(&bar(&pool, day_off(-1), day_off(-1)).await),
+            vec![before]
+        );
+        assert_eq!(spans(&bar(&pool, day(), day()).await), vec![after]);
+    }
+
+    // 日期范围两头都算；从比到晚时一段也没有。
+    #[tokio::test]
+    async fn segments_cover_the_selected_days() {
+        let pool = fresh_test_pool().await;
+        for (process, offset) in [("A", -2), ("B", -1), ("C", 0), ("D", 1)] {
+            let start = at_on(day_off(offset), 9, 0, 0);
+            insert(&pool, used(process, start, start + Duration::minutes(10))).await;
+        }
+
+        assert_eq!(
+            spans(&bar(&pool, day_off(-1), day()).await),
+            vec!["B 11-24 09:00 ~ 11-24 09:10", "C 11-25 09:00 ~ 11-25 09:10"]
+        );
+        assert_eq!(bar(&pool, day(), day_off(-1)).await, vec![]);
+    }
+
+    // 哪一天、午夜在哪、给出的时间，都按本机当前时区。这条记录是在比本机快 3 小时的时区记的：
+    // 本机 22:30 到第二天 00:30，库里写成第二天的 01:30 到 03:30，仍在本机的午夜切开。
+    #[tokio::test]
+    async fn segments_follow_the_time_zone_of_this_computer() {
+        let pool = fresh_test_pool().await;
+        let start = at(22, 30);
+        let offset = FixedOffset::east_opt(start.offset().local_minus_utc() + 3 * 3600).unwrap();
+        let end = (start + Duration::hours(2)).with_timezone(&offset);
+        insert(
+            &pool,
+            Row {
+                ended: end.to_rfc3339(),
+                ..row_away("Code", start, 3)
+            },
+        )
+        .await;
+
+        let today = bar(&pool, day(), day()).await;
+
+        assert_eq!(spans(&today), vec!["Code 11-25 22:30 ~ 11-26 00:00"]);
+        assert_eq!(today[0].started_at, start.to_rfc3339());
+        assert_eq!(
+            spans(&bar(&pool, day_off(1), day_off(1)).await),
+            vec!["Code 11-26 00:00 ~ 11-26 00:30"]
+        );
+    }
+
+    // 按时刻排，不按写进库的顺序，也不按库里的字符串：09:00 那条是在快 3 小时的时区记的，库里
+    // 写成 12:00，仍排在 10:00 那条前面。
+    #[tokio::test]
+    async fn segments_are_listed_oldest_first() {
+        let pool = fresh_test_pool().await;
+        insert(&pool, used("Late", at(14, 0), at(14, 10))).await;
+        insert(&pool, used("Middle", at(10, 0), at(10, 10))).await;
+        insert(&pool, row_away("Early", at(9, 0), 3)).await;
+
+        let apps: Vec<_> = bar(&pool, day(), day())
+            .await
+            .into_iter()
+            .map(|s| s.app_id)
+            .collect();
+        assert_eq!(apps, vec!["Early", "Middle", "Late"]);
+    }
+
+    // 和截图列表用同样的规则：不要忽略的窗口、「不计入统计」和「隐私」的应用和网站，也不要别的
+    // 设备的记录。
+    #[tokio::test]
+    async fn segments_leave_out_what_the_screenshots_leave_out() {
+        let pool = fresh_test_pool().await;
+        solo(&pool, "Steam", "hidden").await;
+        solo(&pool, "1Password", "private").await;
+        solo(&pool, "Chrome", "browse").await;
+        rule(&pool, "secret.example", "hidden").await;
+        rule(&pool, "bank.example", "private").await;
+        insert(&pool, used("Code", at(8, 0), at(8, 10))).await;
+        insert(
+            &pool,
+            Row {
+                excluded: true,
+                ..used("Ignored", at(8, 10), at(8, 20))
+            },
+        )
+        .await;
+        insert(&pool, used("Steam", at(8, 20), at(8, 30))).await;
+        insert(&pool, used("1Password", at(8, 30), at(8, 40))).await;
+        insert(&pool, browsed("Chrome", 0, 10, "secret.example")).await;
+        insert(&pool, browsed("Chrome", 10, 20, "bank.example")).await;
+        insert(
+            &pool,
+            Row {
+                device: "other-device".into(),
+                ..used("Remote", at(9, 20), at(9, 30))
+            },
+        )
+        .await;
+
+        assert_eq!(
+            spans(&bar(&pool, day(), day()).await),
+            vec!["Code 11-25 08:00 ~ 11-25 08:10"]
+        );
+    }
+
+    // 长度是 0 的记录和时间写坏的记录跳过，别的照样列出来。
+    #[tokio::test]
+    async fn segments_skip_empty_and_broken_records() {
+        let pool = fresh_test_pool().await;
+        insert(&pool, used("Empty", at(8, 0), at(8, 0))).await;
+        insert(
+            &pool,
+            Row {
+                started: "not a time".into(),
+                ..used("BadStart", at(8, 10), at(8, 20))
+            },
+        )
+        .await;
+        insert(
+            &pool,
+            Row {
+                ended: "not a time".into(),
+                ..used("BadEnd", at(8, 20), at(8, 30))
+            },
+        )
+        .await;
+        insert(&pool, used("Code", at(9, 0), at(9, 10))).await;
+
+        assert_eq!(
+            spans(&bar(&pool, day(), day()).await),
+            vec!["Code 11-25 09:00 ~ 11-25 09:10"]
+        );
+    }
+
+    // 发给页面的字段名。
+    #[test]
+    fn segment_writes_what_the_page_reads() {
+        let segment = AppSegment {
+            started_at: "2026-11-25T09:00:00+09:00".into(),
+            ended_at: "2026-11-25T09:30:00+09:00".into(),
+            app_id: "Chrome".into(),
+            app_name: "Google Chrome".into(),
+            app_process: "chrome.exe".into(),
+            category_id: "browse".into(),
+        };
+
+        assert_eq!(
+            serde_json::to_value(&segment).unwrap(),
+            serde_json::json!({
+                "startedAt": "2026-11-25T09:00:00+09:00",
+                "endedAt": "2026-11-25T09:30:00+09:00",
                 "appId": "Chrome",
                 "appName": "Google Chrome",
                 "appProcess": "chrome.exe",

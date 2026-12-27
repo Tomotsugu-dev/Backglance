@@ -23,7 +23,7 @@ pub(crate) fn parse_stored_time(s: &str) -> Option<DateTime<FixedOffset>> {
 /// Uses `start`'s UTC offset as the local time zone for the whole interval, converting `end` to
 /// the same offset before splitting. This keeps the dates consistent with the stored `local_date`
 /// and avoids daylight saving time changes affecting the split.
-pub(super) fn split_by_date(
+pub(crate) fn split_by_date(
     start: DateTime<FixedOffset>,
     end: DateTime<FixedOffset>,
 ) -> Vec<(NaiveDate, DateTime<FixedOffset>, DateTime<FixedOffset>)> {
