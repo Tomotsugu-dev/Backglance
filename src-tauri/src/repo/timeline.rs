@@ -78,6 +78,8 @@ impl AppSegment {
 }
 
 /// Returns the screenshots of `device` that match `filter`, oldest first.
+///
+/// Ignores `filter.device_id`.
 pub async fn screenshots(
     pool: &DbPool,
     device: &str,
@@ -958,6 +960,7 @@ mod tests {
             hours: Some(hour_range((9, 0), (9, 30))),
             apps: strings(&["Chrome"]),
             categories: strings(&["video"]),
+            device_id: None,
         };
 
         assert_eq!(

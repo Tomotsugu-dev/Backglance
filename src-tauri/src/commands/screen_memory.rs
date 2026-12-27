@@ -193,6 +193,7 @@ async fn search(
             ..Default::default()
         })
     };
+    let this_device = crate::device::self_id()?;
     let page =
         db.0.call(move |conn| {
             search_page(
@@ -200,6 +201,7 @@ async fn search(
                 &words,
                 &filter,
                 process_filter.as_ref(),
+                this_device,
                 limit,
                 offset,
             )
@@ -219,19 +221,23 @@ async fn search(
 ///   beginning of the text, and no screenshot is returned.
 /// - If the frame record no longer exists, no screenshot is returned either.
 ///
-/// `process_filter` limits which processes are searched; `None` means all. Here `filter` is used
-/// only for the days and hours, and checks the start time of the screen text.
+/// `process_filter` limits the search to matching processes; `None` means all processes.
+/// `this_device` is the id of this device. `filter` applies only to days, hours and device. Days
+/// and hours use the start time of the screen text.
 fn search_page(
     conn: &rusqlite::Connection,
     words: &[String],
     filter: &HistoryFilter,
     process_filter: Option<&SessionFilter>,
+    this_device: &str,
     limit: usize,
     offset: usize,
 ) -> DbResult<MemorySearchResp> {
     let mut sessions = find_sessions(conn, words, None, process_filter)?;
     sessions.retain(|session| {
-        parse_stored_time(&session.started_ts).is_some_and(|time| filter.contains_time(time))
+        let device = session.origin_device.as_deref().unwrap_or(this_device);
+        filter.contains_device(device)
+            && parse_stored_time(&session.started_ts).is_some_and(|time| filter.contains_time(time))
     });
     let total = sessions.len() as u64;
     // A common word can match tens of thousands of sessions, so later pages do not send them again.
@@ -248,11 +254,11 @@ fn search_page(
     };
     let mut hits = Vec::new();
     for session in sessions.into_iter().skip(offset).take(limit) {
-        let (text, from_this_device): (String, bool) = conn
+        let text: String = conn
             .query_row(
-                "SELECT text, origin_device IS NULL FROM text_sessions WHERE id = ?1",
+                "SELECT text FROM text_sessions WHERE id = ?1",
                 params![session.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
             .db()?;
         let body_match = words.iter().find_map(|w| {
@@ -277,7 +283,7 @@ fn search_page(
             ),
             frame_path,
             frame_ts,
-            from_this_device,
+            from_this_device: session.origin_device.is_none(),
         });
     }
     Ok(MemorySearchResp { total, hits, marks })
@@ -440,7 +446,7 @@ mod tests {
     use super::*;
     use crate::repo::classification::categories::assign_app;
     use crate::repo::history_filter::{DayRange, HourRange};
-    use crate::repo::test_util::fresh_test_pool;
+    use crate::repo::test_util::{fresh_test_pool, TEST_SELF_ID};
 
     /// 加一段屏幕文字。第 n 行第一次出现在截图 shots/<段>-<n>.jpg 上。
     async fn add(db: &MemoryDb, start: &str, title: &str, lines: &[&str]) {
@@ -478,7 +484,7 @@ mod tests {
     async fn page(db: &MemoryDb, words: &[&str], limit: usize, offset: usize) -> MemorySearchResp {
         let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
         let filter = HistoryFilter::default();
-        db.0.call(move |c| search_page(c, &words, &filter, None, limit, offset))
+        db.0.call(move |c| search_page(c, &words, &filter, None, TEST_SELF_ID, limit, offset))
             .await
             .unwrap()
     }
@@ -694,6 +700,34 @@ mod tests {
         assert_eq!(from, [("别的设备", false), ("本机", true)]);
         assert_eq!(resp.hits[0].frame_path, None);
         assert_eq!(resp.marks.len(), 2);
+    }
+
+    // 选一台设备，只要那台的文字，总数和点也只算那台的。本机的文字在库里不记设备 id，选本机
+    // 也要找得到。
+    #[tokio::test]
+    async fn search_filters_by_device() {
+        let pool = fresh_test_pool().await;
+        let db = MemoryDb::open_in_memory().await.unwrap();
+        add_text(&db, "Code", "本机", at(0, 9, 0), None).await;
+        add_text(&db, "Code", "别的设备", at(0, 10, 0), Some("other-device")).await;
+
+        let on = |device: &str| HistoryFilter {
+            device_id: Some(device.to_string()),
+            ..Default::default()
+        };
+
+        let here = found(&pool, &db, on(TEST_SELF_ID)).await;
+        assert_eq!(titles(&here), ["本机"]);
+        assert_eq!((here.total, here.marks.len()), (1, 1));
+        assert!(here.hits[0].from_this_device);
+
+        let there = found(&pool, &db, on("other-device")).await;
+        assert_eq!(titles(&there), ["别的设备"]);
+        assert_eq!((there.total, there.marks.len()), (1, 1));
+        assert!(!there.hits[0].from_this_device);
+
+        let nowhere = found(&pool, &db, on("removed-device")).await;
+        assert_eq!((nowhere.total, nowhere.marks.len()), (0, 0));
     }
 
     // 发给页面的字段名。

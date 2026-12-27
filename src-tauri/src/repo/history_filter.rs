@@ -1,4 +1,4 @@
-//! The filter of the All time page: days, hours, apps and categories.
+//! The filter of the All time page: days, hours, apps, categories and device.
 //!
 //! Entry points:
 //! - [`HistoryFilter`]: the filter, with [`DayRange`] and [`HourRange`].
@@ -11,9 +11,10 @@ use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveTime};
 use serde::Deserialize;
 
 use crate::error::Result;
+use crate::repo::reports::DeviceFilter;
 use crate::storage::{DbPool, SqliteResultExt};
 
-/// Filter for screenshots. A screenshot must match every field.
+/// The selected filters for the All time page.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryFilter {
@@ -27,6 +28,8 @@ pub struct HistoryFilter {
     /// The selected categories: category ids, with `other` for uncategorized. An empty list means
     /// all categories.
     pub categories: Vec<String>,
+    /// The selected device id. `None` or an empty id means all devices, as on the stats pages.
+    pub device_id: Option<String>,
 }
 
 /// A range of days, including both `from` and `to`.
@@ -49,6 +52,14 @@ impl HistoryFilter {
     pub fn contains_app(&self, app_id: &str, category_id: &str) -> bool {
         let has = |ids: &[String], id: &str| ids.is_empty() || ids.iter().any(|i| i == id);
         has(&self.apps, app_id) && has(&self.categories, category_id)
+    }
+
+    /// Checks whether the device matches the filter.
+    pub fn contains_device(&self, device_id: &str) -> bool {
+        match DeviceFilter::from_option(self.device_id.clone()) {
+            DeviceFilter::All => true,
+            DeviceFilter::Only(id) => id == device_id,
+        }
     }
 
     /// Checks whether `time` is in the selected days and hours.
@@ -175,15 +186,17 @@ mod tests {
     // 页面发来的条件：日期是 YYYY-MM-DD，钟点是 HH:MM，没选的是 null。
     #[test]
     fn history_filter_reads_what_the_page_sends() {
-        let nothing: HistoryFilter =
-            serde_json::from_str(r#"{"days":null,"hours":null,"apps":[],"categories":[]}"#)
-                .unwrap();
+        let nothing: HistoryFilter = serde_json::from_str(
+            r#"{"days":null,"hours":null,"apps":[],"categories":[],"deviceId":null}"#,
+        )
+        .unwrap();
         let everything: HistoryFilter = serde_json::from_str(
             r#"{
                 "days": { "from": "2026-11-24", "to": "2026-11-25" },
                 "hours": { "from": "18:00", "to": "00:00" },
                 "apps": ["Chrome"],
-                "categories": ["video"]
+                "categories": ["video"],
+                "deviceId": "windows-pc"
             }"#,
         )
         .unwrap();
@@ -199,8 +212,23 @@ mod tests {
                 hours: Some(hour_range((18, 0), (0, 0))),
                 apps: strings(&["Chrome"]),
                 categories: strings(&["video"]),
+                device_id: Some("windows-pc".into()),
             }
         );
+    }
+
+    // 选了一台设备就只要那一台；没选，哪台都行。空的 id 和统计页一样，也是所有设备。
+    #[test]
+    fn history_filter_contains_the_selected_device() {
+        let on = |device: &str| HistoryFilter {
+            device_id: Some(device.into()),
+            ..Default::default()
+        };
+
+        assert!(on("mac").contains_device("mac"));
+        assert!(!on("mac").contains_device("windows-pc"));
+        assert!(on("").contains_device("windows-pc"));
+        assert!(HistoryFilter::default().contains_device("windows-pc"));
     }
 
     // 日期两头都算，时段不含结束那一刻，两个都选了要同时满足；都没选，什么时间都行。
