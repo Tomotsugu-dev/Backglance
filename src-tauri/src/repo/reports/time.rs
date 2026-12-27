@@ -79,6 +79,8 @@ pub(super) fn secs_by_hour_on_day(started: &str, ended: &str, day: NaiveDate) ->
     let (Some(start), Some(end)) = (parse_stored_time(started), parse_stored_time(ended)) else {
         return Vec::new();
     };
+    // TODO: days are cut in the time zone of the record, hours in the current one. Records from
+    // another time zone count toward the wrong hour
     split_by_date(start, end)
         .into_iter()
         .filter(|(date, ..)| *date == day)
