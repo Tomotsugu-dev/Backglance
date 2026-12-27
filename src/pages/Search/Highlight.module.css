@@ -1,0 +1,6 @@
+.mark {
+  background: color-mix(in oklab, var(--color-accent) 22%, transparent);
+  color: var(--text-strong);
+  border-radius: 3px;
+  padding: 0 1px;
+}

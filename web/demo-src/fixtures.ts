@@ -714,12 +714,38 @@ function filterPlanByDevice(plan: DayPlan, deviceId?: string): DayPlan {
   return filtered;
 }
 
-export function mockDayFor(offset: number, deviceId?: string): DayData {
+function planFor(offset: number, deviceId?: string): DayPlan {
   const archetype = pickArchetype(offset);
   const intensity = weekIntensityFor(offset);
-  let plan = scalePlan(archetype(), intensity);
-  plan = filterPlanByDevice(plan, deviceId);
-  return buildDay(plan);
+  return filterPlanByDevice(scalePlan(archetype(), intensity), deviceId);
+}
+
+export function mockDayFor(offset: number, deviceId?: string): DayData {
+  return buildDay(planFor(offset, deviceId));
+}
+
+/** One app's minutes in one clock hour of a demo day. */
+export interface DemoHourAct {
+  hour: number;
+  process: string;
+  categoryId: string;
+  minutes: number;
+}
+
+/** The same day as `mockDayFor`, as each app's minutes hour by hour, in the order they happen. */
+export function mockDayActsFor(offset: number, deviceId?: string): DemoHourAct[] {
+  const plan = planFor(offset, deviceId);
+  return Object.entries(plan.hourlyActivity)
+    .map(([hour, acts]) => ({ hour: parseInt(hour, 10), acts }))
+    .sort((a, b) => a.hour - b.hour)
+    .flatMap(({ hour, acts }) =>
+      acts.map((a) => ({
+        hour,
+        process: a.process,
+        categoryId: APPS.find((x) => x.process === a.process)?.category ?? "other",
+        minutes: a.minutes,
+      })),
+    );
 }
 
 // ────────────────────────────────────────────

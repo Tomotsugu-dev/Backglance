@@ -91,10 +91,8 @@
   },
   "search": {
     "subtitle": "Pesquise textos que apareceram na sua tela e vá direto à captura e ao momento.",
-    "placeholder": "Digite palavras-chave, ex. uma frase de uma página que você viu…",
-    "hint": "Os resultados vêm do índice local de OCR das capturas de tela; o conteúdo só se torna pesquisável depois de capturado e reconhecido, e as capturas seguem a configuração de retenção.",
+    "placeholder": "Digite um texto que você viu na tela, ou deixe vazio para ver por horário",
     "total": "{{count}} correspondências",
-    "initial": "Digite palavras-chave para pesquisar o que apareceu na sua tela",
     "empty": "Nenhum registro correspondente",
     "emptyHint": "Tente outras palavras-chave; só é possível encontrar conteúdo que foi capturado e reconhecido.",
     "loadMore": "Carregar mais (faltam {{count}})",
@@ -108,7 +106,77 @@
     "upgradingPlaceholder": "Atualizando memória de tela…",
     "offPlaceholder": "Memória de tela indisponível",
     "offTitle": "Busca temporariamente indisponível",
-    "textFallbackNotice": "A captura foi removida pela política de retenção; abaixo está o texto reconhecido na época"
+    "textFallbackNotice": "A captura foi removida pela política de retenção; abaixo está o texto reconhecido na época",
+    "otherDevice": {
+      "label": "De outro computador",
+      "notice": "Este texto vem de outro computador, e a captura fica lá. Abaixo está o texto reconhecido na época"
+    },
+    "viewer": {
+      "count": "{{index}} de {{total}}",
+      "prev": "Captura anterior",
+      "next": "Próxima captura",
+      "hint": "← → para trocar · clique na barra para ir a esse horário · Esc para fechar"
+    },
+    "browse": {
+      "day": "Dia",
+      "clock": "Horário",
+      "allDay": "Dia inteiro",
+      "clearClock": "Limpar o horário",
+      "presets": {
+        "night": "Madrugada",
+        "morning": "Manhã",
+        "afternoon": "Tarde",
+        "evening": "Noite"
+      },
+      "apps": "Aplicativos",
+      "clearApps": "Limpar os aplicativos",
+      "categories": "Categorias",
+      "clearCategories": "Limpar as categorias",
+      "picked": "{{what}}: {{names}}",
+      "listSep": ", ",
+      "noRecords": "Nada registrado neste dia",
+      "clearAll": "Limpar filtros",
+      "total": "{{count}} capturas",
+      "hourCount": "{{count}} capturas",
+      "totalIn": "{{hours}} · {{count}} capturas",
+      "more": "Mais {{count}}",
+      "collapse": "Mostrar menos",
+      "emptyDay": "Nenhuma captura neste dia",
+      "emptyDayHint": "Só aparecem as capturas feitas neste computador. As antigas são removidas depois do tempo de retenção.",
+      "noMatch": "Nenhuma captura corresponde aos filtros",
+      "otherDeviceHint": "As capturas ficam no computador que as fez. Escolha este dispositivo para ver as feitas aqui.",
+      "errorTitle": "Não foi possível carregar as capturas",
+      "retry": "Tentar de novo"
+    },
+    "strip": {
+      "label": "Linha do tempo",
+      "summary": "Registrado: {{duration}} · {{count}} capturas",
+      "hint": "Arraste sobre a barra para ver só as capturas desse trecho. Clique nela para voltar ao dia inteiro."
+    },
+    "range": {
+      "title": "Datas",
+      "all": "Todas as datas",
+      "today": "Hoje",
+      "week": "Últimos 7 dias",
+      "month": "Últimos 30 dias",
+      "clear": "Limpar as datas"
+    },
+    "hitMap": {
+      "title": "Onde aparece",
+      "summary": "Em {{days}} dias · {{count}} correspondências",
+      "summaryIn": "Em {{days}} de {{total}} dias · {{count}} correspondências",
+      "hit": "Correspondência",
+      "onlyDay": "Só este dia",
+      "dotLabel": "Correspondência às {{time}}",
+      "dotsLabel": "{{count}} correspondências por volta das {{time}}",
+      "count": "{{count}}",
+      "hint": "Uma linha por dia, só os dias com correspondências. Clique num ponto laranja para ir a esse resultado. Clique numa data para ver só esse dia.",
+      "hintCut": "Só os últimos {{count}} dias com correspondências aparecem. Clique num ponto laranja para ir a esse resultado. Clique numa data para ver só esse dia."
+    },
+    "hit": {
+      "around": "Capturas ao redor",
+      "onlyDay": "Só este dia"
+    }
   },
   "settings": {
     "pageTitle": "Configurações",

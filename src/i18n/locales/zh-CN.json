@@ -91,10 +91,8 @@
   },
   "search": {
     "subtitle": "搜索屏幕上出现过的文字，定位到当时的截图与时间。",
-    "placeholder": "输入关键词，如看过的网页里的一句话…",
-    "hint": "结果来自截图的本地文字识别索引；内容需先被截图并完成识别才能搜到，截图本身受保留时长限制。",
+    "placeholder": "输入屏幕上出现过的文字；不填就按时间浏览",
     "total": "共 {{count}} 条匹配",
-    "initial": "输入关键词，搜索你屏幕上出现过的内容",
     "empty": "没有匹配的记录",
     "emptyHint": "换个关键词试试；只有已被截图并完成文字识别的内容才能搜到。",
     "loadMore": "加载更多（还有 {{count}} 条）",
@@ -108,7 +106,77 @@
     "upgradingPlaceholder": "屏幕记忆升级中…",
     "offPlaceholder": "屏幕记忆暂不可用",
     "offTitle": "搜索暂不可用",
-    "textFallbackNotice": "截图已按保留策略清理,以下为当时识别的屏幕文字"
+    "textFallbackNotice": "截图已按保留策略清理,以下为当时识别的屏幕文字",
+    "otherDevice": {
+      "label": "来自另一台电脑",
+      "notice": "这段文字来自另一台电脑，截图留在那台电脑上。以下是当时识别的屏幕文字"
+    },
+    "viewer": {
+      "count": "第 {{index}} 张，共 {{total}} 张",
+      "prev": "上一张截图",
+      "next": "下一张截图",
+      "hint": "← → 换一张 · 在条上点哪里就跳到哪里 · Esc 关闭"
+    },
+    "browse": {
+      "day": "日期",
+      "clock": "时段",
+      "allDay": "全天",
+      "clearClock": "清除时段",
+      "presets": {
+        "night": "凌晨",
+        "morning": "上午",
+        "afternoon": "下午",
+        "evening": "晚上"
+      },
+      "apps": "应用",
+      "clearApps": "清除应用",
+      "categories": "分类",
+      "clearCategories": "清除分类",
+      "picked": "{{what}}：{{names}}",
+      "listSep": "、",
+      "noRecords": "这一天没有记录",
+      "clearAll": "清除筛选",
+      "total": "共 {{count}} 张截图",
+      "hourCount": "{{count}} 张",
+      "totalIn": "{{hours}} · 共 {{count}} 张截图",
+      "more": "还有 {{count}} 张",
+      "collapse": "收起",
+      "emptyDay": "这一天没有截图",
+      "emptyDayHint": "这里只有这台电脑拍的截图；超过保留时长的截图会被清理。",
+      "noMatch": "没有符合筛选的截图",
+      "otherDeviceHint": "截图只留在拍它的那台电脑上。选本机，可以看这台电脑拍的截图。",
+      "errorTitle": "读取截图失败",
+      "retry": "重试"
+    },
+    "strip": {
+      "label": "时间条",
+      "summary": "记录 {{duration}} · 截图 {{count}} 张",
+      "hint": "在条上拖选一段，只看那段的截图；单击回到全天。"
+    },
+    "range": {
+      "title": "日期",
+      "all": "全部日期",
+      "today": "今天",
+      "week": "最近 7 天",
+      "month": "最近 30 天",
+      "clear": "清除日期"
+    },
+    "hitMap": {
+      "title": "命中分布",
+      "summary": "{{days}} 天出现过 · 共 {{count}} 处",
+      "summaryIn": "{{total}} 天里有 {{days}} 天出现过 · 共 {{count}} 处",
+      "hit": "命中",
+      "onlyDay": "只看这一天",
+      "dotLabel": "{{time}} 的命中",
+      "dotsLabel": "{{time}} 前后的 {{count}} 处命中",
+      "count": "{{count}} 处",
+      "hint": "每天一行，只画出有命中的日子。点一个橙点，下面的结果跳到那一条；点日期，只看那一天。",
+      "hintCut": "只画出最近 {{count}} 个有命中的日子。点一个橙点，下面的结果跳到那一条；点日期，只看那一天。"
+    },
+    "hit": {
+      "around": "看这张前后的截图",
+      "onlyDay": "只看这一天"
+    }
   },
   "settings": {
     "pageTitle": "设置",

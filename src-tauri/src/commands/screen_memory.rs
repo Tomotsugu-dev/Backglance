@@ -91,16 +91,16 @@ pub struct PendingStats {
 #[serde(rename_all = "camelCase")]
 pub struct MemorySearchHit {
     pub session_id: i64,
-    pub app: String,
-    pub title: String,
-    pub started_ts: String,
-    pub ended_ts: String,
+    pub app_process: String,
+    pub window_title: String,
+    pub started_at: String,
+    pub ended_at: String,
     /// 首个命中词的上下文窗口(纯文本,无高亮标记——前端按词自行高亮)
     pub snippet: String,
     /// 命中行的首现帧(截图绝对路径);可能已被保留策略清理,前端需兜底
-    pub frame_path: Option<String>,
+    pub screenshot_path: Option<String>,
     /// 首现帧拍摄时刻(RFC3339)
-    pub frame_ts: Option<String>,
+    pub captured_at: Option<String>,
     /// Whether the screen text comes from this device. Text synced from another device has no
     /// screenshot.
     pub from_this_device: bool,
@@ -269,21 +269,21 @@ fn search_page(
             Some((word, line_no)) => (word, screenshot_of_line(conn, session.id, line_no)?),
             None => ("", None),
         };
-        let (frame_path, frame_ts) = frame.unzip();
+        let (screenshot_path, captured_at) = frame.unzip();
         hits.push(MemorySearchHit {
             session_id: session.id,
-            app: session.app_id,
-            title: session.title,
-            started_ts: session.started_ts,
-            ended_ts: session.ended_ts,
+            app_process: session.app_id,
+            window_title: session.title,
+            started_at: session.started_ts,
+            ended_at: session.ended_ts,
             snippet: snippet(
                 &text,
                 anchor_word,
                 SNIPPET_BEFORE_CHARS,
                 SNIPPET_AFTER_CHARS,
             ),
-            frame_path,
-            frame_ts,
+            screenshot_path,
+            captured_at,
             from_this_device: session.origin_device.is_none(),
         });
     }
@@ -491,7 +491,7 @@ mod tests {
     }
 
     fn titles(resp: &MemorySearchResp) -> Vec<&str> {
-        resp.hits.iter().map(|h| h.title.as_str()).collect()
+        resp.hits.iter().map(|h| h.window_title.as_str()).collect()
     }
 
     #[tokio::test]
@@ -522,8 +522,11 @@ mod tests {
         let hit = &resp.hits[0];
         // 词前面留 20 个字
         assert_eq!(hit.snippet, format!("…{}请提交报销单", "前".repeat(17)));
-        assert_eq!(hit.frame_path.as_deref(), Some("shots/1-1.jpg"));
-        assert_eq!(hit.frame_ts.as_deref(), Some("2026-07-01T09:00:00+09:00"));
+        assert_eq!(hit.screenshot_path.as_deref(), Some("shots/1-1.jpg"));
+        assert_eq!(
+            hit.captured_at.as_deref(),
+            Some("2026-07-01T09:00:00+09:00")
+        );
     }
 
     #[tokio::test]
@@ -533,8 +536,8 @@ mod tests {
 
         let resp = page(&db, &["财务群"], 30, 0).await;
         assert_eq!(resp.hits[0].snippet, "第一行 第二行");
-        assert_eq!(resp.hits[0].frame_path, None);
-        assert_eq!(resp.hits[0].frame_ts, None);
+        assert_eq!(resp.hits[0].screenshot_path, None);
+        assert_eq!(resp.hits[0].captured_at, None);
     }
 
     // ---- 筛选、橙色的点、别的设备 ----
@@ -696,10 +699,9 @@ mod tests {
         let from: Vec<_> = resp
             .hits
             .iter()
-            .map(|h| (h.title.as_str(), h.from_this_device))
+            .map(|h| (h.window_title.as_str(), h.from_this_device))
             .collect();
         assert_eq!(from, [("别的设备", false), ("本机", true)]);
-        assert_eq!(resp.hits[0].frame_path, None);
         assert_eq!(resp.marks.len(), 2);
     }
 
@@ -729,6 +731,36 @@ mod tests {
 
         let nowhere = found(&pool, &db, on("removed-device")).await;
         assert_eq!((nowhere.total, nowhere.marks.len()), (0, 0));
+    }
+
+    // 发给页面的字段名。
+    #[test]
+    fn hit_writes_what_the_page_reads() {
+        let hit = MemorySearchHit {
+            session_id: 7,
+            app_process: "chrome.exe".into(),
+            window_title: "GitHub".into(),
+            started_at: "2026-11-25T09:00:00+09:00".into(),
+            ended_at: "2026-11-25T09:10:00+09:00".into(),
+            snippet: "报销".into(),
+            screenshot_path: Some("/shots/a.jpg".into()),
+            captured_at: Some("2026-11-25T09:05:00+09:00".into()),
+            from_this_device: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&hit).unwrap(),
+            serde_json::json!({
+                "sessionId": 7,
+                "appProcess": "chrome.exe",
+                "windowTitle": "GitHub",
+                "startedAt": "2026-11-25T09:00:00+09:00",
+                "endedAt": "2026-11-25T09:10:00+09:00",
+                "snippet": "报销",
+                "screenshotPath": "/shots/a.jpg",
+                "capturedAt": "2026-11-25T09:05:00+09:00",
+                "fromThisDevice": true
+            })
+        );
     }
 
     // 发给页面的字段名。

@@ -11,6 +11,7 @@ import type {
   AppDetail,
   AppGroup,
   AppGroupMember,
+  AppSegment,
   AppTitles,
   AppUsage,
   AuthState,
@@ -23,6 +24,7 @@ import type {
   ChatAskResult,
   ChatConversationMeta,
   ChatStoredMessage,
+  DayRange,
   DaySummary,
   DaySummaryDto,
   DetailBucket,
@@ -31,6 +33,7 @@ import type {
   DigestReport,
   EngineStatus,
   GnomeExtensionStatus,
+  HistoryFilter,
   HourSlot,
   IgnoreRule,
   IgnoreRulesResult,
@@ -41,6 +44,7 @@ import type {
   ModelPick,
   PartialDownload,
   RecommendedModel,
+  Screenshot,
   SegmentSummaryRow,
   Settings,
   SettingsPatch,
@@ -61,6 +65,14 @@ import type {
 import { barMinutes } from "@app/lib/segments";
 import { isDefaultSegments, retranslateDefaultSegments } from "@app/utils/defaultSegments";
 import youtubeIcon from "@app/assets/site-icons/youtube.svg";
+import {
+  SELF_DEVICE,
+  inHours,
+  localIso,
+  screenshotsOf,
+  segmentsOf,
+  type KnownFrame,
+} from "./history-mock";
 
 // 重新导出原 api 模块里的 helper 函数（DTO → 内部类型转换）
 // 主仓库代码会直接 import { dtoToDaySummary } from "@app/api/hindsight"
@@ -1323,12 +1335,33 @@ export const api = {
     query: string,
     limit?: number,
     offset?: number,
+    filter?: HistoryFilter,
   ): Promise<MemorySearchResp> => {
     await sleep(300); // 模拟索引查询耗时
-    const hits = demoSearchHits(query);
+    const hits = demoSearchHits(query, filter);
     const start = offset ?? 0;
     const size = limit ?? hits.length;
-    return { total: hits.length, hits: hits.slice(start, start + size) };
+    return {
+      total: hits.length,
+      hits: hits.slice(start, start + size),
+      // Like the app: only the first page has them
+      marks: start === 0 ? hits.map(({ sessionId, startedAt }) => ({ sessionId, startedAt })) : [],
+    };
+  },
+  getScreenshots: async (filter: HistoryFilter): Promise<Screenshot[]> => {
+    // Like the app: anything but one day is a mistake in the page
+    if (!filter.days || filter.days.from !== filter.days.to) throw "expected one day";
+    const date = filter.days.from;
+    const [offset] = rangeOffsets(date, date);
+    return screenshotsOf(offset, date, filter, knownFrames());
+  },
+  getAppSegments: async (days: DayRange, deviceId?: string): Promise<AppSegment[]> => {
+    const offsets = rangeOffsets(days.from, days.to);
+    // Like the app: more days than this is a mistake in the page
+    if (offsets.length > MAX_BAR_DAYS) throw `at most ${MAX_BAR_DAYS} days`;
+    return offsets.flatMap((offset) =>
+      segmentsOf(offset, isoDateOffset(offset), deviceId || SELF_DEVICE),
+    );
   },
   memoryLocate: async (
     path: string,
@@ -1342,7 +1375,7 @@ export const api = {
       .map((line) => line.box);
   },
   memorySessionText: async (sessionId: number): Promise<string> =>
-    DEMO_SCREENS.find((s) => s.sessionId === sessionId)?.text ?? "",
+    [...DEMO_SCREENS, ...DEMO_SYNCED_TEXTS].find((s) => s.sessionId === sessionId)?.text ?? "",
 
   // ─── 杂项 no-op ──────────────────────────
   writeTextFile: async (_path: string, _content: string): Promise<void> => {},
@@ -1614,8 +1647,8 @@ const DEMO_SCREENS: {
     app: "Google Chrome",
     title: "Tomotsugu-dev/Backglance — GitHub",
     dayOffset: 0,
-    start: "14:08",
-    end: "14:16",
+    start: "08:00",
+    end: "08:05",
     frame: "/demo/screenshots/github-files.jpg",
     text: [
       "Tomotsugu-dev / Backglance",
@@ -1633,8 +1666,8 @@ const DEMO_SCREENS: {
     app: "Google Chrome",
     title: "Backglance — README",
     dayOffset: 0,
-    start: "14:20",
-    end: "14:41",
+    start: "08:05",
+    end: "08:10",
     frame: "/demo/screenshots/github-readme.jpg",
     text: [
       "Key Features",
@@ -1656,8 +1689,8 @@ const DEMO_SCREENS: {
     app: "Google Chrome",
     title: "Optical character recognition — Wikipedia",
     dayOffset: -1,
-    start: "16:05",
-    end: "16:22",
+    start: "16:13",
+    end: "16:23",
     frame: "/demo/screenshots/wikipedia-ocr.jpg",
     // 原始图片为 1440 × 900；坐标对应实际含 OCR 的三行文字，按图片尺寸归一化。
     lines: [
@@ -1686,8 +1719,8 @@ const DEMO_SCREENS: {
     app: "Google Chrome",
     title: "Getting Started — The Rust Programming Language",
     dayOffset: -1,
-    start: "11:02",
-    end: "11:40",
+    start: "11:30",
+    end: "11:36",
     frame: "/demo/screenshots/rust-book.jpg",
     text: [
       "The Rust Programming Language",
@@ -1712,31 +1745,92 @@ function snippetAround(text: string, word: string): string {
   return `${start > 0 ? "…" : ""}${slice}${end < flat.length ? "…" : ""}`;
 }
 
-/** Hits whose screen text contains every word of the query. */
-function demoSearchHits(query: string): MemorySearchResp["hits"] {
+/** All the demo screens are Chrome pages. */
+const SCREEN_PROCESS = "chrome.exe";
+const SCREEN_CATEGORY = "browse";
+/** The most days of color bars one call returns, as in the app. */
+const MAX_BAR_DAYS = 31;
+
+/** Screen text that came from the other demo device. Its screenshots are not here. */
+const DEMO_SYNCED_TEXTS = [
+  {
+    sessionId: 101,
+    deviceId: "demo-mac",
+    process: "Safari.app",
+    category: "browse",
+    title: "Backglance — Pull requests",
+    dayOffset: -1,
+    start: "20:10",
+    end: "20:16",
+    text: [
+      "Pull requests · Tomotsugu-dev/Backglance",
+      "Show the screenshots of a day by hour",
+      "Search what was on the screen, with OCR text from every computer",
+    ].join("\n"),
+  },
+];
+
+/** "HH:mm" → minutes after midnight. */
+function minuteOf(hm: string): number {
+  const [h, m] = hm.split(":").map((s) => parseInt(s, 10));
+  return h * 60 + m;
+}
+
+/** The demo screens, for the screenshots of the History search page. */
+function knownFrames(): KnownFrame[] {
+  return DEMO_SCREENS.map((s) => ({
+    date: isoDateOffset(s.dayOffset),
+    from: minuteOf(s.start),
+    to: minuteOf(s.end),
+    process: SCREEN_PROCESS,
+    path: s.frame,
+    title: s.title,
+  }));
+}
+
+/** Hits whose screen text contains every word of the query and that match `filter`, newest
+ * first. */
+function demoSearchHits(query: string, filter?: HistoryFilter): MemorySearchResp["hits"] {
   const words = query
     .trim()
     .toLowerCase()
     .split(/\s+/)
     .filter((w) => w.length > 0);
   if (words.length === 0) return [];
-  const today = todayStr();
-  return DEMO_SCREENS.filter((s) => words.every((w) => s.text.toLowerCase().includes(w))).map(
-    (s) => {
-      const day = s.dayOffset === 0 ? today : isoDateOffset(s.dayOffset);
-      const startedTs = `${day}T${s.start}:00+08:00`;
+  const here = DEMO_SCREENS.map((s) => ({
+    ...s,
+    deviceId: SELF_DEVICE,
+    process: SCREEN_PROCESS,
+    category: SCREEN_CATEGORY,
+  }));
+  const synced = DEMO_SYNCED_TEXTS.map((s) => ({ ...s, frame: null }));
+  return [...here, ...synced]
+    .filter((s) => {
+      if (!words.every((w) => s.text.toLowerCase().includes(w))) return false;
+      if (!filter) return true;
+      const day = isoDateOffset(s.dayOffset);
+      if (filter.days && (day < filter.days.from || day > filter.days.to)) return false;
+      if (!inHours(minuteOf(s.start), filter.hours)) return false;
+      if (filter.apps.length > 0 && !filter.apps.includes(s.process)) return false;
+      if (filter.categories.length > 0 && !filter.categories.includes(s.category)) return false;
+      return !filter.deviceId || filter.deviceId === s.deviceId;
+    })
+    .map((s) => {
+      const day = isoDateOffset(s.dayOffset);
+      const startedAt = localIso(day, minuteOf(s.start));
       return {
         sessionId: s.sessionId,
-        app: s.app,
-        title: s.title,
-        startedTs,
-        endedTs: `${day}T${s.end}:00+08:00`,
+        appProcess: s.process,
+        windowTitle: s.title,
+        startedAt,
+        endedAt: localIso(day, minuteOf(s.end)),
         snippet: snippetAround(s.text, words[0]),
-        framePath: s.frame,
-        frameTs: startedTs,
+        screenshotPath: s.frame,
+        capturedAt: s.frame ? startedAt : null,
+        fromThisDevice: s.deviceId === SELF_DEVICE,
       };
-    },
-  );
+    })
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
 /** 应用详情的演示数据:确定性钟形分布(刷新不跳),标题列表用领域合理的假标题。 */
