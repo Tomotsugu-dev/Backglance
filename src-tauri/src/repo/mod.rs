@@ -10,8 +10,6 @@ pub mod relink;
 pub mod reports;
 pub mod settings;
 pub mod sync;
-// TODO: remove this allow once a Tauri command uses the module; until then only tests call it
-#[allow(dead_code)]
 pub mod timeline;
 pub mod ui_state;
 

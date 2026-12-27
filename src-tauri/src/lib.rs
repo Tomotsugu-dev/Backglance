@@ -332,6 +332,9 @@ pub fn run() {
             commands::data::get_range_category_time,
             commands::data::get_range_apps,
             commands::data::get_app_range_detail,
+            // --- timeline: 「全部历史」的截图和颜色条 ---
+            commands::timeline::get_screenshots,
+            commands::timeline::get_app_segments,
             // --- categories: 分类管理 ---
             commands::categories::list_categories,
             commands::categories::create_category,
