@@ -5,10 +5,14 @@
 use rusqlite::params;
 use tauri::State;
 
-use crate::memory::search::{find_sessions, first_line_containing, screenshot_of_line};
+use crate::memory::search::{
+    find_sessions, first_line_containing, screenshot_of_line, session_apps, SessionFilter,
+};
 use crate::memory::snippet::snippet;
 use crate::memory::status::{MemoryStatus, StatusCell};
 use crate::memory::{digest, MemoryDb, MemoryHandle};
+use crate::repo::reports::parse_stored_time;
+use crate::repo::timeline::{matching_processes, HistoryFilter};
 use crate::storage::{DbPool, DbResult, SqliteResultExt};
 
 pub(crate) fn require(mem: &MemoryHandle) -> Result<&MemoryDb, String> {
@@ -97,6 +101,9 @@ pub struct MemorySearchHit {
     pub frame_path: Option<String>,
     /// 首现帧拍摄时刻(RFC3339)
     pub frame_ts: Option<String>,
+    /// Whether the screen text comes from this device. Text synced from another device has no
+    /// screenshot.
+    pub from_this_device: bool,
 }
 
 /// `memory_search` 的返回:总命中数 + 当前分页窗口。
@@ -105,6 +112,18 @@ pub struct MemorySearchHit {
 pub struct MemorySearchResp {
     pub total: u64,
     pub hits: Vec<MemorySearchHit>,
+    /// Where every result is on the color bar, newest first. Only the first page has them; later
+    /// pages have an empty list.
+    pub marks: Vec<HitMark>,
+}
+
+/// Where one search result is on the color bar.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HitMark {
+    pub session_id: i64,
+    /// Start time of the screen text in RFC 3339, with the time zone offset at recording.
+    pub started_at: String,
 }
 
 /// 搜索词数量上限——防一大段粘贴拼出巨型 SQL;超出的词静默丢弃。
@@ -125,10 +144,12 @@ fn truncate_chars(s: &str, max: usize) -> String {
 /// 每个词出现在段的文字或窗口标题里都算,见 [`find_sessions`]。
 #[tauri::command]
 pub async fn memory_search(
+    pool: State<'_, DbPool>,
     mem: State<'_, MemoryHandle>,
     query: String,
     limit: Option<u32>,
     offset: Option<u32>,
+    filter: HistoryFilter,
 ) -> Result<MemorySearchResp, String> {
     let db = require(&mem)?;
     let words: Vec<String> = query
@@ -140,14 +161,42 @@ pub async fn memory_search(
         return Ok(MemorySearchResp {
             total: 0,
             hits: Vec::new(),
+            marks: Vec::new(),
         });
     }
     // limit 上限防前端手滑一次拉全库;offset 由"加载更多"翻页
     let limit = limit.unwrap_or(30).min(200) as usize;
     let offset = offset.unwrap_or(0) as usize;
-    db.0.call(move |conn| search_page(conn, &words, limit, offset))
+    search(&pool, db, words, filter, limit, offset)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(String::from)
+}
+
+/// Searches the screen text and window titles for `words`, and returns one page of the results that
+/// match `filter`.
+async fn search(
+    pool: &DbPool,
+    db: &MemoryDb,
+    words: Vec<String>,
+    filter: HistoryFilter,
+    limit: usize,
+    offset: usize,
+) -> crate::error::Result<MemorySearchResp> {
+    // The memory database has only process names, no apps or categories. So first get the names of
+    // the matching processes from the main database.
+    let only = if filter.apps.is_empty() && filter.categories.is_empty() {
+        None
+    } else {
+        let processes = db.0.call(|conn| session_apps(conn)).await?;
+        Some(SessionFilter {
+            apps: matching_processes(pool, processes, &filter).await?,
+            ..Default::default()
+        })
+    };
+    let page =
+        db.0.call(move |conn| search_page(conn, &words, &filter, only.as_ref(), limit, offset))
+            .await?;
+    Ok(page)
 }
 
 /// Returns one page of search results: the total number of matching sessions and the sessions on
@@ -160,21 +209,41 @@ pub async fn memory_search(
 /// - If only the window title matches (the text has none of the words), the snippet starts at the
 ///   beginning of the text, and no screenshot is returned.
 /// - If the frame record no longer exists, no screenshot is returned either.
+///
+/// `only` limits which processes are searched; `None` means all. Here `filter` is used only for the
+/// days and hours, and checks the start time of the screen text.
 fn search_page(
     conn: &rusqlite::Connection,
     words: &[String],
+    filter: &HistoryFilter,
+    only: Option<&SessionFilter>,
     limit: usize,
     offset: usize,
 ) -> DbResult<MemorySearchResp> {
-    let sessions = find_sessions(conn, words, None, None)?;
+    let mut sessions = find_sessions(conn, words, None, only)?;
+    sessions.retain(|session| {
+        parse_stored_time(&session.started_ts).is_some_and(|time| filter.contains_time(time))
+    });
     let total = sessions.len() as u64;
+    // A common word can match tens of thousands of sessions, so later pages do not send them again.
+    let marks = if offset == 0 {
+        sessions
+            .iter()
+            .map(|session| HitMark {
+                session_id: session.id,
+                started_at: session.started_ts.clone(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut hits = Vec::new();
     for session in sessions.into_iter().skip(offset).take(limit) {
-        let text: String = conn
+        let (text, from_this_device): (String, bool) = conn
             .query_row(
-                "SELECT text FROM text_sessions WHERE id = ?1",
+                "SELECT text, origin_device IS NULL FROM text_sessions WHERE id = ?1",
                 params![session.id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .db()?;
         let body_match = words.iter().find_map(|w| {
@@ -199,9 +268,10 @@ fn search_page(
             ),
             frame_path,
             frame_ts,
+            from_this_device,
         });
     }
-    Ok(MemorySearchResp { total, hits })
+    Ok(MemorySearchResp { total, hits, marks })
 }
 
 /// 会话 OCR 全文(行级并集,阅读序)。截图被保留策略清理后,
@@ -356,7 +426,12 @@ pub async fn memory_pending_stats(
 
 #[cfg(test)]
 mod tests {
+    use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone};
+
     use super::*;
+    use crate::repo::classification::categories::assign_app;
+    use crate::repo::test_util::fresh_test_pool;
+    use crate::repo::timeline::{DayRange, HourRange};
 
     /// 加一段屏幕文字。第 n 行第一次出现在截图 shots/<段>-<n>.jpg 上。
     async fn add(db: &MemoryDb, start: &str, title: &str, lines: &[&str]) {
@@ -393,7 +468,8 @@ mod tests {
 
     async fn page(db: &MemoryDb, words: &[&str], limit: usize, offset: usize) -> MemorySearchResp {
         let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-        db.0.call(move |c| search_page(c, &words, limit, offset))
+        let filter = HistoryFilter::default();
+        db.0.call(move |c| search_page(c, &words, &filter, None, limit, offset))
             .await
             .unwrap()
     }
@@ -443,5 +519,184 @@ mod tests {
         assert_eq!(resp.hits[0].snippet, "第一行 第二行");
         assert_eq!(resp.hits[0].frame_path, None);
         assert_eq!(resp.hits[0].frame_ts, None);
+    }
+
+    // ---- 筛选、橙色的点、别的设备 ----
+
+    /// 测试里的「这一天」。
+    fn day() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 11, 25).unwrap()
+    }
+
+    /// 本机时区下「这一天」加 `offset` 天的 h 点 m 分。
+    fn at(offset: i64, h: u32, m: u32) -> DateTime<Local> {
+        let date = day() + Duration::days(offset);
+        Local
+            .from_local_datetime(&date.and_hms_opt(h, m, 0).unwrap())
+            .single()
+            .unwrap()
+    }
+
+    /// `app` 从 `start` 开始、持续一分钟的一段文字「报销」，标题是 `title`。
+    /// `origin` 是同步来的设备，`None` 是本机。
+    async fn add_text(
+        db: &MemoryDb,
+        app: &str,
+        title: &str,
+        start: DateTime<Local>,
+        origin: Option<&str>,
+    ) {
+        let (app, title) = (app.to_string(), title.to_string());
+        let origin = origin.map(str::to_string);
+        db.0.call(move |c| {
+            c.execute(
+                "INSERT INTO text_sessions(
+                     local_date, started_ts, ended_ts, app_id, title, text, origin_device)
+                 VALUES (?1, ?2, ?3, ?4, ?5, '报销', ?6)",
+                params![
+                    start.date_naive().to_string(),
+                    start.to_rfc3339(),
+                    (start + Duration::minutes(1)).to_rfc3339(),
+                    app,
+                    title,
+                    origin
+                ],
+            )
+            .db()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    /// 搜「报销」，每页最多 30 条，取第一页。
+    async fn found(pool: &DbPool, db: &MemoryDb, filter: HistoryFilter) -> MemorySearchResp {
+        search(pool, db, vec!["报销".into()], filter, 30, 0)
+            .await
+            .unwrap()
+    }
+
+    fn time(h: u32, m: u32) -> NaiveTime {
+        NaiveTime::from_hms_opt(h, m, 0).unwrap()
+    }
+
+    // 点是全部结果的，从近到远，不只是这一页的；「加载更多」时不再给一遍。
+    #[tokio::test]
+    async fn marks_cover_every_hit_and_come_with_the_first_page_only() {
+        let db = MemoryDb::open_in_memory().await.unwrap();
+        add_text(&db, "Code", "一", at(0, 9, 0), None).await;
+        add_text(&db, "Code", "二", at(0, 10, 0), None).await;
+        add_text(&db, "Code", "三", at(0, 11, 0), None).await;
+
+        let first = page(&db, &["报销"], 2, 0).await;
+        assert_eq!(first.hits.len(), 2);
+        let mark = |session_id, h| HitMark {
+            session_id,
+            started_at: at(0, h, 0).to_rfc3339(),
+        };
+        assert_eq!(first.marks, vec![mark(3, 11), mark(2, 10), mark(1, 9)]);
+
+        let rest = page(&db, &["报销"], 2, 2).await;
+        assert_eq!(rest.hits.len(), 1);
+        assert_eq!(rest.marks, vec![]);
+    }
+
+    // 日期、时段看开始的时间。总数、点、这一页的结果都是筛选以后的。
+    #[tokio::test]
+    async fn search_filters_by_days_and_hours() {
+        let pool = fresh_test_pool().await;
+        let db = MemoryDb::open_in_memory().await.unwrap();
+        add_text(&db, "Code", "前一天", at(-1, 9, 30), None).await;
+        add_text(&db, "Code", "8:59 开始", at(0, 8, 59), None).await;
+        add_text(&db, "Code", "9:30 开始", at(0, 9, 30), None).await;
+        add_text(&db, "Code", "10:00 开始", at(0, 10, 0), None).await;
+
+        let filter = HistoryFilter {
+            days: Some(DayRange {
+                from: day(),
+                to: day(),
+            }),
+            hours: Some(HourRange {
+                from: time(9, 0),
+                to: time(10, 0),
+            }),
+            ..Default::default()
+        };
+        let resp = found(&pool, &db, filter).await;
+
+        assert_eq!(titles(&resp), ["9:30 开始"]);
+        assert_eq!(resp.total, 1);
+        assert_eq!(resp.marks.len(), 1);
+    }
+
+    // 应用和分类先在主库里换成进程名，再去找文字。一个都对不上时没有结果，不能变成不筛。
+    #[tokio::test]
+    async fn search_filters_by_apps_and_categories() {
+        let pool = fresh_test_pool().await;
+        let db = MemoryDb::open_in_memory().await.unwrap();
+        assign_app(&pool, "Code", "code").await.unwrap();
+        add_text(&db, "Code", "编辑器", at(0, 9, 0), None).await;
+        add_text(&db, "mystery", "没有组", at(0, 10, 0), None).await;
+
+        let of_app = |app: &str| HistoryFilter {
+            apps: vec![app.to_string()],
+            ..Default::default()
+        };
+        let of_category = |category: &str| HistoryFilter {
+            categories: vec![category.to_string()],
+            ..Default::default()
+        };
+
+        let resp = found(&pool, &db, of_app("mystery")).await;
+        assert_eq!(titles(&resp), ["没有组"]);
+        let resp = found(&pool, &db, of_category("code")).await;
+        assert_eq!(titles(&resp), ["编辑器"]);
+        let resp = found(&pool, &db, of_app("Slack")).await;
+        assert_eq!((resp.total, resp.hits.len(), resp.marks.len()), (0, 0, 0));
+    }
+
+    // 什么都没选时和以前一样，搜全部文字，「不计入统计」的应用也在内。
+    #[tokio::test]
+    async fn search_without_a_filter_finds_every_app() {
+        let pool = fresh_test_pool().await;
+        let db = MemoryDb::open_in_memory().await.unwrap();
+        assign_app(&pool, "Steam", "hidden").await.unwrap();
+        add_text(&db, "Steam", "游戏", at(0, 9, 0), None).await;
+        add_text(&db, "mystery", "没有组", at(0, 10, 0), None).await;
+
+        let resp = found(&pool, &db, HistoryFilter::default()).await;
+        assert_eq!(titles(&resp), ["没有组", "游戏"]);
+    }
+
+    // 别的设备同步来的文字也搜得到，标明不是这台设备的，没有截图。
+    #[tokio::test]
+    async fn hits_say_whether_they_come_from_this_device() {
+        let pool = fresh_test_pool().await;
+        let db = MemoryDb::open_in_memory().await.unwrap();
+        add_text(&db, "Code", "本机", at(0, 9, 0), None).await;
+        add_text(&db, "Code", "别的设备", at(0, 10, 0), Some("other-device")).await;
+
+        let resp = found(&pool, &db, HistoryFilter::default()).await;
+        let from: Vec<_> = resp
+            .hits
+            .iter()
+            .map(|h| (h.title.as_str(), h.from_this_device))
+            .collect();
+        assert_eq!(from, [("别的设备", false), ("本机", true)]);
+        assert_eq!(resp.hits[0].frame_path, None);
+        assert_eq!(resp.marks.len(), 2);
+    }
+
+    // 发给页面的字段名。
+    #[test]
+    fn mark_writes_what_the_page_reads() {
+        let mark = HitMark {
+            session_id: 7,
+            started_at: "2026-11-25T09:00:00+09:00".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&mark).unwrap(),
+            serde_json::json!({ "sessionId": 7, "startedAt": "2026-11-25T09:00:00+09:00" })
+        );
     }
 }
