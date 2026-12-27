@@ -8,7 +8,7 @@ use chrono::{
 
 /// Parses a stored time string (RFC 3339), keeping the UTC offset it was written with. Logs an
 /// error and returns None if the format is wrong.
-pub(super) fn parse_stored_time(s: &str) -> Option<DateTime<FixedOffset>> {
+pub(crate) fn parse_stored_time(s: &str) -> Option<DateTime<FixedOffset>> {
     match DateTime::parse_from_rfc3339(s) {
         Ok(dt) => Some(dt),
         Err(e) => {
