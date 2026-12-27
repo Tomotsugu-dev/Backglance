@@ -142,6 +142,7 @@ fn truncate_chars(s: &str, max: usize) -> String {
 /// 全文搜索屏幕记忆(搜索页):按空白拆词、隐式 AND,命中的段按时间倒序分页。
 ///
 /// 每个词出现在段的文字或窗口标题里都算,见 [`find_sessions`]。
+/// 不传 `filter` 时不筛选。
 #[tauri::command]
 pub async fn memory_search(
     pool: State<'_, DbPool>,
@@ -149,7 +150,7 @@ pub async fn memory_search(
     query: String,
     limit: Option<u32>,
     offset: Option<u32>,
-    filter: HistoryFilter,
+    filter: Option<HistoryFilter>,
 ) -> Result<MemorySearchResp, String> {
     let db = require(&mem)?;
     let words: Vec<String> = query
@@ -167,7 +168,7 @@ pub async fn memory_search(
     // limit 上限防前端手滑一次拉全库;offset 由"加载更多"翻页
     let limit = limit.unwrap_or(30).min(200) as usize;
     let offset = offset.unwrap_or(0) as usize;
-    search(&pool, db, words, filter, limit, offset)
+    search(&pool, db, words, filter.unwrap_or_default(), limit, offset)
         .await
         .map_err(String::from)
 }
