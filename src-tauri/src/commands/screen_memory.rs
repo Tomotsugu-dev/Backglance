@@ -11,8 +11,8 @@ use crate::memory::search::{
 use crate::memory::snippet::snippet;
 use crate::memory::status::{MemoryStatus, StatusCell};
 use crate::memory::{digest, MemoryDb, MemoryHandle};
+use crate::repo::history_filter::{matching_processes, HistoryFilter};
 use crate::repo::reports::parse_stored_time;
-use crate::repo::timeline::{matching_processes, HistoryFilter};
 use crate::storage::{DbPool, DbResult, SqliteResultExt};
 
 pub(crate) fn require(mem: &MemoryHandle) -> Result<&MemoryDb, String> {
@@ -184,7 +184,7 @@ async fn search(
 ) -> crate::error::Result<MemorySearchResp> {
     // The memory database has only process names, no apps or categories. So first get the names of
     // the matching processes from the main database.
-    let only = if filter.apps.is_empty() && filter.categories.is_empty() {
+    let process_filter = if filter.apps.is_empty() && filter.categories.is_empty() {
         None
     } else {
         let processes = db.0.call(|conn| session_apps(conn)).await?;
@@ -194,8 +194,17 @@ async fn search(
         })
     };
     let page =
-        db.0.call(move |conn| search_page(conn, &words, &filter, only.as_ref(), limit, offset))
-            .await?;
+        db.0.call(move |conn| {
+            search_page(
+                conn,
+                &words,
+                &filter,
+                process_filter.as_ref(),
+                limit,
+                offset,
+            )
+        })
+        .await?;
     Ok(page)
 }
 
@@ -210,17 +219,17 @@ async fn search(
 ///   beginning of the text, and no screenshot is returned.
 /// - If the frame record no longer exists, no screenshot is returned either.
 ///
-/// `only` limits which processes are searched; `None` means all. Here `filter` is used only for the
-/// days and hours, and checks the start time of the screen text.
+/// `process_filter` limits which processes are searched; `None` means all. Here `filter` is used
+/// only for the days and hours, and checks the start time of the screen text.
 fn search_page(
     conn: &rusqlite::Connection,
     words: &[String],
     filter: &HistoryFilter,
-    only: Option<&SessionFilter>,
+    process_filter: Option<&SessionFilter>,
     limit: usize,
     offset: usize,
 ) -> DbResult<MemorySearchResp> {
-    let mut sessions = find_sessions(conn, words, None, only)?;
+    let mut sessions = find_sessions(conn, words, None, process_filter)?;
     sessions.retain(|session| {
         parse_stored_time(&session.started_ts).is_some_and(|time| filter.contains_time(time))
     });
@@ -430,8 +439,8 @@ mod tests {
 
     use super::*;
     use crate::repo::classification::categories::assign_app;
+    use crate::repo::history_filter::{DayRange, HourRange};
     use crate::repo::test_util::fresh_test_pool;
-    use crate::repo::timeline::{DayRange, HourRange};
 
     /// 加一段屏幕文字。第 n 行第一次出现在截图 shots/<段>-<n>.jpg 上。
     async fn add(db: &MemoryDb, start: &str, title: &str, lines: &[&str]) {

@@ -1,16 +1,12 @@
 //! Queries the screenshots and color bars shown on the All time page.
 //!
 //! Entry points:
-//! - [`screenshots`]: returns the screenshots of one device that match a filter.
-//! - [`HistoryFilter`]: the filter: days ([`DayRange`]), hours ([`HourRange`]), apps and
-//!   categories.
+//! - [`screenshots`]: returns the screenshots of one device that match a [`HistoryFilter`].
 //! - [`Screenshot`]: the file path, capture time, window title, app and category of one
 //!   screenshot.
 //! - [`app_segments`]: returns the color bars of one device, which show the app in use at each
 //!   time of the day.
 //! - [`AppSegment`]: the start time, end time, app and category of one segment of a color bar.
-//! - [`matching_processes`]: returns the names of the processes that match the apps and
-//!   categories of a filter.
 //!
 //! Categories and exclusions follow the same rules as the stats pages: website rules come before
 //! the category of the app, and ignored windows and the "Excluded from stats" and "Private"
@@ -18,83 +14,14 @@
 //! Days and hours use the current time zone of this device, the same as the times on the page.
 //! Each query covers one device, because screenshot files stay on the device that took them.
 
-use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveTime};
-use serde::{Deserialize, Serialize};
+use chrono::Local;
+use serde::Serialize;
 
 use crate::error::Result;
 use crate::repo::classification::sql::{from_stats_category_sql, matching_rule_host_sql};
+use crate::repo::history_filter::{DayRange, HistoryFilter};
 use crate::repo::reports::{parse_stored_time, split_by_date};
 use crate::storage::{DbPool, SqliteResultExt};
-
-/// Filter for screenshots. A screenshot must match every field.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HistoryFilter {
-    /// The selected range of days. `None` means all days.
-    pub days: Option<DayRange>,
-    /// The selected hours, applied to every day in the range. `None` means the whole day.
-    pub hours: Option<HourRange>,
-    /// The selected apps: app group ids, or process names for processes without a group. An empty
-    /// list means all apps.
-    pub apps: Vec<String>,
-    /// The selected categories: category ids, with `other` for uncategorized. An empty list means
-    /// all categories.
-    pub categories: Vec<String>,
-}
-
-/// A range of days, including both `from` and `to`.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-pub struct DayRange {
-    pub from: NaiveDate,
-    pub to: NaiveDate,
-}
-
-/// A range of hours in a day, including `from` but not `to`.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-pub struct HourRange {
-    pub from: NaiveTime,
-    /// The end time. 00:00 means the end of the day, because `NaiveTime` cannot hold 24:00.
-    pub to: NaiveTime,
-}
-
-impl HistoryFilter {
-    /// Checks whether `screenshot` matches the hours, apps and categories.
-    ///
-    /// Does not check `days`: [`load_screenshots_for_days`] already filters by them. `captured_at`
-    /// is the capture time in the current time zone of this device.
-    fn matches(&self, captured_at: NaiveTime, screenshot: &Screenshot) -> bool {
-        self.hours.is_none_or(|hours| hours.contains(captured_at))
-            && self.contains_app(&screenshot.app_id, &screenshot.category_id)
-    }
-
-    /// Checks whether both the app and the category match the filter.
-    fn contains_app(&self, app_id: &str, category_id: &str) -> bool {
-        let has = |ids: &[String], id: &str| ids.is_empty() || ids.iter().any(|i| i == id);
-        has(&self.apps, app_id) && has(&self.categories, category_id)
-    }
-
-    /// Checks whether `time` is in the selected days and hours.
-    ///
-    /// Days and hours are in the current time zone of this device.
-    pub fn contains_time(&self, time: DateTime<FixedOffset>) -> bool {
-        let time = time.with_timezone(&Local);
-        self.days
-            .is_none_or(|days| days.contains(time.date_naive()))
-            && self.hours.is_none_or(|hours| hours.contains(time.time()))
-    }
-}
-
-impl DayRange {
-    fn contains(&self, day: NaiveDate) -> bool {
-        self.from <= day && day <= self.to
-    }
-}
-
-impl HourRange {
-    fn contains(&self, time: NaiveTime) -> bool {
-        self.from <= time && (time < self.to || self.to == NaiveTime::MIN)
-    }
-}
 
 /// One screenshot, with its app and category.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -161,7 +88,8 @@ pub async fn screenshots(
         .into_iter()
         .filter_map(|screenshot| Some((parse_stored_time(&screenshot.captured_at)?, screenshot)))
         .filter(|(captured_at, screenshot)| {
-            filter.matches(captured_at.with_timezone(&Local).time(), screenshot)
+            filter.contains_time(*captured_at)
+                && filter.contains_app(&screenshot.app_id, &screenshot.category_id)
         })
         .collect();
     // Records can have different time zone offsets, so sort by the parsed time, not by the string.
@@ -313,54 +241,13 @@ async fn load_records_for_days(
     Ok(records)
 }
 
-// TODO: `Apps` in `ai/tools/kinds/search/ocr.rs` also looks up the app and category of a process.
-// Use one lookup for both
-/// Returns the names in `processes` that match the apps and categories of `filter`.
-///
-/// Uses the category of the app itself, without website rules.
-pub async fn matching_processes(
-    pool: &DbPool,
-    processes: Vec<String>,
-    filter: &HistoryFilter,
-) -> Result<Vec<String>> {
-    let processes = serde_json::to_string(&processes)?;
-    let apps: Vec<(String, String, String)> = pool
-        .0
-        .call(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT p.value, COALESCE(g.id, p.value), COALESCE(c.id, 'other')
-                       FROM json_each(?1) p
-                       LEFT JOIN app_group_members gm
-                         ON gm.process_name = p.value AND gm.deleted_at IS NULL
-                       LEFT JOIN app_groups g ON g.id = gm.group_id AND g.deleted_at IS NULL
-                       LEFT JOIN categories c ON c.id = g.category_id AND c.deleted_at IS NULL
-                      ORDER BY p.key",
-                )
-                .db()?;
-            let apps = stmt
-                .query_map([processes], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })
-                .db()?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .db()?;
-            Ok(apps)
-        })
-        .await?;
-    Ok(apps
-        .into_iter()
-        .filter(|(_, app_id, category_id)| filter.contains_app(app_id, category_id))
-        .map(|(process, _, _)| process)
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
-    use chrono::{Duration, TimeZone, Timelike};
+    use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveTime, TimeZone, Timelike};
 
     use super::*;
-    use crate::repo::test_util::{fresh_test_pool, TEST_SELF_ID};
+    use crate::repo::history_filter::HourRange;
+    use crate::repo::test_util::{fresh_test_pool, group, solo, strings, TEST_SELF_ID};
 
     /// 测试里的「这一天」。
     fn day() -> NaiveDate {
@@ -483,45 +370,6 @@ mod tests {
             .unwrap();
     }
 
-    /// 建一个应用组：`members` 这些进程都算进 `id` 这个组，组的分类是 `category`。
-    async fn group(
-        pool: &DbPool,
-        id: &str,
-        display: &str,
-        category: Option<&str>,
-        members: &[&str],
-    ) {
-        let (id, display) = (id.to_string(), display.to_string());
-        let category = category.map(str::to_string);
-        let members = strings(members);
-        pool.0
-            .call(move |conn| {
-                let now = "2026-11-25T00:00:00Z";
-                conn.execute(
-                    "INSERT INTO app_groups(id, display_name, category_id, updated_at, deleted_at)
-                     VALUES(?1, ?2, ?3, ?4, NULL)",
-                    rusqlite::params![id, display, category, now],
-                )
-                .db()?;
-                for m in members {
-                    conn.execute(
-                        "INSERT INTO app_group_members(process_name, group_id, updated_at, deleted_at)
-                         VALUES(?1, ?2, ?3, NULL)",
-                        rusqlite::params![m, id, now],
-                    )
-                    .db()?;
-                }
-                Ok(())
-            })
-            .await
-            .unwrap();
-    }
-
-    /// 只有一个进程、名字和进程名一样的应用组。
-    async fn solo(pool: &DbPool, process: &str, category: &str) {
-        group(pool, process, process, Some(category), &[process]).await;
-    }
-
     async fn exec(pool: &DbPool, sql: &'static str) {
         pool.0
             .call(move |conn| {
@@ -583,10 +431,6 @@ mod tests {
             categories: strings(categories),
             ..Default::default()
         }
-    }
-
-    fn strings(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| s.to_string()).collect()
     }
 
     fn paths(shots: &[Screenshot]) -> Vec<String> {
@@ -1122,37 +966,6 @@ mod tests {
         );
     }
 
-    // 页面发来的条件：日期是 YYYY-MM-DD，钟点是 HH:MM，没选的是 null。
-    #[test]
-    fn history_filter_reads_what_the_page_sends() {
-        let nothing: HistoryFilter =
-            serde_json::from_str(r#"{"days":null,"hours":null,"apps":[],"categories":[]}"#)
-                .unwrap();
-        let everything: HistoryFilter = serde_json::from_str(
-            r#"{
-                "days": { "from": "2026-11-24", "to": "2026-11-25" },
-                "hours": { "from": "18:00", "to": "00:00" },
-                "apps": ["Chrome"],
-                "categories": ["video"]
-            }"#,
-        )
-        .unwrap();
-
-        assert_eq!(nothing, HistoryFilter::default());
-        assert_eq!(
-            everything,
-            HistoryFilter {
-                days: Some(DayRange {
-                    from: day_off(-1),
-                    to: day(),
-                }),
-                hours: Some(hour_range((18, 0), (0, 0))),
-                apps: strings(&["Chrome"]),
-                categories: strings(&["video"]),
-            }
-        );
-    }
-
     // 发给页面的字段名。
     #[test]
     fn screenshot_writes_what_the_page_reads() {
@@ -1178,115 +991,6 @@ mod tests {
                 "categoryId": "browse"
             })
         );
-    }
-
-    // ---- 关键词搜索用的筛选 ----
-
-    /// `processes` 里符合 `filter` 的进程。
-    async fn matching(pool: &DbPool, processes: &[&str], filter: &HistoryFilter) -> Vec<String> {
-        matching_processes(pool, strings(processes), filter)
-            .await
-            .unwrap()
-    }
-
-    // 选应用：组 id 对上的进程都要，一个组可以有几个进程；没有组的进程用进程名选。
-    #[tokio::test]
-    async fn matching_processes_filters_by_app() {
-        let pool = fresh_test_pool().await;
-        group(
-            &pool,
-            "Visual Studio Code",
-            "VS Code",
-            Some("code"),
-            &["Code", "Code.exe"],
-        )
-        .await;
-        solo(&pool, "Chrome", "browse").await;
-        let all = ["Code", "Code.exe", "Chrome", "mystery"];
-
-        let vscode = of_apps(&["Visual Studio Code"]);
-        assert_eq!(matching(&pool, &all, &vscode).await, ["Code", "Code.exe"]);
-        let two = of_apps(&["Chrome", "mystery"]);
-        assert_eq!(matching(&pool, &all, &two).await, ["Chrome", "mystery"]);
-        let absent = of_apps(&["Slack"]);
-        assert!(matching(&pool, &all, &absent).await.is_empty());
-    }
-
-    // 选分类：用应用自己的分类，没有组的进程、分类被删掉的应用都是 other。网站规则不算：
-    // Chrome 有视频网站的规则，选「视频」也选不到它。
-    #[tokio::test]
-    async fn matching_processes_filters_by_the_category_of_the_app() {
-        let pool = fresh_test_pool().await;
-        solo(&pool, "Code", "code").await;
-        solo(&pool, "Chrome", "browse").await;
-        solo(&pool, "Orphan", "no-such-category").await;
-        rule(&pool, "bilibili.com", "video").await;
-        let all = ["Code", "Chrome", "Orphan", "mystery"];
-
-        let code = of_categories(&["code"]);
-        assert_eq!(matching(&pool, &all, &code).await, ["Code"]);
-        let other = of_categories(&["other"]);
-        assert_eq!(matching(&pool, &all, &other).await, ["Orphan", "mystery"]);
-        let video = of_categories(&["video"]);
-        assert!(matching(&pool, &all, &video).await.is_empty());
-    }
-
-    // 应用和分类都选了，要同时符合；都没选，全部都要。
-    #[tokio::test]
-    async fn matching_processes_needs_both_the_app_and_the_category() {
-        let pool = fresh_test_pool().await;
-        solo(&pool, "Code", "code").await;
-        solo(&pool, "Chrome", "browse").await;
-        let all = ["Code", "Chrome"];
-
-        let both = HistoryFilter {
-            apps: strings(&["Code", "Chrome"]),
-            categories: strings(&["browse"]),
-            ..Default::default()
-        };
-        assert_eq!(matching(&pool, &all, &both).await, ["Chrome"]);
-        let nothing = HistoryFilter::default();
-        assert_eq!(matching(&pool, &all, &nothing).await, all);
-    }
-
-    // 日期两头都算，时段不含结束那一刻，两个都选了要同时满足；都没选，什么时间都行。
-    #[test]
-    fn history_filter_contains_the_selected_days_and_hours() {
-        let both = HistoryFilter {
-            days: Some(DayRange {
-                from: day(),
-                to: day_off(1),
-            }),
-            hours: Some(hour_range((9, 0), (10, 0))),
-            ..Default::default()
-        };
-        let contains = |date, h, m| both.contains_time(at_on(date, h, m, 0).fixed_offset());
-
-        assert!(contains(day(), 9, 0));
-        assert!(contains(day_off(1), 9, 59));
-        assert!(!contains(day(), 10, 0));
-        assert!(!contains(day(), 8, 59));
-        assert!(!contains(day_off(-1), 9, 30));
-        assert!(!contains(day_off(2), 9, 30));
-        assert!(HistoryFilter::default().contains_time(at(3, 0).fixed_offset()));
-    }
-
-    // 按本机当前时区算：在快 3 小时的时区记的本机 22:30，写成第二天 01:30，仍算这一天的 22 点。
-    #[test]
-    fn history_filter_reads_times_in_the_time_zone_of_this_computer() {
-        let time = at(22, 30);
-        let offset = FixedOffset::east_opt(time.offset().local_minus_utc() + 3 * 3600).unwrap();
-        let filter = HistoryFilter {
-            days: Some(DayRange {
-                from: day(),
-                to: day(),
-            }),
-            hours: Some(hour_range((22, 0), (23, 0))),
-            ..Default::default()
-        };
-
-        assert!(filter.contains_time(time.with_timezone(&offset)));
-        assert!(!filter.contains_time((time + Duration::hours(3)).fixed_offset()));
     }
 
     // ---- 颜色条 ----

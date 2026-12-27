@@ -2,6 +2,7 @@ pub mod activities;
 pub mod ai_summaries;
 pub mod app_icons;
 pub mod classification;
+pub mod history_filter;
 pub mod plugins;
 pub mod process_paths;
 pub mod purge;
