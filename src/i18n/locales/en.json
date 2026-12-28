@@ -90,38 +90,38 @@
     "close": "Close"
   },
   "search": {
-    "subtitle": "Search text that has appeared on your screen and jump to the screenshot and moment.",
-    "placeholder": "Type text you saw on screen, or leave it empty to browse by time",
+    "subtitle": "Find text that appeared on your screen and jump to that moment.",
+    "placeholder": "Search text on screen",
     "total": "{{count}} matches",
     "empty": "No matching records",
-    "emptyHint": "Try different keywords; only content that was captured and recognized can be found.",
+    "emptyHint": "Try a different keyword. Only text recognized from screenshots can be found.",
     "loadMore": "Load more ({{count}} left)",
-    "imageGone": "Screenshot has been cleaned up",
+    "imageGone": "Screenshot removed",
     "unavailable": "Search unavailable: {{message}}",
     "viewerAlt": "Screenshot preview",
-    "locating": "locating matches…",
+    "locating": "Locating matches…",
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",
     "zoomReset": "Reset zoom",
     "upgradingPlaceholder": "Upgrading screen memory…",
     "offPlaceholder": "Screen memory unavailable",
     "offTitle": "Search is temporarily unavailable",
-    "textFallbackNotice": "The screenshot was cleaned up per the retention policy; below is the screen text recognized at the time",
+    "textFallbackNotice": "This screenshot was removed by your retention policy. Showing the text recognized at the time.",
     "otherDevice": {
       "label": "From another computer",
-      "notice": "This text comes from another computer, and its screenshot stays there. Below is the screen text recognized at the time"
+      "notice": "This screenshot is stored on another computer. Showing the text recognized at the time."
     },
     "viewer": {
       "count": "{{index}} of {{total}}",
       "prev": "Previous screenshot",
       "next": "Next screenshot",
-      "hint": "← → to step · click the bar to jump to that time · Esc to close"
+      "hint": "← → Switch · Click timeline to jump · Esc Close"
     },
     "browse": {
       "day": "Day",
       "clock": "Time of day",
       "allDay": "All day",
-      "clearClock": "Clear the time",
+      "clearClock": "Clear time",
       "presets": {
         "night": "Night",
         "morning": "Morning",
@@ -129,9 +129,9 @@
         "evening": "Evening"
       },
       "apps": "Apps",
-      "clearApps": "Clear the apps",
+      "clearApps": "Clear apps",
       "categories": "Categories",
-      "clearCategories": "Clear the categories",
+      "clearCategories": "Clear categories",
       "picked": "{{what}}: {{names}}",
       "listSep": ", ",
       "noRecords": "Nothing was recorded on this day",
@@ -142,16 +142,17 @@
       "more": "{{count}} more",
       "collapse": "Show less",
       "emptyDay": "No screenshots on this day",
-      "emptyDayHint": "Only screenshots taken on this computer show here. Old ones are cleaned up after the retention time.",
+      "emptyDayHint": "Only screenshots from this computer appear here. Older screenshots are removed after the retention period.",
       "noMatch": "No screenshots match the filters",
-      "otherDeviceHint": "Screenshots stay on the computer that took them. Pick this device to see the ones taken here.",
-      "errorTitle": "Could not load the screenshots",
+      "otherDeviceHint": "Screenshots don't sync and stay on that computer. Switch to this computer to view local screenshots.",
+      "errorTitle": "Couldn't load screenshots",
       "retry": "Try again"
     },
     "strip": {
-      "label": "Time strip",
+      "label": "Timeline",
       "summary": "Recorded {{duration}} · {{count}} screenshots",
-      "hint": "Drag across the bar to see only the screenshots of that time. Click it to go back to the whole day."
+      "hint": "Drag across the timeline to select a time range.",
+      "hintPicked": "Click the timeline to show the full day."
     },
     "range": {
       "title": "Dates",
@@ -159,22 +160,21 @@
       "today": "Today",
       "week": "Last 7 days",
       "month": "Last 30 days",
-      "clear": "Clear the dates"
+      "clear": "Clear dates"
     },
     "hitMap": {
       "title": "Where it appears",
-      "summary": "On {{days}} days · {{count}} hits",
-      "summaryIn": "On {{days}} of {{total}} days · {{count}} hits",
-      "hit": "Hit",
+      "summary": "{{days}} days · {{count}} matches",
+      "summaryIn": "{{days}} of {{total}} days · {{count}} matches",
+      "hit": "Match",
       "onlyDay": "Only this day",
-      "dotLabel": "Hit at {{time}}",
-      "dotsLabel": "{{count}} hits around {{time}}",
+      "dotLabel": "Match at {{time}}",
+      "dotsLabel": "{{count}} matches around {{time}}",
       "count": "{{count}}",
-      "hint": "One row a day, only for days with hits. Click an orange dot to jump to that result below. Click a date to see only that day.",
-      "hintCut": "Only the last {{count}} days with hits are drawn. Click an orange dot to jump to that result below. Click a date to see only that day."
+      "hintCut": "Showing the {{count}} most recent days with matches."
     },
     "hit": {
-      "around": "Screenshots around it",
+      "around": "Nearby screenshots",
       "onlyDay": "Only this day"
     }
   },

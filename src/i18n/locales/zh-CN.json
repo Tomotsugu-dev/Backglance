@@ -90,32 +90,32 @@
     "close": "关闭"
   },
   "search": {
-    "subtitle": "搜索屏幕上出现过的文字，定位到当时的截图与时间。",
-    "placeholder": "输入屏幕上出现过的文字；不填就按时间浏览",
+    "subtitle": "搜索屏幕上出现过的文字，找到当时的截图。",
+    "placeholder": "搜索屏幕上的文字",
     "total": "共 {{count}} 条匹配",
     "empty": "没有匹配的记录",
-    "emptyHint": "换个关键词试试；只有已被截图并完成文字识别的内容才能搜到。",
+    "emptyHint": "换个关键词试试。只有已截图并识别出的文字才能搜到。",
     "loadMore": "加载更多（还有 {{count}} 条）",
     "imageGone": "截图已被清理",
     "unavailable": "搜索不可用：{{message}}",
     "viewerAlt": "截图预览",
-    "locating": "定位命中中…",
+    "locating": "正在定位…",
     "zoomIn": "放大",
     "zoomOut": "缩小",
     "zoomReset": "重置缩放",
     "upgradingPlaceholder": "屏幕记忆升级中…",
     "offPlaceholder": "屏幕记忆暂不可用",
     "offTitle": "搜索暂不可用",
-    "textFallbackNotice": "截图已按保留策略清理,以下为当时识别的屏幕文字",
+    "textFallbackNotice": "截图已按保留策略清理，以下是当时识别的屏幕文字。",
     "otherDevice": {
       "label": "来自另一台电脑",
-      "notice": "这段文字来自另一台电脑，截图留在那台电脑上。以下是当时识别的屏幕文字"
+      "notice": "截图保存在另一台电脑上，以下是当时识别的屏幕文字。"
     },
     "viewer": {
       "count": "第 {{index}} 张，共 {{total}} 张",
       "prev": "上一张截图",
       "next": "下一张截图",
-      "hint": "← → 换一张 · 在条上点哪里就跳到哪里 · Esc 关闭"
+      "hint": "← → 切换 · 点击时间条跳到对应时间 · Esc 关闭"
     },
     "browse": {
       "day": "日期",
@@ -142,16 +142,17 @@
       "more": "还有 {{count}} 张",
       "collapse": "收起",
       "emptyDay": "这一天没有截图",
-      "emptyDayHint": "这里只有这台电脑拍的截图；超过保留时长的截图会被清理。",
+      "emptyDayHint": "仅显示这台电脑的截图。超过保留期限的截图会自动清理。",
       "noMatch": "没有符合筛选的截图",
-      "otherDeviceHint": "截图只留在拍它的那台电脑上。选本机，可以看这台电脑拍的截图。",
+      "otherDeviceHint": "截图不会同步，仅保存在那台电脑上。切换到这台电脑可查看本地截图。",
       "errorTitle": "读取截图失败",
       "retry": "重试"
     },
     "strip": {
       "label": "时间条",
       "summary": "记录 {{duration}} · 截图 {{count}} 张",
-      "hint": "在条上拖选一段，只看那段的截图；单击回到全天。"
+      "hint": "在时间条上拖动可筛选时段",
+      "hintPicked": "点击时间条恢复全天"
     },
     "range": {
       "title": "日期",
@@ -162,19 +163,18 @@
       "clear": "清除日期"
     },
     "hitMap": {
-      "title": "命中分布",
+      "title": "匹配分布",
       "summary": "{{days}} 天出现过 · 共 {{count}} 处",
       "summaryIn": "{{total}} 天里有 {{days}} 天出现过 · 共 {{count}} 处",
-      "hit": "命中",
+      "hit": "匹配",
       "onlyDay": "只看这一天",
-      "dotLabel": "{{time}} 的命中",
-      "dotsLabel": "{{time}} 前后的 {{count}} 处命中",
+      "dotLabel": "{{time}} 的匹配",
+      "dotsLabel": "{{time}} 前后 {{count}} 处匹配",
       "count": "{{count}} 处",
-      "hint": "每天一行，只画出有命中的日子。点一个橙点，下面的结果跳到那一条；点日期，只看那一天。",
-      "hintCut": "只画出最近 {{count}} 个有命中的日子。点一个橙点，下面的结果跳到那一条；点日期，只看那一天。"
+      "hintCut": "仅显示最近 {{count}} 个有匹配的日期"
     },
     "hit": {
-      "around": "看这张前后的截图",
+      "around": "查看前后截图",
       "onlyDay": "只看这一天"
     }
   },

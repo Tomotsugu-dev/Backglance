@@ -55,10 +55,10 @@ const OFF: MemoryStatus = {
   failure: { step: "open", kind: "busy", detail: "database is locked", appVersion: null },
 };
 
-// 能用时照常：搜索框能输入，提示不填就按时间浏览
+// 能用时照常：搜索框能输入
 it("lets the user search when screen memory is ready", () => {
   const box = searchBox(render());
-  expect(box).toContain('placeholder="输入屏幕上出现过的文字；不填就按时间浏览"');
+  expect(box).toContain('placeholder="搜索屏幕上的文字"');
   expect(box).not.toContain("disabled");
 });
 
@@ -69,7 +69,7 @@ it("shows the upgrade in place of the results while upgrading", () => {
   expect(searchBox(html)).toContain('placeholder="屏幕记忆升级中…"');
   expect(searchBox(html)).toContain("disabled");
   expect(html).toContain("正在升级屏幕记忆");
-  expect(html).not.toContain("不填就按时间浏览");
+  expect(html).not.toContain("搜索屏幕上的文字");
 });
 
 // 停用：不发搜索、不露后端报错，指向页面顶上的提示

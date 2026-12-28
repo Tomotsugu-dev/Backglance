@@ -90,38 +90,38 @@
     "close": "Cerrar"
   },
   "search": {
-    "subtitle": "Busca textos que aparecieron en tu pantalla y ve directo a la captura y al momento.",
-    "placeholder": "Escribe un texto que viste en pantalla, o déjalo vacío para ver por hora",
+    "subtitle": "Busca texto que apareció en pantalla y ve directo a la captura de ese momento.",
+    "placeholder": "Buscar texto en pantalla",
     "total": "{{count}} coincidencias",
-    "empty": "Ningún registro coincide",
-    "emptyHint": "Prueba con otras palabras clave; solo se puede encontrar contenido que fue capturado y reconocido.",
+    "empty": "No hay coincidencias",
+    "emptyHint": "Prueba con otras palabras clave. Solo se busca el texto reconocido en las capturas.",
     "loadMore": "Cargar más (quedan {{count}})",
-    "imageGone": "La captura de pantalla se eliminó",
+    "imageGone": "Captura eliminada",
     "unavailable": "Búsqueda no disponible: {{message}}",
     "viewerAlt": "Vista previa de la captura de pantalla",
-    "locating": "localizando…",
+    "locating": "Localizando…",
     "zoomIn": "Acercar",
     "zoomOut": "Alejar",
     "zoomReset": "Restablecer zoom",
     "upgradingPlaceholder": "Actualizando memoria de pantalla…",
     "offPlaceholder": "Memoria de pantalla no disponible",
     "offTitle": "La búsqueda no está disponible temporalmente",
-    "textFallbackNotice": "La captura se eliminó por la política de retención; abajo está el texto reconocido en su momento",
+    "textFallbackNotice": "La captura se eliminó según la política de retención. Este es el texto reconocido en ese momento.",
     "otherDevice": {
       "label": "De otro equipo",
-      "notice": "Este texto viene de otro equipo y su captura se queda allí. Abajo está el texto reconocido en su momento"
+      "notice": "La captura está guardada en otro equipo. Este es el texto reconocido en ese momento."
     },
     "viewer": {
       "count": "{{index}} de {{total}}",
       "prev": "Captura anterior",
       "next": "Captura siguiente",
-      "hint": "← → para cambiar · haz clic en la barra para ir a esa hora · Esc para cerrar"
+      "hint": "← → cambiar · clic en la línea de tiempo para ir a esa hora · Esc cerrar"
     },
     "browse": {
       "day": "Día",
       "clock": "Franja horaria",
       "allDay": "Todo el día",
-      "clearClock": "Quitar la franja horaria",
+      "clearClock": "Quitar franja horaria",
       "presets": {
         "night": "Madrugada",
         "morning": "Mañana",
@@ -129,9 +129,9 @@
         "evening": "Noche"
       },
       "apps": "Aplicaciones",
-      "clearApps": "Quitar las aplicaciones",
+      "clearApps": "Quitar aplicaciones",
       "categories": "Categorías",
-      "clearCategories": "Quitar las categorías",
+      "clearCategories": "Quitar categorías",
       "picked": "{{what}}: {{names}}",
       "listSep": ", ",
       "noRecords": "No hay registros este día",
@@ -142,16 +142,17 @@
       "more": "{{count}} más",
       "collapse": "Mostrar menos",
       "emptyDay": "No hay capturas este día",
-      "emptyDayHint": "Solo aparecen las capturas tomadas en este equipo. Las antiguas se eliminan al pasar el tiempo de retención.",
+      "emptyDayHint": "Solo se muestran las capturas de este equipo. Las más antiguas se eliminan al vencer el período de retención.",
       "noMatch": "Ninguna captura coincide con los filtros",
-      "otherDeviceHint": "Las capturas se quedan en el equipo que las tomó. Elige este dispositivo para ver las tomadas aquí.",
+      "otherDeviceHint": "Las capturas no se sincronizan y permanecen en ese equipo. Cambia a este equipo para ver las capturas locales.",
       "errorTitle": "No se pudieron cargar las capturas",
       "retry": "Reintentar"
     },
     "strip": {
       "label": "Línea de tiempo",
       "summary": "Registrado: {{duration}} · {{count}} capturas",
-      "hint": "Arrastra sobre la barra para ver solo las capturas de ese tramo. Haz clic en ella para volver a todo el día."
+      "hint": "Arrastra en la línea de tiempo para elegir una franja horaria.",
+      "hintPicked": "Haz clic en la línea de tiempo para ver todo el día."
     },
     "range": {
       "title": "Fechas",
@@ -159,7 +160,7 @@
       "today": "Hoy",
       "week": "Últimos 7 días",
       "month": "Últimos 30 días",
-      "clear": "Quitar las fechas"
+      "clear": "Quitar fechas"
     },
     "hitMap": {
       "title": "Dónde aparece",
@@ -170,11 +171,10 @@
       "dotLabel": "Coincidencia a las {{time}}",
       "dotsLabel": "{{count}} coincidencias hacia las {{time}}",
       "count": "{{count}}",
-      "hint": "Una fila por día, solo los días con coincidencias. Haz clic en un punto naranja para ir a ese resultado. Haz clic en una fecha para ver solo ese día.",
-      "hintCut": "Solo se dibujan los últimos {{count}} días con coincidencias. Haz clic en un punto naranja para ir a ese resultado. Haz clic en una fecha para ver solo ese día."
+      "hintCut": "Solo se muestran los últimos {{count}} días con coincidencias."
     },
     "hit": {
-      "around": "Capturas de alrededor",
+      "around": "Capturas cercanas",
       "onlyDay": "Solo este día"
     }
   },
