@@ -9,14 +9,6 @@
   gap: calc(var(--space-2) * var(--density));
 }
 
-.title {
-  font-size: calc(var(--font-size-display) * var(--font-scale));
-  font-weight: var(--font-weight-display);
-  color: var(--text-strong);
-  letter-spacing: -0.01em;
-  margin: 0;
-}
-
 .subtitle {
   font-size: calc(var(--font-size-body) * var(--font-scale));
   color: var(--text-muted);
@@ -87,39 +79,11 @@
   word-break: break-all;
 }
 
-/* ── 初始引导 / 空态 ── */
+/* ── 空态 ── */
 
 /* The upgrade card, under the search box */
 .memoryState {
   margin-top: calc(var(--space-4) * var(--density));
-}
-
-.initial {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: calc(8px * var(--density));
-  margin-top: calc(72px * var(--density));
-  color: var(--text-faint);
-}
-
-.initialIcon {
-  color: var(--text-faint);
-}
-
-.initialText {
-  font-size: calc(var(--font-size-body) * var(--font-scale));
-  color: var(--text-muted);
-  margin: 0;
-}
-
-.initialHint {
-  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
-  color: var(--text-faint);
-  margin: 0;
-  max-width: 420px;
-  text-align: center;
-  line-height: 1.5;
 }
 
 .emptyHint {
@@ -140,15 +104,12 @@
 
 /* 整卡可点(打开截图预览):button 语义 + 卡片视觉 */
 .hit {
-  display: flex;
-  align-items: stretch;
-  gap: calc(12px * var(--density));
+  --thumb-w: 152px;
+  position: relative;
   padding: calc(10px * var(--density));
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
   background: var(--surface-card);
-  text-align: left;
-  cursor: pointer;
   transition:
     background-color 120ms ease-out,
     border-color 120ms ease-out;
@@ -159,10 +120,49 @@
   border-color: color-mix(in oklab, var(--color-accent) 35%, transparent);
 }
 
+/* Picked on the hit map */
+.hitFocused,
+.hitFocused:hover {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 1px var(--color-accent);
+}
+
+/* The picture and the text open the screenshot; the actions below do not */
+.hitMain {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(12px * var(--density));
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* In the free corner right of the picture, below the text */
+.hitActions {
+  position: absolute;
+  left: calc(var(--thumb-w) + 16px * var(--density));
+  bottom: calc(8px * var(--density));
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(4px * var(--density));
+}
+
+.hitAction {
+  padding: calc(3px * var(--density)) calc(6px * var(--density));
+  border-radius: var(--radius-sm);
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+  color: var(--color-accent);
+}
+
+.hitAction:hover {
+  background: var(--surface-2);
+}
+
 .hitThumbWrap {
   flex-shrink: 0;
-  width: 112px;
-  height: 68px;
+  width: var(--thumb-w);
+  height: 95px;
   border-radius: var(--radius-sm);
   overflow: hidden;
   background: var(--fill-default);
@@ -184,19 +184,20 @@
   color: var(--text-faint);
 }
 
+/* Leaves room for the actions at the bottom of the card */
 .hitBody {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: calc(4px * var(--density));
-  justify-content: center;
+  padding-bottom: calc(24px * var(--density) * var(--font-scale));
 }
 
 .hitHead {
   display: flex;
-  align-items: baseline;
-  gap: calc(10px * var(--density));
+  align-items: center;
+  gap: calc(8px * var(--density));
 }
 
 .hitApp {
@@ -208,6 +209,15 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.hitDevice {
+  flex-shrink: 0;
+  padding: 1px calc(6px * var(--density));
+  border-radius: var(--radius-sm);
+  background: var(--fill-default);
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  color: var(--text-muted);
 }
 
 .hitTime {
@@ -229,187 +239,9 @@
   word-break: break-all;
 }
 
-.mark {
-  background: color-mix(in oklab, var(--color-accent) 22%, transparent);
-  color: var(--text-strong);
-  border-radius: 3px;
-  padding: 0 1px;
-}
-
 /* ── 加载更多 ── */
 
 .loadMoreBtn {
   align-self: center;
   margin-top: calc(10px * var(--density));
-}
-
-/* ── 大图预览(lightbox) ── */
-
-.viewerBackdrop {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-modal-backdrop);
-  background: rgba(20, 20, 40, 0.55);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  animation: viewerFadeIn 160ms var(--ease-out);
-  cursor: zoom-out;
-}
-
-.viewerBody {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: calc(10px * var(--density));
-  max-width: min(92vw, 1280px);
-  max-height: 92vh;
-}
-
-/* 缩放画布:裁剪视口,变换层在其中缩放/平移 */
-.viewerCanvas {
-  overflow: hidden;
-  border-radius: var(--radius-md);
-  max-width: min(92vw, 1280px);
-  max-height: calc(92vh - 48px);
-}
-
-.viewerCanvasPannable {
-  cursor: grab;
-}
-
-.viewerCanvasPannable:active {
-  cursor: grabbing;
-}
-
-/* 图 + 高亮框同层变换,框永远贴着图 */
-.viewerTransform {
-  position: relative;
-  transform-origin: center center;
-  transition: transform 80ms ease-out;
-}
-
-.viewerImg {
-  max-width: min(92vw, 1280px);
-  max-height: calc(92vh - 48px);
-  border-radius: var(--radius-md);
-  box-shadow: 0 12px 40px rgba(var(--shadow-rgb), calc(0.4 * var(--shadow-strength)));
-  display: block;
-  user-select: none;
-  -webkit-user-drag: none;
-}
-
-/* 命中行高亮框(归一化坐标铺在图上)。
-   只描边不填充——高亮永远不能盖住原图文字。
-   线宽/圆角/衬边全部除以缩放系数(--viewer-zoom):框随图定位缩放,
-   但笔画保持视觉恒定,放大 8x 也还是细线,不会变成糊住文字的粗圈。 */
-.viewerMark {
-  position: absolute;
-  border: calc(1.5px / var(--viewer-zoom, 1)) solid rgba(250, 204, 21, 0.95);
-  background: none;
-  border-radius: calc(3px / var(--viewer-zoom, 1));
-  box-shadow: 0 0 0 calc(1px / var(--viewer-zoom, 1)) rgba(0, 0, 0, 0.35);
-  pointer-events: none;
-}
-
-/* 底部信息条:meta + 缩放控件 */
-.viewerBar {
-  display: flex;
-  align-items: center;
-  gap: calc(12px * var(--density));
-  max-width: 90vw;
-}
-
-.viewerZoomCtl {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-  background: rgba(0, 0, 0, 0.35);
-  border-radius: var(--radius-sm);
-  padding: 2px;
-}
-
-.viewerZoomBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: calc(26px * var(--font-scale));
-  height: calc(22px * var(--size-density, var(--density)));
-  padding: 0 calc(6px * var(--density));
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.9);
-  font-size: calc(var(--font-size-caption) * var(--font-scale));
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-}
-
-.viewerZoomBtn:hover {
-  background: rgba(255, 255, 255, 0.15);
-}
-
-/* 截图已清理时的文字降级视图:说明行 + 可滚动可选中的 OCR 全文 */
-.viewerText {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  width: min(92vw, 760px);
-  max-height: calc(92vh - 48px);
-  border-radius: var(--radius-md);
-  background: var(--surface-card);
-  overflow: hidden;
-  cursor: auto;
-}
-
-.viewerTextNotice {
-  display: flex;
-  align-items: center;
-  gap: calc(6px * var(--density));
-  margin: 0;
-  padding: calc(10px * var(--density)) calc(16px * var(--density));
-  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
-  color: var(--text-muted);
-  border-bottom: 1px solid var(--border-default);
-  flex-shrink: 0;
-}
-
-.viewerTextBody {
-  padding: calc(14px * var(--density)) calc(16px * var(--density));
-  overflow-y: auto;
-  font-size: calc(var(--font-size-body) * var(--font-scale));
-  line-height: 1.7;
-  color: var(--text-regular);
-  white-space: pre-wrap;
-  word-break: break-word;
-  user-select: text;
-  cursor: text;
-}
-
-/* On a dark background like the zoom buttons: the backdrop alone is mid gray over a light page,
-   too light for white text */
-.viewerMeta {
-  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
-  line-height: calc(22px * var(--size-density, var(--density)));
-  color: rgba(255, 255, 255, 0.85);
-  background: rgba(0, 0, 0, 0.35);
-  border-radius: var(--radius-sm);
-  padding: 2px calc(8px * var(--density));
-  margin: 0;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-@keyframes viewerFadeIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
 }

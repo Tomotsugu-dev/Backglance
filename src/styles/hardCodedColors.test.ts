@@ -17,9 +17,8 @@ const SHEETS = Object.fromEntries(
 const FIXED_BACKGROUND = new Set([
   // 灵动岛总是黑底，不用主题的颜色
   "island/Island.module.css",
-  // 截图查看器底部：缩放按钮和截图信息都在半透明的黑底上
-  "pages/Search/SearchPage.module.css .viewerZoomBtn",
-  "pages/Search/SearchPage.module.css .viewerMeta",
+  // 截图查看器总是深色底，里面的文字都继承这个白色
+  "pages/Search/Viewer.module.css .screen",
   // 照着 Google Cloud 控制台画的蓝色按钮，白字在 #1a73e8 上是 4.6:1
   "pages/Devices/DevicesPage.module.css .cueBtn",
 ]);

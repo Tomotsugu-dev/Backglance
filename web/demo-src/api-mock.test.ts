@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { api as real } from "@app/api/hindsight";
+import { api as real, type HistoryFilter } from "@app/api/hindsight";
 
 // 首页的演示把 api 整个换成 mock。少一个方法，页面在 effect 里调用时直接抛 TypeError，整个演示白屏
 it("has exactly the methods of the real API", async () => {
@@ -301,4 +301,151 @@ it("pauses a model download and keeps what it got", async () => {
   await resumed;
   vi.useRealTimers();
   expect((await mock.listPartialDownloads()).some((p) => p.filename === "paused.gguf")).toBe(false);
+});
+
+/** 今天往前数 `offset` 天的 "YYYY-MM-DD"。 */
+function dayKey(offset: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offset);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** 只看 `offset` 那一天，别的都不筛。 */
+function onDay(offset: number): HistoryFilter {
+  const day = dayKey(offset);
+  return { days: { from: day, to: day }, hours: null, apps: [], categories: [], deviceId: null };
+}
+
+// 颜色条上的段不能重叠，每张截图都要落在它那个应用的段里，否则搜索页会画出叠在一起的块
+it("lays each demo day out as segments that do not overlap and hold the screenshots", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  const { api: mock } = await import("./api-mock");
+
+  const segments = await mock.getAppSegments({ from: dayKey(-6), to: dayKey(0) });
+  expect([...new Set(segments.map((s) => s.startedAt.slice(0, 10)))]).toEqual(
+    [-6, -5, -4, -3, -2, -1, 0].map(dayKey),
+  );
+  segments.forEach((s, i) => {
+    expect(s.startedAt < s.endedAt).toBe(true);
+    if (i > 0) expect(segments[i - 1].endedAt <= s.startedAt).toBe(true);
+  });
+  for (const shot of await mock.getScreenshots(onDay(-1))) {
+    const at = segments.find((s) => s.startedAt <= shot.capturedAt && shot.capturedAt < s.endedAt);
+    expect(at?.appId).toBe(shot.appId);
+  }
+});
+
+// 每个应用的时长要和统计页里那台设备的一样；没选设备是本机
+it("gives each app the same time on the color bar as on the stats page of the device", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  const { api: mock } = await import("./api-mock");
+
+  const today = { from: dayKey(0), to: dayKey(0) };
+  for (const [device, stats] of [
+    [undefined, "demo-self"],
+    ["demo-mac", "demo-mac"],
+  ] as const) {
+    const onBar = new Map<string, number>();
+    for (const s of await mock.getAppSegments(today, device)) {
+      const minutes = (Date.parse(s.endedAt) - Date.parse(s.startedAt)) / 60000;
+      onBar.set(s.appId, (onBar.get(s.appId) ?? 0) + minutes);
+    }
+    const apps = await mock.getDayApps(0, undefined, stats);
+    expect(Object.fromEntries(onBar)).toEqual(
+      Object.fromEntries(apps.map((a) => [a.groupId, a.minutes])),
+    );
+  }
+});
+
+// 本机搜到的每一条都要落在当天 chrome 那段上，否则橙点会标在别的应用上
+it("puts every demo search hit of this device on a Chrome segment of its day", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  const { api: mock } = await import("./api-mock");
+
+  for (const query of ["backglance", "ocr", "rust"]) {
+    const hits = (await mock.memorySearch(query)).hits.filter((h) => h.fromThisDevice);
+    expect(hits.length).toBeGreaterThan(0);
+    for (const h of hits) {
+      const day = h.startedAt.slice(0, 10);
+      const at = (await mock.getAppSegments({ from: day, to: day })).find(
+        (s) => s.startedAt <= h.startedAt && h.endedAt <= s.endedAt,
+      );
+      expect(at?.appId).toBe("chrome.exe");
+    }
+  }
+});
+
+// 截图按时段、应用筛；别的设备的截图不在这台电脑上，一张也没有
+it("filters the demo screenshots by hours, app and device", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  const { api: mock } = await import("./api-mock");
+  const hourOf = (ts: string) => parseInt(ts.slice(11, 13), 10);
+
+  const all = await mock.getScreenshots(onDay(0));
+  const some = await mock.getScreenshots({
+    ...onDay(0),
+    hours: { from: "08:00", to: "12:00" },
+    apps: ["chrome.exe"],
+  });
+
+  expect(some).toEqual(
+    all.filter(
+      (s) => s.appId === "chrome.exe" && hourOf(s.capturedAt) >= 8 && hourOf(s.capturedAt) < 12,
+    ),
+  );
+  // 落在真截图那段里的，用那张真截图
+  expect(some[0].screenshotPath).toBe("/demo/screenshots/github-files.jpg");
+  expect(await mock.getScreenshots({ ...onDay(0), deviceId: "demo-mac" })).toEqual([]);
+});
+
+// 图片文件名写错，演示里就是一张裂图
+it("has a picture file for every demo screenshot", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  const { api: mock } = await import("./api-mock");
+  const files = Object.keys(import.meta.glob("./public/screenshots/*.jpg")).map((f) =>
+    f.replace("./public", "/demo"),
+  );
+
+  const used = new Set<string>();
+  for (let day = 0; day > -14; day--) {
+    for (const s of await mock.getScreenshots(onDay(day))) used.add(s.screenshotPath);
+  }
+  expect([...used].filter((path) => !files.includes(path))).toEqual([]);
+  expect(files.filter((path) => !used.has(path))).toEqual([]);
+});
+
+// 关键词搜索加日期、时段、设备；marks 是全部命中，只有第一页带
+it("narrows a demo search by day, hours and device, and marks every hit", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  const { api: mock } = await import("./api-mock");
+  const anywhere = { ...onDay(0), days: null };
+
+  const page = await mock.memorySearch("backglance", 1, 0);
+  expect(page.hits).toHaveLength(1);
+  expect(page.marks).toHaveLength(page.total);
+  expect(page.total).toBeGreaterThan(1);
+  expect((await mock.memorySearch("backglance", 1, 1)).marks).toEqual([]);
+
+  // 「ocr」那几条都是昨天的
+  expect((await mock.memorySearch("ocr", 30, 0, onDay(0))).total).toBe(0);
+  const noon = await mock.memorySearch("rust", 30, 0, {
+    ...anywhere,
+    hours: { from: "12:00", to: "00:00" },
+  });
+  expect(noon.total).toBe(0);
+  const mac = await mock.memorySearch("ocr", 30, 0, { ...anywhere, deviceId: "demo-mac" });
+  expect(mac.hits.map((h) => [h.fromThisDevice, h.screenshotPath])).toEqual([[false, null]]);
+});
+
+// 和真的命令一样，颜色条一次最多 31 天，截图一次刚好一天
+it("refuses more than 31 days of color bars, and more than one day of screenshots", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  const { api: mock } = await import("./api-mock");
+
+  const month = await mock.getAppSegments({ from: dayKey(-30), to: dayKey(0) });
+  expect(month.length).toBeGreaterThan(0);
+  await expect(mock.getAppSegments({ from: dayKey(-31), to: dayKey(0) })).rejects.toMatch(/31/);
+  const twoDays = { from: dayKey(-1), to: dayKey(0) };
+  await expect(mock.getScreenshots({ ...onDay(0), days: twoDays })).rejects.toMatch(/one day/);
 });

@@ -1,0 +1,260 @@
+/* One screenshot on a dark screen. It is dark in every theme, so its colors do not come from the
+   theme. */
+
+.screen {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal-backdrop);
+  display: flex;
+  flex-direction: column;
+  gap: calc(14px * var(--density));
+  padding: calc(20px * var(--density)) calc(28px * var(--density));
+  background: #262631;
+  color: #fff;
+  animation: viewerFadeIn 160ms var(--ease-out);
+}
+
+@keyframes viewerFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* The window buttons and the drag area of the title bar are at the very top */
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: calc(16px * var(--density));
+}
+
+.when {
+  margin: 0;
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+  font-variant-numeric: tabular-nums;
+}
+
+.round {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.14);
+  color: inherit;
+  transition: background-color 120ms ease-out;
+}
+
+.round:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+/* Keeps its place, so the picture stays in the middle */
+.off {
+  visibility: hidden;
+}
+
+.middle {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  gap: calc(20px * var(--density));
+}
+
+/* The room for the picture. Sizes inside it are shares of this box (cqw, cqh) */
+.stage {
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  container-type: size;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 缩放画布:裁剪视口,变换层在其中缩放/平移 */
+.canvas {
+  overflow: hidden;
+  border-radius: var(--radius-md);
+}
+
+.pannable {
+  cursor: grab;
+}
+
+.pannable:active {
+  cursor: grabbing;
+}
+
+/* 图 + 高亮框同层变换,框永远贴着图 */
+.transform {
+  position: relative;
+  transform-origin: center center;
+  transition: transform 80ms ease-out;
+}
+
+.img {
+  display: block;
+  max-width: 100cqw;
+  max-height: 100cqh;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* 命中行高亮框(归一化坐标铺在图上)。
+   只描边不填充——高亮永远不能盖住原图文字。
+   线宽/圆角/衬边全部除以缩放系数(--viewer-zoom):框随图定位缩放,
+   但笔画保持视觉恒定,放大 8x 也还是细线,不会变成糊住文字的粗圈。 */
+.box {
+  position: absolute;
+  border: calc(1.5px / var(--viewer-zoom, 1)) solid rgba(250, 204, 21, 0.95);
+  background: none;
+  border-radius: calc(3px / var(--viewer-zoom, 1));
+  box-shadow: 0 0 0 calc(1px / var(--viewer-zoom, 1)) rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+.info {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(10px * var(--density));
+  min-width: 0;
+}
+
+.title {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+}
+
+.count {
+  flex-shrink: 0;
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+
+.zoom {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.zoomBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: calc(28px * var(--font-scale));
+  height: calc(24px * var(--size-density, var(--density)));
+  padding: 0 calc(6px * var(--density));
+  border-radius: 4px;
+  color: inherit;
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+}
+
+.zoomBtn:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+/* The color bar of the day */
+.bar {
+  padding: calc(12px * var(--density)) calc(16px * var(--density));
+  border-radius: var(--radius-lg);
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.barTrack {
+  cursor: pointer;
+}
+
+/* Where the shown screenshot is */
+.cursor {
+  position: absolute;
+  top: calc(var(--bar-top) - 5px);
+  width: 6px;
+  height: 36px;
+  margin-left: -3px;
+  border: 1.5px solid var(--color-accent);
+  border-radius: 3px;
+  background: #fff;
+  pointer-events: none;
+}
+
+.barHint {
+  margin: calc(6px * var(--density)) 10px 0;
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  opacity: 0.7;
+}
+
+.notice {
+  margin: 0;
+  padding: calc(40px * var(--density));
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  opacity: 0.75;
+}
+
+/* 截图已清理时的文字降级视图:说明行 + 可滚动可选中的 OCR 全文 */
+.text {
+  display: flex;
+  flex-direction: column;
+  width: min(100cqw, 760px);
+  max-height: 100cqh;
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  overflow: hidden;
+}
+
+.textNotice {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--density));
+  margin: 0;
+  padding: calc(10px * var(--density)) calc(16px * var(--density));
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-default);
+  flex-shrink: 0;
+}
+
+.textBody {
+  padding: calc(14px * var(--density)) calc(16px * var(--density));
+  overflow-y: auto;
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  line-height: 1.7;
+  color: var(--text-regular);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  cursor: text;
+}
+
+.spin {
+  color: var(--text-muted);
+  animation: viewerSpin 0.9s linear infinite;
+}
+
+@keyframes viewerSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}

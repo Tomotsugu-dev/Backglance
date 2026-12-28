@@ -91,10 +91,8 @@
   },
   "search": {
     "subtitle": "Search text that has appeared on your screen and jump to the screenshot and moment.",
-    "placeholder": "Type keywords, e.g. a sentence from a page you saw…",
-    "hint": "Results come from the local OCR index of your screenshots; content becomes searchable only after it has been captured and recognized, and screenshots follow the retention setting.",
+    "placeholder": "Type text you saw on screen, or leave it empty to browse by time",
     "total": "{{count}} matches",
-    "initial": "Type keywords to search what has appeared on your screen",
     "empty": "No matching records",
     "emptyHint": "Try different keywords; only content that was captured and recognized can be found.",
     "loadMore": "Load more ({{count}} left)",
@@ -108,7 +106,77 @@
     "upgradingPlaceholder": "Upgrading screen memory…",
     "offPlaceholder": "Screen memory unavailable",
     "offTitle": "Search is temporarily unavailable",
-    "textFallbackNotice": "The screenshot was cleaned up per the retention policy; below is the screen text recognized at the time"
+    "textFallbackNotice": "The screenshot was cleaned up per the retention policy; below is the screen text recognized at the time",
+    "otherDevice": {
+      "label": "From another computer",
+      "notice": "This text comes from another computer, and its screenshot stays there. Below is the screen text recognized at the time"
+    },
+    "viewer": {
+      "count": "{{index}} of {{total}}",
+      "prev": "Previous screenshot",
+      "next": "Next screenshot",
+      "hint": "← → to step · click the bar to jump to that time · Esc to close"
+    },
+    "browse": {
+      "day": "Day",
+      "clock": "Time of day",
+      "allDay": "All day",
+      "clearClock": "Clear the time",
+      "presets": {
+        "night": "Night",
+        "morning": "Morning",
+        "afternoon": "Afternoon",
+        "evening": "Evening"
+      },
+      "apps": "Apps",
+      "clearApps": "Clear the apps",
+      "categories": "Categories",
+      "clearCategories": "Clear the categories",
+      "picked": "{{what}}: {{names}}",
+      "listSep": ", ",
+      "noRecords": "Nothing was recorded on this day",
+      "clearAll": "Clear filters",
+      "total": "{{count}} screenshots",
+      "hourCount": "{{count}} screenshots",
+      "totalIn": "{{hours}} · {{count}} screenshots",
+      "more": "{{count}} more",
+      "collapse": "Show less",
+      "emptyDay": "No screenshots on this day",
+      "emptyDayHint": "Only screenshots taken on this computer show here. Old ones are cleaned up after the retention time.",
+      "noMatch": "No screenshots match the filters",
+      "otherDeviceHint": "Screenshots stay on the computer that took them. Pick this device to see the ones taken here.",
+      "errorTitle": "Could not load the screenshots",
+      "retry": "Try again"
+    },
+    "strip": {
+      "label": "Time strip",
+      "summary": "Recorded {{duration}} · {{count}} screenshots",
+      "hint": "Drag across the bar to see only the screenshots of that time. Click it to go back to the whole day."
+    },
+    "range": {
+      "title": "Dates",
+      "all": "All dates",
+      "today": "Today",
+      "week": "Last 7 days",
+      "month": "Last 30 days",
+      "clear": "Clear the dates"
+    },
+    "hitMap": {
+      "title": "Where it appears",
+      "summary": "On {{days}} days · {{count}} hits",
+      "summaryIn": "On {{days}} of {{total}} days · {{count}} hits",
+      "hit": "Hit",
+      "onlyDay": "Only this day",
+      "dotLabel": "Hit at {{time}}",
+      "dotsLabel": "{{count}} hits around {{time}}",
+      "count": "{{count}}",
+      "hint": "One row a day, only for days with hits. Click an orange dot to jump to that result below. Click a date to see only that day.",
+      "hintCut": "Only the last {{count}} days with hits are drawn. Click an orange dot to jump to that result below. Click a date to see only that day."
+    },
+    "hit": {
+      "around": "Screenshots around it",
+      "onlyDay": "Only this day"
+    }
   },
   "settings": {
     "pageTitle": "Settings",

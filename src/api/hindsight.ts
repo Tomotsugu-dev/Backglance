@@ -824,22 +824,86 @@ export interface ChatStoredMessage {
 /** 屏幕记忆搜索的一条命中（搜索页一行结果）。 */
 export interface MemorySearchHit {
   sessionId: number;
-  app: string;
-  title: string;
-  startedTs: string;
-  endedTs: string;
+  appProcess: string;
+  windowTitle: string;
+  startedAt: string;
+  endedAt: string;
   /** 首个命中词的上下文窗口（纯文本，前端按词自行高亮） */
   snippet: string;
   /** 命中行首现帧（截图绝对路径）；可能已被保留策略清理，前端需兜底 */
-  framePath: string | null;
+  screenshotPath: string | null;
   /** 首现帧拍摄时刻（RFC3339） */
-  frameTs: string | null;
+  capturedAt: string | null;
+  /** Text synced from another device has no screenshot here. */
+  fromThisDevice: boolean;
+}
+
+/** Where one search hit is in time. The page draws a dot for each one. */
+export interface HitMark {
+  sessionId: number;
+  /** RFC 3339. */
+  startedAt: string;
 }
 
 /** memory_search 的返回：总命中数 + 当前分页窗口。 */
 export interface MemorySearchResp {
   total: number;
   hits: MemorySearchHit[];
+  /** Every hit, newest first. Only the first page has them; later pages have an empty list. */
+  marks: HitMark[];
+}
+
+/** A range of days ("YYYY-MM-DD"), both ends included. */
+export interface DayRange {
+  from: string;
+  to: string;
+}
+
+/** A part of the day ("HH:mm"), `to` not included. A `to` of "00:00" is the end of the day. */
+export interface HourRange {
+  from: string;
+  to: string;
+}
+
+/** What the Search tab of the All time page looks for. */
+export interface HistoryFilter {
+  /** null is every day. */
+  days: DayRange | null;
+  /** null is the whole day. */
+  hours: HourRange | null;
+  /** App group ids. Empty is every app. */
+  apps: string[];
+  /** Category ids. Empty is every category. */
+  categories: string[];
+  /** null is every device. */
+  deviceId: string | null;
+}
+
+/** One screenshot. */
+export interface Screenshot {
+  /** Absolute path of the image. The file can be gone. */
+  screenshotPath: string;
+  /** RFC 3339. */
+  capturedAt: string;
+  windowTitle: string;
+  appId: string;
+  appName: string;
+  /** The process whose icon to show. */
+  appProcess: string;
+  categoryId: string;
+}
+
+/** One segment of the color bar of a day: one app in one category, used without a break. */
+export interface AppSegment {
+  /** RFC 3339. */
+  startedAt: string;
+  /** RFC 3339. A segment that lasts until midnight ends at 00:00 of the next day. */
+  endedAt: string;
+  appId: string;
+  appName: string;
+  /** The process whose icon to show. */
+  appProcess: string;
+  categoryId: string;
 }
 
 /** 未入索引统计：主库截图全集 vs 记忆库登记/完成情况（近似值）。 */
@@ -1237,8 +1301,14 @@ export const api = {
   memoryStatus: () => invoke<MemoryStatus>("memory_status"),
   /** 全文搜索屏幕记忆（搜索页）：空白拆词隐式 AND，命中会话按时间倒序分页。
    *  limit 默认 30；offset 配合"加载更多"翻页。 */
-  memorySearch: (query: string, limit?: number, offset?: number) =>
-    invoke<MemorySearchResp>("memory_search", { query, limit, offset }),
+  memorySearch: (query: string, limit?: number, offset?: number, filter?: HistoryFilter) =>
+    invoke<MemorySearchResp>("memory_search", { query, limit, offset, filter }),
+  /** The screenshots that match `filter`, oldest first. `filter.days` must be exactly one day. */
+  getScreenshots: (filter: HistoryFilter) => invoke<Screenshot[]>("get_screenshots", { filter }),
+  /** The color bars of `days`, at most 31 days, oldest first. With no `deviceId` they are the ones
+   * of this device. */
+  getAppSegments: (days: DayRange, deviceId?: string) =>
+    invoke<AppSegment[]>("get_app_segments", { days, deviceId }),
   /** 在单帧截图上定位关键词：现场 OCR 该帧，返回含词行的归一化框 [x,y,w,h]。
    *  历史帧同样可用（框不落库，即时计算）；截图已清理时返回空数组。 */
   memoryLocate: (path: string, words: string[]) =>
