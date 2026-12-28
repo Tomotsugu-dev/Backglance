@@ -147,7 +147,9 @@ export function TimeStrip({ day, segments, shots, picks, onHours }: TimeStripPro
         ) : null}
       </DayBar>
 
-      <p className={styles.hint}>{t("search.strip.hint")}</p>
+      <p className={styles.hint}>
+        {t(picks.hours ? "search.strip.hintPicked" : "search.strip.hint")}
+      </p>
     </section>
   );
 }

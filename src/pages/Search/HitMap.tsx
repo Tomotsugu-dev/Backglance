@@ -158,11 +158,9 @@ export function HitMap({
         <span />
       </div>
 
-      <p className={styles.hint}>
-        {hits.size > days.length
-          ? t("search.hitMap.hintCut", { count: MAX_HIT_DAYS })
-          : t("search.hitMap.hint")}
-      </p>
+      {hits.size > days.length ? (
+        <p className={styles.hint}>{t("search.hitMap.hintCut", { count: MAX_HIT_DAYS })}</p>
+      ) : null}
     </section>
   );
 }
