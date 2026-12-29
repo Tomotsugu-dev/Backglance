@@ -92,13 +92,42 @@ pub fn is_installed() -> Result<bool> {
     ))
 }
 
+/// 装好了，而且就是 [`PINNED_VERSION`]。读不出状态时返回 `false`。
+pub fn is_current() -> bool {
+    status().is_ok_and(|s| s.installed && s.installed_version.as_deref() == Some(PINNED_VERSION))
+}
+
+/// 当前平台要用的 NuGet 包的官方地址。
+pub fn packages() -> Vec<&'static str> {
+    artifacts(platform::detect())
+        .iter()
+        .map(|a| a.package)
+        .collect()
+}
+
+/// 用 `files` 里用户自己下载好的 NuGet 包，安装当前平台的 ONNX Runtime。
+///
+/// [`packages`] 列的包要一次给齐，缺一个就返回 [`Error::OcrFilesMissing`]，什么都不装。
+///
+/// `stop_worker` 停掉识别进程，见 [`download`]。
+pub async fn import<G>(files: &[PathBuf], stop_worker: impl Future<Output = G>) -> Result<()> {
+    install_from_files(
+        &install_root()?,
+        artifacts(platform::detect()),
+        files,
+        stop_worker,
+    )
+    .await
+}
+
 /// 下载并安装当前平台的 ONNX Runtime。
 ///
 /// `progress` 的阶段和 [`super::binary::download`] 一样，只是没有 `Verifying`：
 /// sha256 在下载时就核对了。
 ///
 /// `stop_worker` 停掉识别进程，返回的守卫活着时它不会再起来：新文件要盖掉旧的 dll，
-/// 理由同 [`delete`]。下载完、要换文件了才执行它。下载时就停的话，网络卡住会让识别一直等。
+/// 理由同 [`delete`]。下载完、要换文件了才执行它。下载时就停的话，网络卡住会让识别
+/// 和 [`import`] 一直等。
 pub async fn download<F, G>(
     sources: &DownloadSources,
     stop_worker: impl Future<Output = G>,
@@ -151,6 +180,16 @@ struct Artifact {
     sha256: &'static str,
     /// 装进安装目录用的文件名
     dest: &'static str,
+}
+
+impl Artifact {
+    /// 压缩数据是包的哪一段。
+    fn part(&self) -> Part {
+        Part::Range {
+            offset: self.offset,
+            len: self.packed_size,
+        }
+    }
 }
 
 const ORT_PACKAGE: &str = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.22.0/microsoft.ml.onnxruntime.1.22.0.nupkg";
@@ -257,13 +296,9 @@ where
     let mut packed = Vec::with_capacity(artifacts.len());
     let mut done = 0;
     for a in artifacts {
-        let part = Part::Range {
-            offset: a.offset,
-            len: a.packed_size,
-        };
         let url = sources.url(a.package)?;
         packed.push(
-            download::fetch(&client, &url, part, a.sha256, |n| {
+            download::fetch(&client, &url, a.part(), a.sha256, |n| {
                 progress(DownloadPhase::Downloading, done + n, Some(total))
             })
             .await?,
@@ -271,9 +306,43 @@ where
         done += a.packed_size;
     }
 
-    // 2. 解压，换上新文件。出错时删掉剩下的 .partial
+    // 2. 解压，换上新文件
     progress(DownloadPhase::Extracting, total, Some(total));
     let _stopped = stop_worker.await;
+    install_packed(dir, artifacts, packed).await?;
+    progress(DownloadPhase::Done, 0, None);
+    Ok(())
+}
+
+/// 从 `files` 里找齐 `artifacts` 的包，装进 `dir`。
+///
+/// 缺一个包就报错，`dir` 里已装的文件不变。不能只装找到的：旧版留下的 CPU 构建
+/// 加上新的 DirectML.dll，会被 [`is_installed_in`] 当成装好了。
+async fn install_from_files<G>(
+    dir: &Path,
+    artifacts: &[Artifact],
+    files: &[PathBuf],
+    stop_worker: impl Future<Output = G>,
+) -> Result<()> {
+    let mut packed = Vec::with_capacity(artifacts.len());
+    let mut missing = Vec::new();
+    for a in artifacts {
+        match download::find_in_files(files, a.part(), a.sha256).await? {
+            Some(bytes) => packed.push(bytes),
+            None => missing.push(a.package.to_string()),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(Error::OcrFilesMissing(missing));
+    }
+    let _stopped = stop_worker.await;
+    install_packed(dir, artifacts, packed).await
+}
+
+/// 把核对过的压缩数据装进 `dir`，和 `artifacts` 一一对应。版本号最后写：有它才算装完。
+///
+/// 解压出错时，`dir` 里已装的文件不变，也不留 .partial。
+async fn install_packed(dir: &Path, artifacts: &[Artifact], packed: Vec<Vec<u8>>) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let placed = place(dir, artifacts, packed).await;
     if placed.is_err() {
@@ -282,10 +351,7 @@ where
         }
     }
     placed?;
-
-    // 3. 版本号最后写：有它才算装完
     std::fs::write(dir.join(VERSION_FILE), PINNED_VERSION)?;
-    progress(DownloadPhase::Done, 0, None);
     Ok(())
 }
 
@@ -501,8 +567,104 @@ mod tests {
         }
     }
 
-    // 下载时不停识别进程，全部下载完、要换文件了才停。
-    // 停着识别进程就占着它的锁：网络卡住的下载会让识别一直等。
+    /// 用户下载好的两个包，存在 `dir` 里，文件名都不是原来的。
+    /// 返回它们的路径、装包里文件的清单，和这两个文件的内容。
+    fn downloaded_packages(dir: &Path) -> (Vec<PathBuf>, Vec<Artifact>, [Vec<u8>; 2]) {
+        let files = [noise(10, 300_000), noise(11, 200_000)];
+        let (first, mut a) = package(&files[0], "onnxruntime.dll");
+        let (second, mut b) = package(&files[1], "DirectML.dll");
+        a.package = "https://api.nuget.org/first.nupkg";
+        b.package = "https://api.nuget.org/second.nupkg";
+        let paths = vec![dir.join("renamed (1).zip"), dir.join("no-extension")];
+        std::fs::write(&paths[0], first).unwrap();
+        std::fs::write(&paths[1], second).unwrap();
+        (paths, vec![a, b], files)
+    }
+
+    // #470：从本地文件装出来的，和下载装出来的一样。不看文件名和顺序，混进别的文件也不影响。
+    #[tokio::test]
+    async fn installs_from_files_the_user_downloaded() {
+        let (downloads, dir) = (TempDir::new(), TempDir::new());
+        let (mut paths, artifacts, files) = downloaded_packages(&downloads.0);
+        paths.reverse();
+        let unrelated = downloads.0.join("unrelated.txt");
+        std::fs::write(&unrelated, b"short").unwrap();
+        paths.insert(0, unrelated);
+        paths.insert(0, downloads.0.join("deleted-since.nupkg"));
+
+        old_install(&dir.0);
+        let mut stopped = false;
+        let stop_worker = async {
+            assert_old_install(&dir.0);
+            stopped = true;
+            HeldUntilInstalled(&dir.0)
+        };
+
+        install_from_files(&dir.0, &artifacts, &paths, stop_worker)
+            .await
+            .unwrap();
+
+        assert!(stopped, "换文件之前要停识别进程");
+
+        assert_eq!(
+            names(&dir.0),
+            [".onnxruntime-version", "DirectML.dll", "onnxruntime.dll"]
+        );
+        assert_eq!(
+            std::fs::read(dir.0.join("onnxruntime.dll")).unwrap(),
+            files[0]
+        );
+        assert_eq!(std::fs::read(dir.0.join("DirectML.dll")).unwrap(), files[1]);
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join(VERSION_FILE)).unwrap(),
+            PINNED_VERSION
+        );
+    }
+
+    // #470：少选一个包：报错只说缺的那个，一个文件也不装。
+    // 装了的话，旧版的 CPU 构建加上新的 DirectML.dll 会被当成装好了。
+    #[tokio::test]
+    async fn a_missing_package_leaves_the_install_as_it_was() {
+        let (downloads, dir) = (TempDir::new(), TempDir::new());
+        let (paths, artifacts, _) = downloaded_packages(&downloads.0);
+        old_install(&dir.0);
+
+        // 什么都不换，就不该打断正在进行的识别
+        let stop_worker = async { panic!("缺包时不该停识别进程") };
+        let err = install_from_files(&dir.0, &artifacts, &paths[1..], stop_worker)
+            .await
+            .unwrap_err();
+
+        assert!(err.to_string().starts_with("[OCR_FILES_MISSING]"), "{err}");
+        assert!(
+            matches!(&err, Error::OcrFilesMissing(urls) if *urls == [artifacts[0].package]),
+            "{err}"
+        );
+        assert_old_install(&dir.0);
+    }
+
+    // #470：包没下载完：当成没选，已装的文件不变。
+    #[tokio::test]
+    async fn a_half_downloaded_package_counts_as_missing() {
+        let (downloads, dir) = (TempDir::new(), TempDir::new());
+        let (paths, artifacts, _) = downloaded_packages(&downloads.0);
+        let whole = std::fs::read(&paths[0]).unwrap();
+        std::fs::write(&paths[0], &whole[..whole.len() / 2]).unwrap();
+        old_install(&dir.0);
+
+        let err = install_from_files(&dir.0, &artifacts, &paths, std::future::ready(()))
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(&err, Error::OcrFilesMissing(urls) if *urls == [artifacts[0].package]),
+            "{err}"
+        );
+        assert_old_install(&dir.0);
+    }
+
+    // #470：下载时不停识别进程，全部下载完、要换文件了才停。
+    // 停着识别进程就占着它的锁：网络卡住的下载会让本地导入一直等。
     #[tokio::test]
     async fn the_worker_is_stopped_after_the_download_and_before_the_files_change() {
         let (server, artifacts, _) = fixture().await;

@@ -5,6 +5,9 @@
 //! up to the caller.
 
 pub(crate) mod fake;
+mod local;
+
+pub use local::find_in_files;
 
 use std::time::{Duration, Instant};
 
