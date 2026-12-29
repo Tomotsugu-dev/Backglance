@@ -112,10 +112,8 @@
       "notice": "截圖儲存在另一台電腦上，以下是當時辨識的螢幕文字。"
     },
     "viewer": {
-      "count": "第 {{index}} 張，共 {{total}} 張",
       "prev": "上一張截圖",
-      "next": "下一張截圖",
-      "hint": "← → 切換 · 點擊時間軸跳到對應時間 · Esc 關閉"
+      "next": "下一張截圖"
     },
     "browse": {
       "day": "日期",
@@ -136,23 +134,24 @@
       "listSep": "、",
       "noRecords": "這一天沒有記錄",
       "clearAll": "清除篩選",
-      "total": "共 {{count}} 張截圖",
-      "hourCount": "{{count}} 張",
-      "totalIn": "{{hours}} · 共 {{count}} 張截圖",
-      "more": "還有 {{count}} 張",
-      "collapse": "收合",
+      "allApps": "全部應用程式",
+      "showAllApps": "顯示全部應用程式",
+      "onlyApp": "僅顯示 {{app}}",
+      "notThatDay": "這一天沒有用過 {{app}}",
+      "windows": "{{count}} 個視窗",
+      "andMore": "等 {{total}} 個",
+      "underMinute": "<1 分鐘",
+      "gap": "間隔 {{time}}",
+      "nothingThen": "沒有記錄",
+      "notThen": "未使用 {{app}}",
+      "noShots": "沒有截圖",
+      "noShotsHere": "這一段沒有截圖",
+      "enlarge": "放大",
       "emptyDay": "這一天沒有截圖",
       "emptyDayHint": "僅顯示這台電腦的截圖。超過保留期限的截圖會自動清除。",
-      "noMatch": "沒有符合篩選的截圖",
       "otherDeviceHint": "截圖不會同步，僅儲存在那台電腦上。切換到這台電腦可查看本機截圖。",
       "errorTitle": "讀取截圖失敗",
       "retry": "重試"
-    },
-    "strip": {
-      "label": "時間軸",
-      "summary": "記錄 {{duration}} · 截圖 {{count}} 張",
-      "hint": "在時間軸上拖曳可篩選時段",
-      "hintPicked": "點擊時間軸恢復全天"
     },
     "range": {
       "title": "日期",
@@ -174,7 +173,7 @@
       "hintCut": "僅顯示最近 {{count}} 個有結果的日期"
     },
     "hit": {
-      "around": "查看前後截圖",
+      "around": "跳到這一刻",
       "onlyDay": "只看這一天"
     }
   },

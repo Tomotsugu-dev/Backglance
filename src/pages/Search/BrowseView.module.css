@@ -1,5 +1,4 @@
-/* Screenshots of one day by hour. Cards look like the search hits: a light card that can be
-   pressed, with the picture on top. */
+/* Loading, errors and an empty day, inside the card of the day. */
 
 .spin {
   color: var(--text-muted);
@@ -15,17 +14,11 @@
   }
 }
 
-.firstLoad {
-  align-self: center;
-  margin-top: calc(48px * var(--density));
-}
-
 .empty {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: calc(8px * var(--density));
-  margin-top: calc(24px * var(--density));
 }
 
 .emptyHint {
@@ -39,169 +32,15 @@
   overflow-wrap: anywhere;
 }
 
-/* Two columns for all the hours together, so the names of the hours take only the room they need */
-.hours {
-  container-type: inline-size;
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: calc(16px * var(--density));
-  margin-top: calc(6px * var(--density));
+.end {
+  margin-left: auto;
+}
+
+.day {
   transition: opacity 160ms var(--ease-out);
 }
 
 /* The old day stays while the new one loads, faded, so the page does not jump */
 .stale {
   opacity: 0.55;
-}
-
-.totalLine {
-  grid-column: 1 / -1;
-  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
-  color: var(--text-muted);
-  margin: calc(6px * var(--density)) 0 0;
-}
-
-.hour {
-  display: contents;
-}
-
-.hourHead {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: calc(2px * var(--density));
-  padding-top: calc(4px * var(--density));
-}
-
-.hourName {
-  margin: 0;
-  font-size: calc(var(--font-size-body) * var(--font-scale));
-  font-weight: var(--font-weight-600);
-  color: var(--text-strong);
-  font-variant-numeric: tabular-nums;
-}
-
-.hourCount {
-  font-size: calc(var(--font-size-caption) * var(--font-scale));
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.collapse {
-  padding: calc(2px * var(--density)) 0;
-  font-size: calc(var(--font-size-caption) * var(--font-scale));
-  font-weight: var(--font-weight-600);
-  color: var(--color-accent);
-}
-
-.collapse:hover {
-  text-decoration: underline;
-}
-
-/* One row holds the four cards and the count of an hour that is not expanded */
-.grid {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: calc(10px * var(--density));
-}
-
-@container (max-width: 760px) {
-  .grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-.shot {
-  display: flex;
-  flex-direction: column;
-  gap: calc(6px * var(--density));
-  min-width: 0;
-  padding: calc(6px * var(--density));
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  background: var(--surface-card);
-  text-align: left;
-  cursor: zoom-in;
-  transition:
-    background-color 120ms ease-out,
-    border-color 120ms ease-out;
-}
-
-.shot:hover {
-  background: var(--fill-subtle);
-  border-color: color-mix(in oklab, var(--color-accent) 35%, transparent);
-}
-
-.thumbWrap {
-  aspect-ratio: 16 / 10;
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  background: var(--fill-default);
-}
-
-.thumb {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.thumbMissing {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: calc(6px * var(--density));
-  width: 100%;
-  height: 100%;
-  padding: 0 calc(6px * var(--density));
-  font-size: calc(var(--font-size-caption) * var(--font-scale));
-  color: var(--text-faint);
-  text-align: center;
-}
-
-.shotMeta {
-  display: flex;
-  align-items: center;
-  gap: calc(6px * var(--density));
-  min-width: 0;
-  padding: 0 calc(2px * var(--density));
-}
-
-.shotTitle {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: calc(var(--font-size-caption) * var(--font-scale));
-  color: var(--text-regular);
-}
-
-.shotTime {
-  flex-shrink: 0;
-  font-size: calc(var(--font-size-caption) * var(--font-scale));
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-/* The last card of an hour that is not expanded: how many more there are */
-.more {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 64px;
-  border: 1px dashed var(--border-default);
-  border-radius: var(--radius-md);
-  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
-  font-weight: var(--font-weight-600);
-  color: var(--color-accent);
-  transition:
-    background-color 120ms ease-out,
-    border-color 120ms ease-out;
-}
-
-.more:hover {
-  background: var(--fill-subtle);
-  border-color: color-mix(in oklab, var(--color-accent) 35%, transparent);
 }

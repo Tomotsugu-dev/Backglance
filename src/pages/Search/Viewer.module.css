@@ -7,8 +7,9 @@
   z-index: var(--z-modal-backdrop);
   display: flex;
   flex-direction: column;
+  --side: calc(28px * var(--density));
   gap: calc(14px * var(--density));
-  padding: calc(20px * var(--density)) calc(28px * var(--density));
+  padding: 0 var(--side) calc(20px * var(--density));
   background: #262631;
   color: #fff;
   animation: viewerFadeIn 160ms var(--ease-out);
@@ -23,12 +24,16 @@
   }
 }
 
-/* The window buttons and the drag area of the title bar are at the very top */
+/* Reaches the edges of the window. This screen covers the drag area of the app, so the window is
+   dragged by this row. The space at its top is for the window buttons */
 .top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-top: calc(16px * var(--density));
+  margin: 0 calc(-1 * var(--side));
+  padding: calc(36px * var(--density)) var(--side) 0;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .when {
@@ -36,6 +41,12 @@
   font-size: calc(var(--font-size-body) * var(--font-scale));
   font-weight: var(--font-weight-600);
   font-variant-numeric: tabular-nums;
+}
+
+.when small {
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  font-weight: var(--font-weight-500);
+  opacity: 0.7;
 }
 
 .round {
@@ -139,7 +150,7 @@
   font-weight: var(--font-weight-600);
 }
 
-.count {
+.note {
   flex-shrink: 0;
   font-size: calc(var(--font-size-body-sm) * var(--font-scale));
   opacity: 0.75;
@@ -173,34 +184,8 @@
   background: rgba(255, 255, 255, 0.15);
 }
 
-/* The color bar of the day */
 .bar {
-  padding: calc(12px * var(--density)) calc(16px * var(--density));
-  border-radius: var(--radius-lg);
-  background: rgba(0, 0, 0, 0.35);
-}
-
-.barTrack {
-  cursor: pointer;
-}
-
-/* Where the shown screenshot is */
-.cursor {
-  position: absolute;
-  top: calc(var(--bar-top) - 5px);
-  width: 6px;
-  height: 36px;
-  margin-left: -3px;
-  border: 1.5px solid var(--color-accent);
-  border-radius: 3px;
-  background: #fff;
-  pointer-events: none;
-}
-
-.barHint {
-  margin: calc(6px * var(--density)) 10px 0;
-  font-size: calc(var(--font-size-caption) * var(--font-scale));
-  opacity: 0.7;
+  padding-top: 4px;
 }
 
 .notice {

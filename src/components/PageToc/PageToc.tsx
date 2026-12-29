@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { LucideIcon } from "lucide-react";
+import { scrollParent } from "../../utils/scrollParent";
 import { activeSection, scrolledToEnd } from "./activeSection";
 import styles from "./PageToc.module.css";
 
@@ -93,13 +94,4 @@ export function PageToc({ title, items }: { title: string; items: readonly PageT
       ))}
     </nav>
   );
-}
-
-/** Returns the nearest ancestor that scrolls vertically. */
-function scrollParent(el: HTMLElement | null): HTMLElement | null {
-  for (let p = el?.parentElement ?? null; p; p = p.parentElement) {
-    const { overflowY } = getComputedStyle(p);
-    if (overflowY === "auto" || overflowY === "scroll") return p;
-  }
-  return null;
 }

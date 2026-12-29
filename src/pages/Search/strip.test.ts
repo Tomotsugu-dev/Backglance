@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AppSegment } from "../../api/hindsight";
 import { NO_PICKS } from "./browse";
-import { boxesPath, keeps, minuteOf, snapAt, stripWindow, tickMinutes } from "./strip";
+import { boxesPath, exactMinuteOf, keeps, minuteOf, stripWindow, tickMinutes } from "./strip";
 
 const DAY = "2026-11-25";
 
@@ -50,12 +50,9 @@ describe("strip", () => {
     expect(stripWindow([], DAY, null)).toEqual([0, 1440]);
   });
 
-  // 拖选落在 5 分钟的格子上，拖出界就停在两头
-  it("snaps a drag to five minutes and keeps it on the bar", () => {
-    expect(snapAt(0.5, [600, 720])).toBe(660);
-    expect(snapAt(0.51, [600, 720])).toBe(660);
-    expect(snapAt(-0.2, [600, 720])).toBe(600);
-    expect(snapAt(1.3, [600, 720])).toBe(720);
+  // 分段要用到秒，不能先取整
+  it("keeps the seconds as a fraction of a minute", () => {
+    expect(exactMinuteOf(new Date(2026, 10, 25, 9, 0, 30).toISOString(), DAY)).toBe(540.5);
   });
 
   it("labels fewer hours on a wider bar", () => {

@@ -7,11 +7,10 @@ import { api, type MemorySearchHit } from "../../api/hindsight";
 import { AppIcon } from "../../components/AppIcon/AppIcon";
 import { logError } from "../../lib/logger";
 import { displayAppName } from "../../utils/displayName";
-import type { DayShots } from "./BrowseView";
-import { NO_PICKS, clockOf, dayOf, parseDay } from "./browse";
-import { DayBar } from "./DayBar";
+import { clockOf, dayOf, parseDay, secondsOf } from "./browse";
 import { Highlight } from "./Highlight";
-import { minuteOf, stripWindow } from "./strip";
+import { stepShot, titleOf } from "./stretches";
+import { TimeBar, type TimeBarProps } from "./TimeBar";
 import styles from "./Viewer.module.css";
 
 /** 缩放范围与步进(滚轮/按钮共用)。 */
@@ -32,75 +31,37 @@ function useKeys(onKey: (key: string) => void) {
   }, []);
 }
 
-/** The screenshots of a day, one at a time, with the color bar of the day under them. */
-export function DayViewer({
-  day,
-  index,
-  onIndex,
-  onClose,
-}: {
-  day: DayShots;
-  /** Which of `day.shots` is shown. */
-  index: number;
-  onIndex: (index: number) => void;
-  onClose: () => void;
-}) {
+/**
+ * The screenshot of the page in the whole window, with the same bar of the day under it. The page
+ * handles the arrow keys, here too.
+ */
+export function DayViewer({ onClose, ...bar }: TimeBarProps & { onClose: () => void }) {
   const { t } = useTranslation();
-  const barRef = useRef<HTMLDivElement>(null);
-  const { shots, segments } = day;
-  const shot = shots[index];
-  const minute = minuteOf(shot.capturedAt, day.day);
-  const win = stripWindow(segments, day.day, [minute, minute + 1]);
-  const go = (i: number) => {
-    if (i >= 0 && i < shots.length) onIndex(i);
-  };
-
-  useKeys((key) => {
-    if (key === "ArrowLeft") go(index - 1);
-    if (key === "ArrowRight") go(index + 1);
-  });
-
-  /** Shows the screenshot closest to a click on the bar. */
-  const jumpTo = (x: number) => {
-    const r = barRef.current?.getBoundingClientRect();
-    if (!r || r.width === 0) return;
-    const at = win[0] + ((x - r.left) / r.width) * (win[1] - win[0]);
-    const gaps = shots.map((s) => Math.abs(minuteOf(s.capturedAt, day.day) - at));
-    onIndex(gaps.reduce((best, gap, i) => (gap < gaps[best] ? i : best), 0));
-  };
+  const { day, stretches, place, onlyApp, onPlace } = bar;
+  const { stretch, shot } = place;
+  const prev = stepShot(stretches, place, -1);
+  const next = stepShot(stretches, place, 1);
+  const [y, m, d] = day.split("-").map((s) => parseInt(s, 10));
 
   return (
     <Frame
-      ts={shot.capturedAt}
-      process={shot.appProcess}
-      name={displayAppName(shot.appName)}
-      title={shot.windowTitle}
-      count={t("search.viewer.count", { index: index + 1, total: shots.length })}
-      path={shot.screenshotPath}
-      gone={<p className={styles.notice}>{t("search.imageGone")}</p>}
-      onPrev={index > 0 ? () => go(index - 1) : undefined}
-      onNext={index < shots.length - 1 ? () => go(index + 1) : undefined}
+      ts={shot?.capturedAt ?? new Date(y, m - 1, d, 0, 0, stretch.from * 60).toISOString()}
+      process={shot?.appProcess ?? stretch.appProcess}
+      name={shot ? displayAppName(shot.appName) : stretch.appName}
+      title={shot ? titleOf(shot) : ""}
+      note={onlyApp ? t("search.browse.onlyApp", { app: onlyApp }) : ""}
+      path={shot?.screenshotPath ?? null}
+      gone={
+        <p className={styles.notice}>
+          {t(shot ? "search.imageGone" : "search.browse.noShotsHere")}
+        </p>
+      }
+      onPrev={prev ? () => onPlace(prev) : undefined}
+      onNext={next ? () => onPlace(next) : undefined}
       onClose={onClose}
     >
       <div className={styles.bar}>
-        <DayBar
-          day={day.day}
-          segments={segments}
-          shots={shots}
-          win={win}
-          picks={NO_PICKS}
-          dark
-          barRef={barRef}
-          className={styles.barTrack}
-          role="presentation"
-          onClick={(e) => jumpTo(e.clientX)}
-        >
-          <div
-            className={styles.cursor}
-            style={{ left: `${((minute - win[0]) / (win[1] - win[0])) * 100}%` }}
-          />
-        </DayBar>
-        <p className={styles.barHint}>{t("search.viewer.hint")}</p>
+        <TimeBar {...bar} dark />
       </div>
     </Frame>
   );
@@ -152,7 +113,7 @@ export function HitViewer({
       process={hit.appProcess}
       name={displayAppName(hit.appProcess)}
       title={hit.windowTitle}
-      count={locating ? t("search.locating") : ""}
+      note={locating ? t("search.locating") : ""}
       path={path}
       boxes={boxes}
       gone={<HitText hit={hit} words={words} />}
@@ -205,7 +166,7 @@ function Frame({
   process,
   name,
   title,
-  count,
+  note,
   path,
   boxes = [],
   gone,
@@ -219,7 +180,7 @@ function Frame({
   name: string;
   title: string;
   /** Next to the title. */
-  count: string;
+  note: string;
   /** null when there is no picture. */
   path: string | null;
   /** Boxes to draw on the picture, as shares of its size: x, y, width, height. */
@@ -265,9 +226,10 @@ function Frame({
 
   return createPortal(
     <div className={styles.screen} role="dialog" aria-modal aria-label={t("search.viewerAlt")}>
-      <div className={styles.top}>
+      <div className={styles.top} data-tauri-drag-region="deep">
         <p className={styles.when}>
           {dayLabel} · {clockOf(ts)}
+          <small>:{secondsOf(ts)}</small>
         </p>
         <button
           type="button"
@@ -369,7 +331,7 @@ function Frame({
       <div className={styles.info}>
         <AppIcon processName={process} fallbackColor="#8a8f98" size={20} />
         <p className={styles.title}>{[name, title].filter(Boolean).join(" · ")}</p>
-        {count ? <span className={styles.count}>{count}</span> : null}
+        {note ? <span className={styles.note}>{note}</span> : null}
         {showImage ? (
           <div className={styles.zoom}>
             <button

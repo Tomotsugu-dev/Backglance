@@ -32,17 +32,17 @@ import {
   dayOf,
   filterOptions,
   hitsByDay,
-  hoursAround,
   isFiltered,
   isoDay,
   parseDay,
+  type AppOption,
   type Picks,
 } from "./browse";
-import { BrowseView, type DayShots } from "./BrowseView";
+import { BrowseView } from "./BrowseView";
 import { FilterBar, RangeMenu } from "./FilterBar";
 import { Highlight } from "./Highlight";
 import { HitMap } from "./HitMap";
-import { DayViewer, HitViewer } from "./Viewer";
+import { HitViewer } from "./Viewer";
 import styles from "./SearchPage.module.css";
 
 /** 每页条数；"加载更多"按此步长追加。 */
@@ -59,14 +59,14 @@ function fmtTs(ts: string): string {
 }
 
 /**
- * The Search tab of the All time page. With an empty box it shows the screenshots of a day, by
- * hour. With words it searches the text that was on the screen, and shows when each hit was.
+ * The Search tab of the All time page. With an empty box it shows what was on the screen on one
+ * day. With words it searches the text that was on the screen, and shows when each hit was.
  * 截图受保留策略约束,文件可能已被清理——缩略图/大图都做缺图兜底。
  */
 export default function SearchPage() {
   const { t } = useTranslation();
   const memory = useMemoryStatus();
-  const { selectedDeviceId } = useDeviceFilter();
+  const { devices, selectedDeviceId } = useDeviceFilter();
   const deviceId = selectedDeviceId ?? null;
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<MemorySearchHit[]>([]);
@@ -74,18 +74,17 @@ export default function SearchPage() {
   const [searching, setSearching] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** The picture open in the viewer; null when it is closed. */
-  const [viewer, setViewer] = useState<
-    | { kind: "hit"; hit: MemorySearchHit; words: string[] }
-    | { kind: "day"; day: DayShots; index: number }
-    | null
-  >(null);
-  // Browsing by time. Kept here, so typing a word and clearing it comes back to the same day
+  /** The hit that is open in the viewer, and the words it was found with. */
+  const [viewer, setViewer] = useState<{ hit: MemorySearchHit; words: string[] } | null>(null);
+  // Browsing one day. Kept here, so typing a word and clearing it comes back to the same day
   const today = isoDay(new Date());
   const [day, setDay] = useState(today);
+  const [app, setApp] = useState<AppOption | null>(null);
+  /** The time of a search hit to open the day at. */
+  const [start, setStart] = useState<string | null>(null);
+  // Keyword search: what it filters by, the days it looks in (null is every day), where all its
+  // hits are, and the color bars of the days that have them
   const [picks, setPicks] = useState<Picks>(NO_PICKS);
-  // Keyword search: the days it looks in (null is every day), where all its hits are, and the
-  // color bars of the days that have them
   const [range, setRange] = useState<DayRange | null>(null);
   const [marks, setMarks] = useState<HitMark[]>([]);
   const [segments, setSegments] = useState<AppSegment[]>([]);
@@ -218,8 +217,10 @@ export default function SearchPage() {
 
   /** Leaves the keyword search for the screenshots around a hit. */
   const lookAround = (hit: MemorySearchHit) => {
-    setDay(dayOf(hit.startedAt));
-    setPicks({ ...picks, hours: hoursAround(hit.startedAt, hit.endedAt) });
+    const at = hit.capturedAt ?? hit.startedAt;
+    setDay(dayOf(at));
+    setStart(at);
+    setApp(null);
     setQuery("");
   };
 
@@ -285,12 +286,15 @@ export default function SearchPage() {
         <BrowseView
           day={day}
           today={today}
-          onDay={setDay}
-          picks={picks}
-          onPicks={setPicks}
+          onDay={(d) => {
+            setDay(d);
+            setStart(null);
+          }}
+          app={app}
+          onApp={setApp}
+          start={start}
           deviceId={deviceId}
-          onOpen={(shots, index) => setViewer({ kind: "day", day: shots, index })}
-          end={<DevicePicker />}
+          end={devices.length > 1 ? <DevicePicker /> : null}
         />
       ) : (
         <>
@@ -346,7 +350,7 @@ export default function SearchPage() {
                 hit={h}
                 words={words}
                 focused={focused === h.sessionId}
-                onOpen={() => setViewer({ kind: "hit", hit: h, words })}
+                onOpen={() => setViewer({ hit: h, words })}
                 onAround={h.fromThisDevice ? () => lookAround(h) : undefined}
                 onDay={
                   range && range.from === range.to
@@ -373,16 +377,8 @@ export default function SearchPage() {
         </>
       )}
 
-      {viewer?.kind === "hit" && (
+      {viewer && (
         <HitViewer hit={viewer.hit} words={viewer.words} onClose={() => setViewer(null)} />
-      )}
-      {viewer?.kind === "day" && (
-        <DayViewer
-          day={viewer.day}
-          index={viewer.index}
-          onIndex={(index) => setViewer({ ...viewer, index })}
-          onClose={() => setViewer(null)}
-        />
       )}
     </div>
   );

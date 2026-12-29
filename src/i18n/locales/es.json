@@ -112,10 +112,8 @@
       "notice": "La captura está guardada en otro equipo. Este es el texto reconocido en ese momento."
     },
     "viewer": {
-      "count": "{{index}} de {{total}}",
       "prev": "Captura anterior",
-      "next": "Captura siguiente",
-      "hint": "← → cambiar · clic en la línea de tiempo para ir a esa hora · Esc cerrar"
+      "next": "Captura siguiente"
     },
     "browse": {
       "day": "Día",
@@ -136,23 +134,24 @@
       "listSep": ", ",
       "noRecords": "No hay registros este día",
       "clearAll": "Quitar filtros",
-      "total": "{{count}} capturas",
-      "hourCount": "{{count}} capturas",
-      "totalIn": "{{hours}} · {{count}} capturas",
-      "more": "{{count}} más",
-      "collapse": "Mostrar menos",
+      "allApps": "Todas las aplicaciones",
+      "showAllApps": "Mostrar todas las aplicaciones",
+      "onlyApp": "Solo {{app}}",
+      "notThatDay": "{{app}} no se usó este día",
+      "windows": "{{count}} ventanas",
+      "andMore": "y {{count}} más",
+      "underMinute": "<1 min",
+      "gap": "{{time}} después",
+      "nothingThen": "Sin registros",
+      "notThen": "{{app}} no estaba en uso",
+      "noShots": "Sin capturas",
+      "noShotsHere": "No hay capturas de este tramo",
+      "enlarge": "Ampliar",
       "emptyDay": "No hay capturas este día",
       "emptyDayHint": "Solo se muestran las capturas de este equipo. Las más antiguas se eliminan al vencer el período de retención.",
-      "noMatch": "Ninguna captura coincide con los filtros",
       "otherDeviceHint": "Las capturas no se sincronizan y permanecen en ese equipo. Cambia a este equipo para ver las capturas locales.",
       "errorTitle": "No se pudieron cargar las capturas",
       "retry": "Reintentar"
-    },
-    "strip": {
-      "label": "Línea de tiempo",
-      "summary": "Registrado: {{duration}} · {{count}} capturas",
-      "hint": "Arrastra en la línea de tiempo para elegir una franja horaria.",
-      "hintPicked": "Haz clic en la línea de tiempo para ver todo el día."
     },
     "range": {
       "title": "Fechas",
@@ -174,7 +173,7 @@
       "hintCut": "Solo se muestran los últimos {{count}} días con coincidencias."
     },
     "hit": {
-      "around": "Capturas cercanas",
+      "around": "Ir a este momento",
       "onlyDay": "Solo este día"
     }
   },

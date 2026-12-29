@@ -112,10 +112,8 @@
       "notice": "This screenshot is stored on another computer. Showing the text recognized at the time."
     },
     "viewer": {
-      "count": "{{index}} of {{total}}",
       "prev": "Previous screenshot",
-      "next": "Next screenshot",
-      "hint": "← → Switch · Click timeline to jump · Esc Close"
+      "next": "Next screenshot"
     },
     "browse": {
       "day": "Day",
@@ -136,23 +134,24 @@
       "listSep": ", ",
       "noRecords": "Nothing was recorded on this day",
       "clearAll": "Clear filters",
-      "total": "{{count}} screenshots",
-      "hourCount": "{{count}} screenshots",
-      "totalIn": "{{hours}} · {{count}} screenshots",
-      "more": "{{count}} more",
-      "collapse": "Show less",
+      "allApps": "All apps",
+      "showAllApps": "Show all apps",
+      "onlyApp": "{{app}} only",
+      "notThatDay": "{{app}} was not used on this day",
+      "windows": "{{count}} windows",
+      "andMore": "+{{count}} more",
+      "underMinute": "<1 min",
+      "gap": "{{time}} later",
+      "nothingThen": "Nothing recorded",
+      "notThen": "{{app}} not in use",
+      "noShots": "No screenshots",
+      "noShotsHere": "No screenshots from this time",
+      "enlarge": "Enlarge",
       "emptyDay": "No screenshots on this day",
       "emptyDayHint": "Only screenshots from this computer appear here. Older screenshots are removed after the retention period.",
-      "noMatch": "No screenshots match the filters",
       "otherDeviceHint": "Screenshots don't sync and stay on that computer. Switch to this computer to view local screenshots.",
       "errorTitle": "Couldn't load screenshots",
       "retry": "Try again"
-    },
-    "strip": {
-      "label": "Timeline",
-      "summary": "Recorded {{duration}} · {{count}} screenshots",
-      "hint": "Drag across the timeline to select a time range.",
-      "hintPicked": "Click the timeline to show the full day."
     },
     "range": {
       "title": "Dates",
@@ -174,7 +173,7 @@
       "hintCut": "Showing the {{count}} most recent days with matches."
     },
     "hit": {
-      "around": "Nearby screenshots",
+      "around": "Jump to this moment",
       "onlyDay": "Only this day"
     }
   },
