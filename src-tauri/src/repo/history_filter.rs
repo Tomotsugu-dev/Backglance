@@ -7,7 +7,7 @@
 //!
 //! Days and hours use the current time zone of this device, the same as the times on the page.
 
-use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveTime};
+use chrono::{DateTime, Days, FixedOffset, Local, NaiveDate, NaiveTime};
 use serde::Deserialize;
 
 use crate::error::Result;
@@ -76,6 +76,25 @@ impl HistoryFilter {
 impl DayRange {
     pub fn contains(&self, day: NaiveDate) -> bool {
         self.from <= day && day <= self.to
+    }
+
+    /// Returns the `local_date` bounds to query for records that may overlap `self`.
+    ///
+    /// Because `local_date` is stored in the capture-time time zone and an activity can cross
+    /// midnight, this range is wider than `self` so an indexed `local_date` query does not miss
+    /// matching rows. It also pulls in neighboring days, so callers must still filter by exact
+    /// timestamp.
+    pub fn local_date_bounds(&self) -> DayRange {
+        // Time zones differ by at most 26 hours, so capture-time `local_date` and the current
+        // local date can differ by up to 2 days. Subtract 1 more day from `from` for activities
+        // that started the previous day and crossed midnight into `self.from`.
+        DayRange {
+            from: self
+                .from
+                .checked_sub_days(Days::new(3))
+                .unwrap_or(self.from),
+            to: self.to.checked_add_days(Days::new(2)).unwrap_or(self.to),
+        }
     }
 }
 
@@ -269,6 +288,25 @@ mod tests {
 
         assert!(filter.contains_time(time.with_timezone(&offset)));
         assert!(!filter.contains_time((time + Duration::hours(3)).fixed_offset()));
+    }
+
+    // 开头多三天，结尾多两天。日期已经到头时不多圈，也不能 panic。
+    #[test]
+    fn local_date_bounds_reach_past_the_days_on_both_sides() {
+        let bounds = |from, to| DayRange { from, to }.local_date_bounds();
+
+        assert_eq!(
+            bounds(day(), day_off(1)),
+            DayRange {
+                from: day_off(-3),
+                to: day_off(3),
+            }
+        );
+        let every_day = DayRange {
+            from: NaiveDate::MIN,
+            to: NaiveDate::MAX,
+        };
+        assert_eq!(bounds(every_day.from, every_day.to), every_day);
     }
 
     // 选应用：组 id 对上的进程都要，一个组可以有几个进程；没有组的进程用进程名选。
