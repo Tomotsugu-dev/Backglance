@@ -13,6 +13,7 @@ use super::frames::{self, PendingFrame};
 use super::sessions::Folder;
 use super::MemoryDb;
 use crate::ai::ocr::OcrEngine;
+use crate::ai::ocr_model::CURRENT;
 use crate::error::{Error, Result};
 use crate::storage::{DbPool, SqliteResultExt};
 
@@ -220,20 +221,16 @@ pub async fn ensure_models(sources: &crate::ai::download_sources::DownloadSource
     if !OcrEngine::needs_models() {
         return Ok(());
     }
-    let model = crate::ai::ocr_model::CURRENT;
-    let mapped: Vec<(&str, String)> = [
-        ("det.onnx", model.det_url),
-        ("rec.onnx", model.rec_url),
-        ("dict.txt", model.dict_url),
-    ]
-    .iter()
-    .map(|(name, url)| Ok((*name, sources.url(url)?)))
-    .collect::<Result<_>>()?;
+    let mapped: Vec<(&str, String)> = CURRENT
+        .files
+        .iter()
+        .map(|f| Ok((f.name, sources.url(f.url)?)))
+        .collect::<Result<_>>()?;
     let urls: Vec<(&str, &str)> = mapped
         .iter()
         .map(|(name, url)| (*name, url.as_str()))
         .collect();
-    install_model(&crate::ai::ocr_model::ocr_root(), model, &urls).await
+    install_model(&crate::ai::ocr_model::ocr_root(), CURRENT, &urls).await
 }
 
 /// 把 `model` 的三个文件装进 `root/<model.folder>/`,装齐后删掉 `root` 这一层 v5 的三个文件。
@@ -602,7 +599,7 @@ mod tests {
     use rusqlite::params;
 
     use super::*;
-    use crate::ai::ocr_model::{CURRENT, PP_OCRV6_SMALL};
+    use crate::ai::ocr_model::PP_OCRV6_SMALL;
 
     // ───────────────────────── 测试基建 ─────────────────────────
 
@@ -1589,6 +1586,20 @@ mod tests {
                 std::fs::read(root.join(f)).unwrap(),
                 b"v5",
                 "v5 的 {f} 应原样保留"
+            );
+        }
+    }
+
+    /// 地址要固定在一个 commit 上:指向分支的话,上游随时可能换掉文件。
+    #[test]
+    fn model_addresses_are_pinned_to_a_commit() {
+        for f in &CURRENT.files {
+            assert!(
+                f.url
+                    .split('/')
+                    .any(|part| part.len() == 40 && part.chars().all(|c| c.is_ascii_hexdigit())),
+                "{}",
+                f.url
             );
         }
     }

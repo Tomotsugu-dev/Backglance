@@ -6,9 +6,8 @@ use std::path::PathBuf;
 pub(crate) struct OcrModel {
     /// `ai/ocr/` 下面的子目录名,一个版本一个目录
     pub folder: &'static str,
-    pub det_url: &'static str,
-    pub rec_url: &'static str,
-    pub dict_url: &'static str,
+    /// 检测模型、识别模型、字典
+    pub files: [ModelFile; 3],
     /// 字典应有的行数,要和识别模型的类数对上;下载时核对
     pub dict_lines: usize,
     /// 检测概率图的二值化阈值、框的均值阈值、扩框比,取自模型的 inference.yml
@@ -17,13 +16,30 @@ pub(crate) struct OcrModel {
     pub det_unclip: f32,
 }
 
+/// 模型的一个文件。
+pub(crate) struct ModelFile {
+    /// 装进模型目录用的文件名
+    pub name: &'static str,
+    /// 官方下载地址,固定在一个 commit 上:指向分支的话,上游随时可能换掉文件
+    pub url: &'static str,
+}
+
 pub(crate) const PP_OCRV6_SMALL: OcrModel = OcrModel {
     folder: "pp-ocrv6-small",
-    det_url:
-        "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/main/inference.onnx",
-    rec_url:
-        "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/main/inference.onnx",
-    dict_url: "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/dict/ppocrv6_dict.txt",
+    files: [
+        ModelFile {
+            name: "det.onnx",
+            url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.onnx",
+        },
+        ModelFile {
+            name: "rec.onnx",
+            url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.onnx",
+        },
+        ModelFile {
+            name: "dict.txt",
+            url: "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/utils/dict/ppocrv6_dict.txt",
+        },
+    ],
     dict_lines: 18708,
     det_thresh: 0.2,
     det_box_thresh: 0.45,
