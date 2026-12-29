@@ -5,6 +5,7 @@
 //!
 //! 安装目录：`<data_root>/ai/runtime/`，和放 llama.cpp 的 `<data_root>/ai/bin/` 同级。
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -96,8 +97,13 @@ pub fn is_installed() -> Result<bool> {
 /// `progress` 的阶段和 [`super::binary::download`] 一样，只是没有 `Verifying`：
 /// sha256 在下载时就核对了。
 ///
-/// 调用方要先停掉识别进程，理由同 [`delete`]：新文件要盖掉旧的 dll。
-pub async fn download<F>(sources: &DownloadSources, progress: F) -> Result<()>
+/// `stop_worker` 停掉识别进程，返回的守卫活着时它不会再起来：新文件要盖掉旧的 dll，
+/// 理由同 [`delete`]。下载完、要换文件了才执行它。下载时就停的话，网络卡住会让识别一直等。
+pub async fn download<F, G>(
+    sources: &DownloadSources,
+    stop_worker: impl Future<Output = G>,
+    progress: F,
+) -> Result<()>
 where
     F: FnMut(DownloadPhase, u64, Option<u64>) + Send,
 {
@@ -105,6 +111,7 @@ where
         &install_root()?,
         artifacts(platform::detect()),
         sources,
+        stop_worker,
         progress,
     )
     .await
@@ -230,10 +237,11 @@ fn is_installed_in(dir: &Path, artifacts: &[Artifact]) -> bool {
 /// 把 `artifacts` 装进 `dir`：全部下载、核对完才写文件，版本号最后写。
 ///
 /// 下载或解压出错时，`dir` 里已装的文件不变。
-async fn install<F>(
+async fn install<F, G>(
     dir: &Path,
     artifacts: &[Artifact],
     sources: &DownloadSources,
+    stop_worker: impl Future<Output = G>,
     mut progress: F,
 ) -> Result<()>
 where
@@ -265,6 +273,7 @@ where
 
     // 2. 解压，换上新文件。出错时删掉剩下的 .partial
     progress(DownloadPhase::Extracting, total, Some(total));
+    let _stopped = stop_worker.await;
     std::fs::create_dir_all(dir)?;
     let placed = place(dir, artifacts, packed).await;
     if placed.is_err() {
@@ -449,7 +458,14 @@ mod tests {
 
     /// 用官方源把 `artifacts` 装进 `dir`，不看进度。
     async fn install_to(dir: &Path, artifacts: &[Artifact]) -> Result<()> {
-        install(dir, artifacts, &DownloadSources::default(), |_, _, _| {}).await
+        install(
+            dir,
+            artifacts,
+            &DownloadSources::default(),
+            std::future::ready(()),
+            |_, _, _| {},
+        )
+        .await
     }
 
     /// 在 `dir` 里放一份旧的安装：只有 onnxruntime.dll，版本 1.21.0。
@@ -469,6 +485,48 @@ mod tests {
             std::fs::read_to_string(dir.join(VERSION_FILE)).unwrap(),
             "1.21.0"
         );
+    }
+
+    /// 假的停止守卫。放开得太早，识别进程会重新起来，Windows 上就换不了 dll，
+    /// 所以放开时版本号（最后写的文件）必须已经写好。
+    struct HeldUntilInstalled<'a>(&'a Path);
+
+    impl Drop for HeldUntilInstalled<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                return;
+            }
+            let version = std::fs::read_to_string(self.0.join(VERSION_FILE)).unwrap_or_default();
+            assert_eq!(version, PINNED_VERSION, "文件没换完就放开了识别进程");
+        }
+    }
+
+    // 下载时不停识别进程，全部下载完、要换文件了才停。
+    // 停着识别进程就占着它的锁：网络卡住的下载会让识别一直等。
+    #[tokio::test]
+    async fn the_worker_is_stopped_after_the_download_and_before_the_files_change() {
+        let (server, artifacts, _) = fixture().await;
+        let dir = TempDir::new();
+        old_install(&dir.0);
+        let mut stopped = false;
+
+        let stop_worker = async {
+            assert_eq!(server.sent() as u64, packed_total(&artifacts));
+            assert_old_install(&dir.0);
+            stopped = true;
+            HeldUntilInstalled(&dir.0)
+        };
+        install(
+            &dir.0,
+            &artifacts,
+            &DownloadSources::default(),
+            stop_worker,
+            |_, _, _| {},
+        )
+        .await
+        .unwrap();
+
+        assert!(stopped);
     }
 
     // 验收 2：所有文件都从 NuGet 取，不访问 GitHub。
@@ -548,6 +606,7 @@ mod tests {
             &dir.0,
             &artifacts,
             &DownloadSources::default(),
+            std::future::ready(()),
             |phase, done, total| seen.push((phase, done, total)),
         )
         .await
