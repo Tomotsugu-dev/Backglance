@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { ChevronLeft, ChevronRight, ImageOff, Loader2, X, ZoomIn, ZoomOut } from "lucide-react";
 import { api, type MemorySearchHit } from "../../api/hindsight";
@@ -8,8 +9,10 @@ import { AppIcon } from "../../components/AppIcon/AppIcon";
 import { logError } from "../../lib/logger";
 import { displayAppName } from "../../utils/displayName";
 import { clockOf, dayOf, parseDay, secondsOf } from "./browse";
+import { loadDay, type DayData } from "./dayData";
 import { Highlight } from "./Highlight";
-import { stepShot, titleOf } from "./stretches";
+import { hitDayOf, timeOfHit } from "./hitDay";
+import { stepShot, titleOf, type Place } from "./stretches";
 import { TimeBar, type TimeBarProps } from "./TimeBar";
 import styles from "./Viewer.module.css";
 
@@ -18,17 +21,32 @@ const ZOOM_MIN = 1;
 const ZOOM_MAX = 8;
 const ZOOM_STEP = 1.25;
 
-/** Calls `onKey` with the name of each key that is pressed while the component is shown. */
-function useKeys(onKey: (key: string) => void) {
+/** Calls `onKey` for each key that is pressed while the component is shown. */
+function useKeys(onKey: (e: KeyboardEvent) => void) {
   const latest = useRef(onKey);
   useEffect(() => {
     latest.current = onKey;
   });
   useEffect(() => {
-    const listen = (e: KeyboardEvent) => latest.current(e.key);
+    const listen = (e: KeyboardEvent) => latest.current(e);
     document.addEventListener("keydown", listen);
     return () => document.removeEventListener("keydown", listen);
   }, []);
+}
+
+/** What the enlarged view says about `place`, and the picture it shows. */
+function describe(day: string, { stretch, shot }: Place, t: TFunction) {
+  const [y, m, d] = day.split("-").map((s) => parseInt(s, 10));
+  return {
+    ts: shot?.capturedAt ?? new Date(y, m - 1, d, 0, 0, stretch.from * 60).toISOString(),
+    process: shot?.appProcess ?? stretch.appProcess,
+    name: shot ? displayAppName(shot.appName) : stretch.appName,
+    title: shot ? titleOf(shot) : "",
+    path: shot?.screenshotPath ?? null,
+    gone: (
+      <p className={styles.notice}>{t(shot ? "search.imageGone" : "search.browse.noShotsHere")}</p>
+    ),
+  };
 }
 
 /**
@@ -38,24 +56,13 @@ function useKeys(onKey: (key: string) => void) {
 export function DayViewer({ onClose, ...bar }: TimeBarProps & { onClose: () => void }) {
   const { t } = useTranslation();
   const { day, stretches, place, onlyApp, onPlace } = bar;
-  const { stretch, shot } = place;
   const prev = stepShot(stretches, place, -1);
   const next = stepShot(stretches, place, 1);
-  const [y, m, d] = day.split("-").map((s) => parseInt(s, 10));
 
   return (
     <Frame
-      ts={shot?.capturedAt ?? new Date(y, m - 1, d, 0, 0, stretch.from * 60).toISOString()}
-      process={shot?.appProcess ?? stretch.appProcess}
-      name={shot ? displayAppName(shot.appName) : stretch.appName}
-      title={shot ? titleOf(shot) : ""}
+      {...describe(day, place, t)}
       note={onlyApp ? t("search.browse.onlyApp", { app: onlyApp }) : ""}
-      path={shot?.screenshotPath ?? null}
-      gone={
-        <p className={styles.notice}>
-          {t(shot ? "search.imageGone" : "search.browse.noShotsHere")}
-        </p>
-      }
       onPrev={prev ? () => onPlace(prev) : undefined}
       onNext={next ? () => onPlace(next) : undefined}
       onClose={onClose}
@@ -67,9 +74,33 @@ export function DayViewer({ onClose, ...bar }: TimeBarProps & { onClose: () => v
   );
 }
 
+/** The day of a search hit, and the place of the hit in it. null until it is loaded, and for a hit
+ * from another device: its screenshots are not here. */
+function useHitDay(hit: MemorySearchHit) {
+  const { fromThisDevice } = hit;
+  const day = dayOf(timeOfHit(hit));
+  const [data, setData] = useState<DayData | null>(null);
+
+  useEffect(() => {
+    if (!fromThisDevice) return;
+    let alive = true;
+    loadDay(day)
+      .then((found) => {
+        if (alive) setData(found);
+      })
+      .catch((e) => logError("search.hitDay", e));
+    return () => {
+      alive = false;
+    };
+  }, [day, fromThisDevice]);
+
+  return useMemo(() => (data ? hitDayOf(data, hit) : null), [data, hit]);
+}
+
 /**
- * The screenshot of a search hit. It is read again on opening, to box the lines that match. When
- * there is no picture, the recognized text is shown.
+ * The screenshot of a search hit, with the bar of its day under it. It is read again on opening, to
+ * box the lines that match. When there is no picture, the recognized text is shown. From here the
+ * user can go through the other screenshots of the day.
  */
 export function HitViewer({
   hit,
@@ -85,6 +116,21 @@ export function HitViewer({
   const [boxes, setBoxes] = useState<[number, number, number, number][]>([]);
   const [locating, setLocating] = useState(false);
   const path = hit.screenshotPath;
+  const around = useHitDay(hit);
+  /** Where the user went from the hit. */
+  const [moved, setMoved] = useState<Place | null>(null);
+  const place = moved ?? around?.hit ?? null;
+  const prev = around && place ? stepShot(around.stretches, place, -1) : null;
+  const next = around && place ? stepShot(around.stretches, place, 1) : null;
+  const elsewhere = around && place && place.shot !== around.hit.shot ? place : null;
+
+  useKeys((e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const to = e.key === "ArrowLeft" ? prev : e.key === "ArrowRight" ? next : null;
+    if (!to) return;
+    e.preventDefault();
+    setMoved(to);
+  });
 
   // 打开即定位命中行;组件卸载(关闭)后丢弃结果
   useEffect(() => {
@@ -107,18 +153,34 @@ export function HitViewer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
 
+  const shown =
+    around && elsewhere
+      ? { ...describe(around.day, elsewhere, t), note: "" }
+      : {
+          ts: timeOfHit(hit),
+          process: hit.appProcess,
+          name: displayAppName(hit.appProcess),
+          title: hit.windowTitle,
+          note: locating ? t("search.locating") : "",
+          path,
+          boxes,
+          gone: <HitText hit={hit} words={words} />,
+        };
   return (
     <Frame
-      ts={hit.capturedAt ?? hit.startedAt}
-      process={hit.appProcess}
-      name={displayAppName(hit.appProcess)}
-      title={hit.windowTitle}
-      note={locating ? t("search.locating") : ""}
-      path={path}
-      boxes={boxes}
-      gone={<HitText hit={hit} words={words} />}
+      {...shown}
+      onPrev={prev ? () => setMoved(prev) : undefined}
+      onNext={next ? () => setMoved(next) : undefined}
       onClose={onClose}
-    />
+    >
+      {hit.fromThisDevice ? (
+        <div className={styles.bar}>
+          {around && place ? (
+            <TimeBar {...around} place={place} onlyApp={null} onPlace={setMoved} dark />
+          ) : null}
+        </div>
+      ) : null}
+    </Frame>
   );
 }
 
@@ -208,8 +270,8 @@ function Frame({
   };
   useEffect(reset, [path]);
 
-  useKeys((key) => {
-    if (key === "Escape") onClose();
+  useKeys((e) => {
+    if (e.key === "Escape") onClose();
   });
 
   const applyZoom = (factor: number) => {

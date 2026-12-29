@@ -41,9 +41,23 @@
   pointer-events: none;
 }
 
-.now {
+/* The search result that was opened, like the dots above the list of results */
+.hit {
   position: absolute;
   z-index: 1;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: #ea580c;
+  box-shadow: 0 0 0 2px var(--ground);
+  pointer-events: none;
+}
+
+.now {
+  position: absolute;
+  z-index: 2;
   top: -5px;
   bottom: -5px;
   width: 3px;
