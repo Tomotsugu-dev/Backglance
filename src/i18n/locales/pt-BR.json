@@ -217,7 +217,14 @@
       },
       "ocr": {
         "more": "Mais ações do componente de reconhecimento de texto",
-        "uninstall": "Desinstalar componente de reconhecimento de texto"
+        "uninstall": "Desinstalar componente de reconhecimento de texto",
+        "otherWays": "Outras formas de instalar",
+        "import": "Importar de arquivos",
+        "importTitle": "Importar o reconhecimento de texto de arquivos",
+        "importDesc": "Baixe estes arquivos no navegador e depois selecione todos de uma vez. Não tem problema se o nome mudar.",
+        "importPick": "Escolher arquivos",
+        "importTextHint": "O arquivo .txt abre como página no navegador. Pressione Ctrl+S para salvar.",
+        "filesMissing": "Algum arquivo não foi selecionado, não terminou de baixar ou está com o conteúdo errado. Os arquivos acima ainda faltam. Selecione os .nupkg juntos."
       },
       "source": {
         "customDesc": "Baixa dos endereços que você digitou."

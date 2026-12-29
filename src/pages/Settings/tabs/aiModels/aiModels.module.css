@@ -88,6 +88,79 @@
     calc(16px * var(--density) + 30px * var(--size-density, var(--density)) + 12px * var(--density));
 }
 
+/* —— A button with a menu arrow joined to its right —— */
+.split {
+  display: inline-flex;
+}
+
+.split .splitMain {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+/* Lies over the border of the button, so the line between them is not twice as thick */
+.split .splitArrow {
+  margin-left: calc(-1 * var(--button-border-width));
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+/* —— Import of the text recognition files —— */
+.importBody {
+  display: flex;
+  flex-direction: column;
+  gap: calc(10px * var(--density));
+}
+
+.importBody p {
+  margin: 0;
+}
+
+.importList {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--density));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.importLink {
+  display: inline-flex;
+  align-items: baseline;
+  gap: calc(6px * var(--density));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--color-accent);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.importLink:hover {
+  text-decoration: underline;
+}
+
+.importLink svg {
+  flex-shrink: 0;
+  align-self: center;
+  width: calc(12px * var(--font-scale));
+  height: calc(12px * var(--font-scale));
+}
+
+.importHint {
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--text-muted);
+}
+
+.importError {
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--status-error-strong);
+}
+
 /* —— State pills —— */
 .pill {
   display: inline-flex;

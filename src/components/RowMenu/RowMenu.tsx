@@ -1,5 +1,5 @@
 import { MoreHorizontal, type LucideIcon } from "lucide-react";
-import { IconButton } from "../Button/IconButton";
+import { IconButton, type IconButtonProps } from "../Button/IconButton";
 import { usePicker } from "../../hooks/usePicker";
 import styles from "./RowMenu.module.css";
 
@@ -15,15 +15,20 @@ interface RowMenuProps {
   /** What the menu is for, such as "More actions for Qwen3 8B". Screen readers read it. */
   label: string;
   items: RowMenuItem[];
+  /** Another look for the button that opens the menu, such as an arrow next to a download button. */
+  trigger?: Pick<IconButtonProps, "variant" | "tone" | "size" | "disabled" | "className"> & {
+    icon: LucideIcon;
+  };
 }
 
 /**
  * Show the actions a row uses less often behind a "⋯" button, such as Open folder and Delete.
+ * `trigger` changes how that button looks.
  *
  * The menu opens below the button, aligned to its right edge. Items that delete something go last,
  * below a line. The menu carries `data-part="menu"` for themes.
  */
-export function RowMenu({ label, items }: RowMenuProps) {
+export function RowMenu({ label, items, trigger }: RowMenuProps) {
   const { open, wrapRef, toggle, close } = usePicker();
   const safe = items.filter((i) => !i.danger);
   const danger = items.filter((i) => i.danger);
@@ -51,8 +56,9 @@ export function RowMenu({ label, items }: RowMenuProps) {
     <div className={styles.wrap} ref={wrapRef}>
       <IconButton
         icon={MoreHorizontal}
-        label={label}
         size="sm"
+        {...trigger}
+        label={label}
         onClick={toggle}
         aria-haspopup="menu"
         aria-expanded={open}

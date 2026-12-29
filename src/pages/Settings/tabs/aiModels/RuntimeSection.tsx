@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   AlertTriangle,
   ArrowUpFromLine,
+  ChevronDown,
   Download,
+  FileInput,
   FolderOpen,
   Globe,
   ScanText,
@@ -31,6 +33,7 @@ import { humanAccelLabel } from "../../../AISettings/shared/engineParams";
 import { localizeAiError } from "../../../../lib/aiErrors";
 import { logError, logWarn } from "../../../../lib/logger";
 import type { EngineStatusState } from "./useEngineStatus";
+import { OcrImportDialog } from "./OcrImportDialog";
 import { ProgressBar } from "./ProgressBar";
 import legacy from "../../../AISettings/AISettings.module.css";
 import s from "./aiModels.module.css";
@@ -278,6 +281,10 @@ function EngineRow({ status, refresh }: RowProps) {
 /**
  * The text recognition component for screen text search. Only Windows downloads it; macOS uses the
  * system's own recognition and shows no buttons.
+ *
+ * The arrow next to Download installs it from files the user downloaded in a browser. The models
+ * come with the first recognition, so once the component is installed, the "⋯" menu offers the
+ * same for as long as a model is missing.
  */
 function OcrRow({ status, refresh }: RowProps) {
   const { t } = useTranslation();
@@ -285,6 +292,47 @@ function OcrRow({ status, refresh }: RowProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  /**
+   * Why the last download failed. Like the progress, it shows only until the component is
+   * installed: an import can finish while a download is still running or about to fail.
+   */
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  /** Download addresses of the missing files. */
+  const [missing, setMissing] = useState<string[]>([]);
+  const [importing, setImporting] = useState(false);
+
+  const loadMissing = useCallback(async () => {
+    const urls = await api.missingOcrFiles();
+    setMissing(urls);
+    return urls;
+  }, []);
+
+  const reloadMissing = useCallback(
+    () => loadMissing().catch((e) => logError("ocr.missingFiles", e)),
+    [loadMissing],
+  );
+
+  const componentInstalled = status.embeddingRuntime.installed;
+  useEffect(() => {
+    void reloadMissing();
+  }, [reloadMissing, componentInstalled]);
+
+  const onOpenImport = async () => {
+    setError(null);
+    try {
+      // Read again: the download source may have changed, or the models may be there by now
+      const urls = await loadMissing();
+      setImporting(urls.length > 0);
+    } catch (e) {
+      setError(message(e));
+    }
+  };
+
+  const importItem = {
+    label: t("settings.aiModels.ocr.import"),
+    icon: FileInput,
+    onClick: () => void onOpenImport(),
+  };
 
   useEffect(() => {
     const p = listen<EngineDownloadProgress>(ENGINE_DOWNLOAD_EVENT, (ev) => {
@@ -330,13 +378,14 @@ function OcrRow({ status, refresh }: RowProps) {
   const onDownload = async () => {
     setBusy(true);
     setError(null);
+    setDownloadError(null);
     setProgress(null);
     try {
       await api.downloadOcrRuntime(installed);
       await refresh();
-      setTimeout(() => setProgress(null), 800);
+      setProgress(null);
     } catch (e) {
-      setError(localizeAiError(message(e)));
+      setDownloadError(localizeAiError(message(e)));
       setProgress(null);
     } finally {
       setBusy(false);
@@ -347,6 +396,7 @@ function OcrRow({ status, refresh }: RowProps) {
     setConfirmingDelete(false);
     setBusy(true);
     setError(null);
+    setDownloadError(null);
     try {
       await api.deleteOcrRuntime();
       await refresh();
@@ -375,6 +425,7 @@ function OcrRow({ status, refresh }: RowProps) {
             <RowMenu
               label={t("settings.aiModels.ocr.more")}
               items={[
+                ...(missing.length > 0 ? [importItem] : []),
                 {
                   label: t("settings.aiModels.ocr.uninstall"),
                   icon: Trash2,
@@ -384,23 +435,43 @@ function OcrRow({ status, refresh }: RowProps) {
               ]}
             />
           ) : (
-            <Button
-              variant="outline"
-              tone="accent"
-              icon={Download}
-              loading={busy}
-              onClick={() => void onDownload()}
-            >
-              {busy
-                ? t("aiSettings.engine.actions.downloading")
-                : t("aiSettings.engine.ocr.download")}
-            </Button>
+            <div className={s.split}>
+              <Button
+                variant="outline"
+                tone="accent"
+                icon={Download}
+                loading={busy}
+                className={s.splitMain}
+                onClick={() => void onDownload()}
+              >
+                {busy
+                  ? t("aiSettings.engine.actions.downloading")
+                  : t("aiSettings.engine.ocr.download")}
+              </Button>
+              <RowMenu
+                label={t("settings.aiModels.ocr.otherWays")}
+                items={[importItem]}
+                trigger={{
+                  icon: ChevronDown,
+                  variant: "outline",
+                  tone: "accent",
+                  size: "md",
+                  // Works during a download too: a stuck download is when the user needs it
+                  className: s.splitArrow,
+                }}
+              />
+            </div>
           )}
         </div>
       </div>
-      {progress ? (
+      {progress && !installed ? (
         <div className={s.sub}>
           <EngineProgress key={progress.stage} progress={progress} />
+        </div>
+      ) : null}
+      {downloadError && !installed ? (
+        <div className={s.sub}>
+          <div className={legacy.engineError}>{downloadError}</div>
         </div>
       ) : null}
       {error ? (
@@ -416,6 +487,15 @@ function OcrRow({ status, refresh }: RowProps) {
         onConfirm={() => void onUninstall()}
         onCancel={() => setConfirmingDelete(false)}
       />
+      {importing ? (
+        <OcrImportDialog
+          urls={missing}
+          onImported={async () => {
+            await Promise.all([refresh(), reloadMissing()]);
+          }}
+          onClose={() => setImporting(false)}
+        />
+      ) : null}
     </div>
   );
 }

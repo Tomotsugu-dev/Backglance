@@ -23,6 +23,7 @@ const CODE_KEYS: Record<string, string> = {
   AI_ENGINE_MISSING: "aiSummary.errors.engineMissing",
   RANGE_UNSUPPORTED: "aiSettings.downloadSources.errors.rangeUnsupported",
   CHECKSUM_MISMATCH: "aiSettings.downloadSources.errors.checksumMismatch",
+  OCR_FILES_MISSING: "settings.aiModels.ocr.filesMissing",
 };
 
 /** 把后端原始错误串映射成本地化文案：命中已知 `[CODE]` 码走 i18n，否则原样返回。

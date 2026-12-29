@@ -217,7 +217,14 @@
       },
       "ocr": {
         "more": "文字辨識元件的更多操作",
-        "uninstall": "解除安裝文字辨識元件"
+        "uninstall": "解除安裝文字辨識元件",
+        "otherWays": "其他安裝方式",
+        "import": "從檔案匯入",
+        "importTitle": "從檔案匯入文字辨識元件",
+        "importDesc": "先用瀏覽器下載下面的檔案，再一次全部選取。檔案改過名稱也能認出來。",
+        "importPick": "選擇檔案",
+        "importTextHint": ".txt 檔案會直接顯示在瀏覽器裡，要按 Ctrl+S 儲存。",
+        "filesMissing": "有的檔案沒有選取、沒有下載完整，或內容不對。上面是還缺的檔案，其中的 .nupkg 要一起選取。"
       },
       "source": {
         "customDesc": "從你填寫的位址下載。"

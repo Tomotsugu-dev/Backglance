@@ -217,7 +217,14 @@
       },
       "ocr": {
         "more": "More actions for the text recognition component",
-        "uninstall": "Uninstall text recognition component"
+        "uninstall": "Uninstall text recognition component",
+        "otherWays": "Other ways to install",
+        "import": "Import from files",
+        "importTitle": "Import text recognition from files",
+        "importDesc": "Download the files below in your browser, then select all of them at once. Renamed files work too.",
+        "importPick": "Choose files",
+        "importTextHint": "The .txt file opens as a page in the browser. Press Ctrl+S to save it.",
+        "filesMissing": "Some files were not selected, did not finish downloading, or have the wrong content. The files above are still missing. Select the .nupkg files together."
       },
       "source": {
         "customDesc": "Downloads from the addresses you entered."
