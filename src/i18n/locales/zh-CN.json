@@ -112,10 +112,8 @@
       "notice": "截图保存在另一台电脑上，以下是当时识别的屏幕文字。"
     },
     "viewer": {
-      "count": "第 {{index}} 张，共 {{total}} 张",
       "prev": "上一张截图",
-      "next": "下一张截图",
-      "hint": "← → 切换 · 点击时间条跳到对应时间 · Esc 关闭"
+      "next": "下一张截图"
     },
     "browse": {
       "day": "日期",
@@ -136,23 +134,24 @@
       "listSep": "、",
       "noRecords": "这一天没有记录",
       "clearAll": "清除筛选",
-      "total": "共 {{count}} 张截图",
-      "hourCount": "{{count}} 张",
-      "totalIn": "{{hours}} · 共 {{count}} 张截图",
-      "more": "还有 {{count}} 张",
-      "collapse": "收起",
+      "allApps": "全部应用",
+      "showAllApps": "显示全部应用",
+      "onlyApp": "仅显示 {{app}}",
+      "notThatDay": "这一天没有用过 {{app}}",
+      "windows": "{{count}} 个窗口",
+      "andMore": "等 {{total}} 个",
+      "underMinute": "<1 分钟",
+      "gap": "间隔 {{time}}",
+      "nothingThen": "没有记录",
+      "notThen": "未使用 {{app}}",
+      "noShots": "没有截图",
+      "noShotsHere": "这一段没有截图",
+      "enlarge": "放大",
       "emptyDay": "这一天没有截图",
       "emptyDayHint": "仅显示这台电脑的截图。超过保留期限的截图会自动清理。",
-      "noMatch": "没有符合筛选的截图",
       "otherDeviceHint": "截图不会同步，仅保存在那台电脑上。切换到这台电脑可查看本地截图。",
       "errorTitle": "读取截图失败",
       "retry": "重试"
-    },
-    "strip": {
-      "label": "时间条",
-      "summary": "记录 {{duration}} · 截图 {{count}} 张",
-      "hint": "在时间条上拖动可筛选时段",
-      "hintPicked": "点击时间条恢复全天"
     },
     "range": {
       "title": "日期",
@@ -174,7 +173,7 @@
       "hintCut": "仅显示最近 {{count}} 个有匹配的日期"
     },
     "hit": {
-      "around": "查看前后截图",
+      "around": "跳到这一刻",
       "onlyDay": "只看这一天"
     }
   },

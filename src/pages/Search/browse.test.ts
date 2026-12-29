@@ -1,16 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { AppSegment, HitMark, Screenshot } from "../../api/hindsight";
+import type { AppSegment, HitMark } from "../../api/hindsight";
 import {
   NO_PICKS,
   barRanges,
-  byHour,
   filterOptions,
   hitDots,
   hitsByDay,
   hm,
-  hoursAround,
   hoursLabel,
-  hoursOf,
   isFiltered,
   lastDays,
   minutesOf,
@@ -62,7 +59,6 @@ describe("browse", () => {
   it("reads and writes hours that last until the end of the day", () => {
     expect(minutesOf({ from: "18:00", to: "00:00" })).toEqual([1080, 1440]);
     expect(minutesOf({ from: "00:00", to: "06:00" })).toEqual([0, 360]);
-    expect(hoursOf([1080, 1440])).toEqual({ from: "18:00", to: "00:00" });
     expect(hoursLabel({ from: "18:00", to: "00:00" })).toBe("18:00 – 24:00");
   });
 
@@ -87,31 +83,6 @@ describe("browse", () => {
     ]);
     expect(options.apps.map((a) => a.appId)).toEqual(["chrome", "code", "slack"]);
     expect(options.categoryIds).toEqual(["code", "browse", "talk"]);
-  });
-
-  // 按本机的钟点分组，没有截图的小时不出现
-  it("groups the screenshots of a day by clock hour", () => {
-    const shot = (time: string): Screenshot => ({
-      screenshotPath: `/${time}.jpg`,
-      capturedAt: time,
-      windowTitle: "",
-      appId: "code",
-      appName: "code",
-      appProcess: "code",
-      categoryId: "code",
-    });
-    const hours = byHour([at(25, 9, 5), at(25, 9, 40), at(25, 14)].map(shot));
-    expect(hours.map((h) => [h.hour, h.shots.length])).toEqual([
-      [9, 2],
-      [14, 1],
-    ]);
-  });
-
-  // 看命中前后：前后各半小时，取到 5 分钟的整格，不超出这一天
-  it("looks half an hour around a hit, inside its day", () => {
-    expect(hoursAround(at(25, 14, 7), at(25, 14, 48))).toEqual({ from: "13:35", to: "15:20" });
-    expect(hoursAround(at(25, 0, 10), at(25, 0, 20))).toEqual({ from: "00:00", to: "00:50" });
-    expect(hoursAround(at(25, 23, 50), at(25, 23, 58))).toEqual({ from: "23:20", to: "00:00" });
   });
 
   // 命中分布每天一行：按本机日期分天，新的在前

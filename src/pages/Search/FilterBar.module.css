@@ -18,6 +18,8 @@
   display: inline-flex;
   align-items: center;
   min-width: 0;
+  /* As tall as the date and the device next to it */
+  height: calc(var(--control-height-sm) * var(--size-density, var(--density)));
   border-radius: var(--radius-sm);
   border: 1px solid color-mix(in oklab, var(--color-accent) 18%, var(--border-default));
   background: var(--control-bg);
@@ -41,7 +43,7 @@
   align-items: center;
   gap: calc(6px * var(--density));
   min-width: 0;
-  height: calc(28px * var(--size-density, var(--density)));
+  height: 100%;
   padding: 0 calc(10px * var(--density));
   font-size: calc(var(--font-size-body-sm) * var(--font-scale));
   font-weight: var(--font-weight-600);
@@ -80,7 +82,7 @@
   align-items: center;
   justify-content: center;
   width: calc(24px * var(--size-density, var(--density)));
-  height: calc(28px * var(--size-density, var(--density)));
+  height: 100%;
   color: var(--text-muted);
 }
 

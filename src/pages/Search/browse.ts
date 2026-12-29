@@ -1,20 +1,16 @@
 // Browsing screenshots by time on the Search tab: days, hours and the filter options.
 
-import type {
-  AppSegment,
-  DayRange,
-  HistoryFilter,
-  HitMark,
-  HourRange,
-  Screenshot,
-} from "../../api/hindsight";
+import type { AppSegment, DayRange, HistoryFilter, HitMark, HourRange } from "../../api/hindsight";
 import { minuteOf } from "./strip";
 
-/** What the filter chips pick. The days and the device are picked elsewhere on the page. */
+/** What the filter chips of a keyword search pick. The days and the device are picked elsewhere. */
 export type Picks = Pick<HistoryFilter, "hours" | "apps" | "categories">;
 
 /** The whole day, every app and every category. */
 export const NO_PICKS: Picks = { hours: null, apps: [], categories: [] };
+
+/** For a category that was deleted. */
+export const NO_CATEGORY_COLOR = "#a1a1aa";
 
 /** The parts of a day that the hours menu offers. */
 export const HOUR_PRESETS = [
@@ -54,6 +50,11 @@ export function clockOf(ts: string): string {
   return Number.isNaN(d.getTime()) ? ts : hm(d.getHours() * 60 + d.getMinutes());
 }
 
+/** The seconds of an RFC 3339 time, with two digits. */
+export function secondsOf(ts: string): string {
+  return String(new Date(ts).getSeconds()).padStart(2, "0");
+}
+
 /** The minutes after midnight that `hours` covers. The end of the day is 1440. */
 export function minutesOf(hours: HourRange): [number, number] {
   const at = (time: string) => {
@@ -61,11 +62,6 @@ export function minutesOf(hours: HourRange): [number, number] {
     return h * 60 + m;
   };
   return [at(hours.from), at(hours.to) || 1440];
-}
-
-/** The hours from minute `from` to minute `to` of the day. */
-export function hoursOf([from, to]: [number, number]): HourRange {
-  return { from: hm(from), to: to >= 1440 ? "00:00" : hm(to) };
 }
 
 /** "13:00 – 16:00". The end of the day is written "24:00". */
@@ -127,24 +123,6 @@ export function filterOptions(
   return { apps, categoryIds };
 }
 
-/** The screenshots of one clock hour, oldest first. */
-export interface ShotHour {
-  hour: number;
-  shots: Screenshot[];
-}
-
-/** Groups the screenshots of a day by clock hour. Hours without a screenshot are left out. */
-export function byHour(shots: Screenshot[]): ShotHour[] {
-  const hours: ShotHour[] = [];
-  for (const shot of shots) {
-    const hour = new Date(shot.capturedAt).getHours();
-    const last = hours[hours.length - 1];
-    if (last?.hour === hour) last.shots.push(shot);
-    else hours.push({ hour, shots: [shot] });
-  }
-  return hours;
-}
-
 /** The day ("YYYY-MM-DD") of an RFC 3339 time, in this computer's time zone. */
 export function dayOf(ts: string): string {
   return isoDay(new Date(ts));
@@ -195,17 +173,6 @@ export function hitDots(marks: HitMark[], day: string, gap: number): HitDot[] {
     else dots.push({ minute, hits: [m] });
   }
   return dots;
-}
-
-/** Minutes kept on each side of a search hit when the user looks around it. */
-const AROUND_MIN = 30;
-
-/** From half an hour before a hit to half an hour after it, on five-minute marks. */
-export function hoursAround(startedAt: string, endedAt: string): HourRange {
-  const day = dayOf(startedAt);
-  const from = minuteOf(startedAt, day) - AROUND_MIN;
-  const to = minuteOf(endedAt, day) + AROUND_MIN;
-  return hoursOf([Math.max(0, Math.floor(from / 5) * 5), Math.min(1440, Math.ceil(to / 5) * 5)]);
 }
 
 /** The date ranges that the keyword search offers, by how many days they hold. */

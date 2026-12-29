@@ -1,0 +1,50 @@
+.frame {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  aspect-ratio: 8 / 5;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--fill-subtle);
+}
+
+/* Over the picture, so that a white screenshot does not run into a white card */
+.frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--border-default);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.frame img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 24%;
+  user-select: none;
+}
+
+.whole img {
+  object-fit: contain;
+  object-position: center;
+}
+
+.gone {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(6px * var(--density));
+  padding: 0 calc(6px * var(--density));
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  color: var(--text-faint);
+  text-align: center;
+}

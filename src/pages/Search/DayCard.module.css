@@ -1,0 +1,442 @@
+/* One day: the date and the bar at the top, the list on the left, the screenshot on the right. */
+
+.card {
+  --pad: calc(16px * var(--density));
+  position: relative;
+  margin-top: calc(var(--space-2) * var(--density));
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-md);
+  /* Cuts off what stands above the header while the header is at the top of the card. The other
+     sides leave room for the shadow of the card */
+  clip-path: inset(-1px -40px -40px);
+  /* The page scrolls by itself when a row opens or closes */
+  overflow-anchor: none;
+}
+
+.head {
+  position: sticky;
+  top: var(--search-bottom);
+  z-index: 4;
+  padding: calc(12px * var(--density)) var(--pad) calc(8px * var(--density));
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  background: var(--surface-card);
+}
+
+/* From the top border of the card up to the top of the window, over the sides of the card too, so
+   that neither a row nor a border shows above or behind the search box */
+.head::before {
+  content: "";
+  position: absolute;
+  bottom: calc(100% + 1px);
+  left: -1px;
+  right: -1px;
+  height: var(--search-bottom);
+  background: var(--surface-card);
+}
+
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(8px * var(--density)) calc(12px * var(--density));
+  margin-bottom: calc(14px * var(--density));
+}
+
+.tools:last-child {
+  margin-bottom: calc(4px * var(--density));
+}
+
+.empty {
+  padding: calc(36px * var(--density)) var(--pad) calc(48px * var(--density));
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: minmax(280px, 38%) minmax(0, 1fr);
+}
+
+/* ── The list ──
+   A line runs down between the times and the icons, in the colors of the bar at the top. */
+
+.list {
+  --clock: calc(36px * var(--font-scale));
+  --inset: calc(8px * var(--density));
+  --rail: 3px;
+  /* Between the times and the icons, with the line in the middle */
+  --lane: calc(22px * var(--density));
+  min-width: 0;
+  margin: 0;
+  padding: calc(6px * var(--density)) calc(8px * var(--density)) calc(12px * var(--density));
+  border-right: 1px solid var(--border-subtle);
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+  list-style: none;
+}
+
+/* The line stops where nothing was recorded */
+.gap {
+  margin: 0;
+  padding: calc(5px * var(--density)) 0 calc(5px * var(--density))
+    calc(var(--inset) + var(--clock) + var(--lane) + 22px + 8px);
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.gap.alone {
+  padding-left: calc(var(--inset) + var(--clock) + var(--lane));
+}
+
+.row {
+  --line: calc(18px * var(--font-scale));
+  position: relative;
+  border-radius: var(--radius-sm);
+}
+
+.row::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: 1px;
+  bottom: 1px;
+  left: calc(var(--inset) + var(--clock) + (var(--lane) - var(--rail)) / 2);
+  width: var(--rail);
+  border-radius: 2px;
+  background: var(--color);
+  pointer-events: none;
+}
+
+.open {
+  background: color-mix(in oklab, var(--color-accent) 7%, transparent);
+}
+
+.rowHead {
+  display: grid;
+  grid-template-columns: calc(var(--clock) + var(--lane)) 22px minmax(0, 1fr) max-content;
+  row-gap: 1px;
+  align-items: baseline;
+  width: 100%;
+  padding: calc(7px * var(--density)) var(--inset);
+  border-radius: inherit;
+  text-align: left;
+}
+
+.alone .rowHead {
+  grid-template-columns: calc(var(--clock) + var(--lane)) minmax(0, 1fr) max-content;
+}
+
+.row:not(.open) .rowHead:hover {
+  background: var(--fill-subtle);
+}
+
+/* The open row already shows where the keyboard is */
+.open .rowHead:focus-visible {
+  outline: none;
+}
+
+.row time {
+  grid-row: 1;
+  grid-column: 1;
+}
+
+.row time,
+.minutes,
+.more {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.minutes {
+  padding-left: calc(14px * var(--density));
+}
+
+/* As tall as both lines of text, and in the middle of them */
+.icon {
+  display: flex;
+  grid-row: 1 / span 2;
+  grid-column: 2;
+  align-items: center;
+  align-self: center;
+  justify-content: center;
+}
+
+.name {
+  display: flex;
+  align-items: baseline;
+  gap: calc(7px * var(--density));
+  min-width: 0;
+  padding-left: 8px;
+  line-height: var(--line);
+}
+
+.alone .name {
+  padding-left: 0;
+}
+
+.name strong {
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+  color: var(--text-strong);
+}
+
+/* Window titles, not names */
+.alone .name strong {
+  font-weight: var(--font-weight-400);
+}
+
+.cut {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.about {
+  display: flex;
+  gap: calc(6px * var(--density));
+  grid-column: 3 / -1;
+  min-width: 0;
+  padding-left: 8px;
+  line-height: var(--line);
+  color: var(--text-regular);
+}
+
+.more {
+  flex-shrink: 0;
+}
+
+/* Less than a minute: all on one line */
+.brief .rowHead {
+  padding-block: calc(4px * var(--density));
+}
+
+.brief .icon,
+.open:has(.lines) .icon {
+  grid-row: 1;
+}
+
+.brief .name strong {
+  flex-shrink: 0;
+  font-size: inherit;
+  font-weight: var(--font-weight-500);
+  color: var(--text-regular);
+}
+
+.brief.alone .name strong {
+  flex-shrink: 1;
+  font-weight: var(--font-weight-400);
+}
+
+.brief .about {
+  padding-left: 0;
+}
+
+.brief .about,
+.bare .about {
+  color: var(--text-muted);
+}
+
+.bare.alone .name strong {
+  color: var(--text-muted);
+}
+
+/* The lines under it say the same */
+.open:has(.lines) :is(.about, .more) {
+  display: none;
+}
+
+.lines {
+  margin: 0;
+  padding: 0 calc(4px * var(--density)) calc(4px * var(--density));
+  list-style: none;
+}
+
+.lines button {
+  position: relative;
+  display: grid;
+  grid-template-columns: calc(var(--clock) + var(--lane)) 22px minmax(0, 1fr);
+  align-items: baseline;
+  width: 100%;
+  padding: calc(4px * var(--density)) calc(4px * var(--density));
+  border-radius: var(--radius-xs);
+  line-height: var(--line);
+  color: var(--text-regular);
+  text-align: left;
+}
+
+.alone .lines button {
+  grid-template-columns: calc(var(--clock) + var(--lane)) minmax(0, 1fr);
+}
+
+.lines button > .cut {
+  padding-left: 8px;
+}
+
+.alone .lines button > .cut {
+  padding-left: 0;
+}
+
+.lines button:not(:disabled, [aria-current="true"]):hover {
+  background: color-mix(in oklab, var(--color-accent) 6%, transparent);
+}
+
+.lines button:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.lines button[aria-current="true"] {
+  background: color-mix(in oklab, var(--color-accent) 16%, transparent);
+  color: var(--text-strong);
+  font-weight: var(--font-weight-500);
+}
+
+/* The same minute as in the line above */
+.lines .again {
+  opacity: 0.45;
+}
+
+.lines button[aria-current="true"] time {
+  color: inherit;
+  opacity: 1;
+}
+
+/* Where the shown screenshot is, like the line on the bar at the top */
+.lines button[aria-current="true"]::after,
+.open:not(:has(.lines)) .rowHead::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  left: calc(var(--clock) + var(--lane) / 2);
+  width: 13px;
+  height: 3px;
+  margin: -1.5px 0 0 calc(4px * var(--density) - 6.5px);
+  border-radius: 2px;
+  background: var(--text-strong);
+  box-shadow: 0 0 0 1.5px var(--surface-card);
+}
+
+.open:not(:has(.lines)) .rowHead::after {
+  margin-left: calc(var(--inset) - 6.5px);
+}
+
+/* ── The screenshot ── */
+
+.side {
+  min-width: 0;
+  border-radius: 0 0 calc(var(--radius-md) - 1px) 0;
+  background: var(--fill-subtle);
+}
+
+.picture {
+  position: sticky;
+  top: calc(var(--search-bottom) + var(--head));
+  padding: calc(14px * var(--density)) var(--pad);
+}
+
+.shot {
+  position: relative;
+  display: block;
+  width: 100%;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md);
+  cursor: zoom-in;
+}
+
+.enlarge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: calc(3px * var(--density)) calc(10px * var(--density));
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  background: var(--surface-card);
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--text-strong);
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.shot:hover .enlarge {
+  opacity: 1;
+}
+
+.none {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(6px * var(--density));
+  aspect-ratio: 8 / 5;
+  padding: calc(16px * var(--density));
+  border-radius: var(--radius-sm);
+  background: var(--fill-subtle);
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  line-height: 1.6;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.caption {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--density));
+  margin-top: calc(10px * var(--density));
+}
+
+.clock {
+  font-size: calc(var(--font-size-title) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.clock small {
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  font-weight: var(--font-weight-400);
+  color: var(--text-muted);
+}
+
+.caption strong {
+  flex: 1;
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  font-weight: var(--font-weight-600);
+  color: var(--text-strong);
+}
+
+.turn {
+  display: flex;
+  gap: calc(4px * var(--density));
+}
+
+.turn button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(32px * var(--size-density, var(--density)));
+  height: calc(var(--control-height-sm) * var(--size-density, var(--density)));
+  border-radius: var(--radius-sm);
+  background: var(--fill-default);
+  color: var(--text-strong);
+}
+
+.turn button:not(:disabled):hover {
+  background: var(--fill-strong);
+}
+
+.turn button:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.title {
+  min-height: 1.5em;
+  margin: calc(3px * var(--density)) 0 0;
+  font-size: calc(var(--font-size-body) * var(--font-scale));
+  line-height: 1.5;
+  color: var(--text-regular);
+  overflow-wrap: anywhere;
+}

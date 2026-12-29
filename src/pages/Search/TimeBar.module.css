@@ -1,0 +1,119 @@
+/* The bar of a day: the stretches in the colors of their categories, and a line for the screenshot
+   that is shown. */
+
+.bar {
+  --cursor: var(--text-strong);
+  --ground: var(--surface-card);
+  position: relative;
+  height: 16px;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+
+.nothing {
+  cursor: default;
+}
+
+.track {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+  background: var(--fill-default);
+}
+
+.track i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 2px;
+}
+
+/* The open stretch stands out of the bar */
+.here {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  min-width: 2px;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1.5px var(--ground);
+  pointer-events: none;
+}
+
+.now {
+  position: absolute;
+  z-index: 1;
+  top: -5px;
+  bottom: -5px;
+  width: 3px;
+  margin-left: -1.5px;
+  border-radius: 2px;
+  background: var(--cursor);
+  box-shadow: 0 0 0 1.5px var(--ground);
+  pointer-events: none;
+}
+
+.note {
+  position: absolute;
+  z-index: 3;
+  top: calc(100% + 7px);
+  display: flex;
+  gap: calc(10px * var(--density));
+  margin: 0;
+  padding: calc(4px * var(--density)) calc(10px * var(--density));
+  transform: translateX(-50%);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-lg);
+  font-size: calc(var(--font-size-body-sm) * var(--font-scale));
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.axis {
+  position: relative;
+  height: calc(17px * var(--font-scale));
+  margin-top: 7px;
+  font-size: calc(var(--font-size-caption) * var(--font-scale));
+  line-height: 1.5;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.axis span {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.axis .first {
+  transform: none;
+}
+
+.axis .last {
+  transform: translateX(-100%);
+}
+
+/* The enlarged view is dark in every theme */
+.dark .bar {
+  --cursor: #fff;
+  --ground: #262631;
+}
+
+.dark .track {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* There is no room under it */
+.dark .note {
+  top: auto;
+  bottom: calc(100% + 7px);
+}
+
+.dark .axis {
+  color: inherit;
+  opacity: 0.7;
+}

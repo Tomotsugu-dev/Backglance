@@ -4,6 +4,11 @@
 /* 作为 AI 总结页的 tab 内容渲染:外层页壳负责页宽与 padding,
    这里只管自身纵向排布。 */
 .page {
+  /* Where the search box stops while the page scrolls. What sticks below it uses the same line */
+  --search-top: 60px;
+  --search-bottom: calc(
+    var(--search-top) + var(--control-height-lg) * var(--size-density, var(--density))
+  );
   display: flex;
   flex-direction: column;
   gap: calc(var(--space-2) * var(--density));
@@ -21,7 +26,7 @@
   /* Sticks below the floating tab pill (fixed, top 16 plus its height) while a long result
      list scrolls, so the query can always be changed. Its z-index is below the pill's. */
   position: sticky;
-  top: 60px;
+  top: var(--search-top);
   z-index: 5;
   display: flex;
   margin-top: calc(var(--space-4) * var(--density));

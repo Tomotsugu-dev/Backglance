@@ -4,15 +4,17 @@ import type { AppSegment, HistoryFilter } from "../../api/hindsight";
 
 /** The bar shows at least this many minutes, so a short day is not stretched. */
 const MIN_SPAN = 360;
-/** A drag on the bar picks whole multiples of this many minutes. */
-export const SNAP_MIN = 5;
 
 /** Minutes from the start of `date` ("YYYY-MM-DD", local) to `ts`, kept inside the day. */
 export function minuteOf(ts: string, date: string): number {
+  return Math.round(exactMinuteOf(ts, date));
+}
+
+/** Like `minuteOf`, with the seconds as a fraction. */
+export function exactMinuteOf(ts: string, date: string): number {
   const [y, m, d] = date.split("-").map((s) => parseInt(s, 10));
   const midnight = new Date(y, m - 1, d).getTime();
-  const minutes = Math.round((Date.parse(ts) - midnight) / 60000);
-  return Math.min(1440, Math.max(0, minutes));
+  return Math.min(1440, Math.max(0, (Date.parse(ts) - midnight) / 60000));
 }
 
 /** The minutes the bar of `date` spans: whole hours around the activity and the picked hours. */
@@ -39,12 +41,6 @@ export function stripWindow(
     from = Math.max(0, to - MIN_SPAN);
   }
   return [from, to];
-}
-
-/** The minute at `ratio` (0 to 1) across the window, on the snap grid. */
-export function snapAt(ratio: number, [from, to]: [number, number]): number {
-  const minute = from + Math.min(1, Math.max(0, ratio)) * (to - from);
-  return Math.round(minute / SNAP_MIN) * SNAP_MIN;
 }
 
 /** The hours that get a label under the bar. Wider windows label fewer hours. */

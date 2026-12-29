@@ -84,6 +84,54 @@ export function DayNav({
   );
 }
 
+/** The app that browsing one day shows alone. null is every app. */
+export function AppMenu({
+  apps,
+  picked,
+  onPick,
+}: {
+  /** The apps of the day, the longest used first. */
+  apps: AppOption[];
+  picked: AppOption | null;
+  onPick: (app: AppOption | null) => void;
+}) {
+  const { t } = useTranslation();
+  // An app that was not used on this day stays in the menu while it is picked
+  const listed = !picked || apps.some((a) => a.appId === picked.appId) ? apps : [...apps, picked];
+  return (
+    <FilterMenu
+      icon={LayoutGrid}
+      title={t("search.browse.apps")}
+      label={picked ? displayAppName(picked.appName) : t("search.browse.allApps")}
+      active={picked !== null}
+      clearLabel={t("search.browse.showAllApps")}
+      onClear={() => onPick(null)}
+    >
+      {(close) =>
+        [null, ...listed].map((app) => (
+          <MenuItem
+            key={app?.appId ?? ""}
+            role="menuitemradio"
+            checked={(picked?.appId ?? null) === (app?.appId ?? null)}
+            lead={
+              app ? (
+                <AppIcon processName={app.appProcess} fallbackColor="#8a8f98" size={14} />
+              ) : (
+                <LayoutGrid className={styles.itemIcon} strokeWidth={2} aria-hidden />
+              )
+            }
+            label={app ? displayAppName(app.appName) : t("search.browse.allApps")}
+            onClick={() => {
+              close();
+              onPick(app);
+            }}
+          />
+        ))
+      }
+    </FilterMenu>
+  );
+}
+
 /** The days a keyword search looks in. null is every day. */
 export function RangeMenu({
   range,
