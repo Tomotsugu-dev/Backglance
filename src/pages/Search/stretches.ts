@@ -185,6 +185,33 @@ export function stretchesOf(
     .map((d) => finish(d, day));
 }
 
+/**
+ * `stretches` with `shot` at its place in time. The keyword search also finds screenshots that a day
+ * does not list, such as those of an app that is left out of the stats.
+ */
+export function withShot(stretches: Stretch[], shot: Screenshot, day: string): Stretch[] {
+  if (stretches.some((s) => s.shots.includes(shot))) return stretches;
+  const at = exactMinuteOf(shot.capturedAt, day);
+  const put = <T>(list: T[], i: number, item: T) => [...list.slice(0, i), item, ...list.slice(i)];
+  const around = stretches.find((s) => s.from <= at + ROUNDING_MIN && at < s.to);
+  if (around) {
+    const before = around.shots.filter((s) => exactMinuteOf(s.capturedAt, day) < at).length;
+    const wider = { ...around, shots: put(around.shots, before, shot) };
+    return stretches.map((s) => (s === around ? wider : s));
+  }
+  const own: Stretch = {
+    ...appOf(shot),
+    key: `${shot.appId} ${at}`,
+    from: at,
+    to: at,
+    minutes: 0,
+    shots: [shot],
+    first: shot,
+    lines: [],
+  };
+  return put(stretches, stretches.filter((s) => s.from <= at).length, own);
+}
+
 /** What the page shows: a stretch, and one of its screenshots if it has any. */
 export interface Place {
   stretch: Stretch;

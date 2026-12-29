@@ -184,7 +184,9 @@
   background: rgba(255, 255, 255, 0.15);
 }
 
+/* As high as the bar in it, so the picture does not move when the day is loaded */
 .bar {
+  min-height: calc(27px + 17px * var(--font-scale));
   padding-top: 4px;
 }
 

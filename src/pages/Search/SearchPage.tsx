@@ -41,6 +41,7 @@ import {
 import { BrowseView } from "./BrowseView";
 import { FilterBar, RangeMenu } from "./FilterBar";
 import { Highlight } from "./Highlight";
+import { timeOfHit } from "./hitDay";
 import { HitMap } from "./HitMap";
 import { HitViewer } from "./Viewer";
 import styles from "./SearchPage.module.css";
@@ -217,7 +218,7 @@ export default function SearchPage() {
 
   /** Leaves the keyword search for the screenshots around a hit. */
   const lookAround = (hit: MemorySearchHit) => {
-    const at = hit.capturedAt ?? hit.startedAt;
+    const at = timeOfHit(hit);
     setDay(dayOf(at));
     setStart(at);
     setApp(null);

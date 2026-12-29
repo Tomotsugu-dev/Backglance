@@ -8,6 +8,8 @@ import styles from "./TimeBar.module.css";
 
 /** A click this many pixels next to a stretch still hits it: five minutes are only a few pixels. */
 const REACH_PX = 8;
+/** Half the width of the dot of a search result. */
+const DOT_PX = 6;
 
 /** The day and what the page shows of it. The page and the enlarged view use the same bar. */
 export interface TimeBarProps {
@@ -22,6 +24,16 @@ export interface TimeBarProps {
   onPlace: (place: Place) => void;
 }
 
+/** Where the pointer is on the bar, and what is there. */
+interface Pointed {
+  /** Pixels from the left end. */
+  x: number;
+  minute: number;
+  stretch: Stretch | null;
+  /** On the dot of the search result. */
+  onHit: boolean;
+}
+
 /** The day from left to right. A click or a drag goes to that time. */
 export function TimeBar({
   day,
@@ -31,36 +43,41 @@ export function TimeBar({
   onlyApp,
   onPlace,
   dark,
+  hit,
 }: TimeBarProps & {
   /** For the dark background of the enlarged view. */
   dark?: boolean;
+  /** The search result that was opened. It gets a dot, and a click on the dot goes back to it. */
+  hit?: Place;
 }) {
   const { t } = useTranslation();
   const { getCategory } = useCategories();
   const ref = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
-  /** Where the pointer is, in pixels from the left end, and what is there. */
-  const [note, setNote] = useState<{ x: number; minute: number; stretch: Stretch | null } | null>(
-    null,
-  );
+  const [note, setNote] = useState<Pointed | null>(null);
   const pos = (minute: number) => ((minute - win[0]) / (win[1] - win[0])) * 100;
+  const minuteOfPlace = ({ stretch, shot }: Place) =>
+    shot ? exactMinuteOf(shot.capturedAt, day) : stretch.from;
 
-  const read = (e: PointerEvent) => {
+  const read = (e: PointerEvent): Pointed => {
     const r = ref.current!.getBoundingClientRect();
     const x = Math.min(r.width, Math.max(0, e.clientX - r.left));
     const minutes = (win[1] - win[0]) / Math.max(1, r.width);
     const minute = win[0] + x * minutes;
+    if (hit && Math.abs(minuteOfPlace(hit) - minute) <= DOT_PX * minutes) {
+      return { x, minute, stretch: hit.stretch, onHit: true };
+    }
     const near = nearestStretch(stretches, minute);
-    return { x, minute, stretch: near && near.away <= REACH_PX * minutes ? near.stretch : null };
+    const stretch = near && near.away <= REACH_PX * minutes ? near.stretch : null;
+    return { x, minute, stretch, onHit: false };
   };
-  const goTo = ({ minute, stretch }: { minute: number; stretch: Stretch | null }) => {
+  const goTo = ({ minute, stretch, onHit }: Pointed) => {
     if (!stretch) return;
     const own = stretch.shots.filter((s) => s.appId === stretch.appId);
-    const shot = nearestShot(own, day, minute);
+    const shot = hit && onHit ? hit.shot : nearestShot(own, day, minute);
     if (stretch !== place.stretch || shot !== place.shot) onPlace({ stretch, shot });
   };
 
-  const now = place.shot ? exactMinuteOf(place.shot.capturedAt, day) : place.stretch.from;
   return (
     <div className={dark ? styles.dark : undefined}>
       <div
@@ -102,7 +119,10 @@ export function TimeBar({
             background: getCategory(place.stretch.categoryId)?.color ?? NO_CATEGORY_COLOR,
           }}
         />
-        <div className={styles.now} style={{ left: `${pos(now)}%` }} />
+        {hit ? (
+          <div className={styles.hit} style={{ left: `${pos(minuteOfPlace(hit))}%` }} />
+        ) : null}
+        <div className={styles.now} style={{ left: `${pos(minuteOfPlace(place))}%` }} />
         {note ? (
           <p
             className={styles.note}
