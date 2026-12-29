@@ -1303,8 +1303,10 @@ export const api = {
    *  limit 默认 30；offset 配合"加载更多"翻页。 */
   memorySearch: (query: string, limit?: number, offset?: number, filter?: HistoryFilter) =>
     invoke<MemorySearchResp>("memory_search", { query, limit, offset, filter }),
-  /** The screenshots that match `filter`, oldest first. `filter.days` must be exactly one day. */
-  getScreenshots: (filter: HistoryFilter) => invoke<Screenshot[]>("get_screenshots", { filter }),
+  /** The screenshots of `day` ("YYYY-MM-DD"), oldest first. With no `deviceId` they are the ones of
+   * this device. */
+  getScreenshots: (day: string, deviceId?: string) =>
+    invoke<Screenshot[]>("get_screenshots", { day, deviceId }),
   /** The color bars of `days`, at most 31 days, oldest first. With no `deviceId` they are the ones
    * of this device. */
   getAppSegments: (days: DayRange, deviceId?: string) =>

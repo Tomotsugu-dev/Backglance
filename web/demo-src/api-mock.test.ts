@@ -330,7 +330,7 @@ it("lays each demo day out as segments that do not overlap and hold the screensh
     expect(s.startedAt < s.endedAt).toBe(true);
     if (i > 0) expect(segments[i - 1].endedAt <= s.startedAt).toBe(true);
   });
-  for (const shot of await mock.getScreenshots(onDay(-1))) {
+  for (const shot of await mock.getScreenshots(dayKey(-1))) {
     const at = segments.find((s) => s.startedAt <= shot.capturedAt && shot.capturedAt < s.endedAt);
     expect(at?.appId).toBe(shot.appId);
   }
@@ -376,27 +376,20 @@ it("puts every demo search hit of this device on a Chrome segment of its day", a
   }
 });
 
-// 截图按时段、应用筛；别的设备的截图不在这台电脑上，一张也没有
-it("filters the demo screenshots by hours, app and device", async () => {
+// 截图都是这一天的，从早到晚；别的设备的截图不在这台电脑上，一张也没有
+it("lists the demo screenshots of one day, only from this device", async () => {
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
   const { api: mock } = await import("./api-mock");
-  const hourOf = (ts: string) => parseInt(ts.slice(11, 13), 10);
 
-  const all = await mock.getScreenshots(onDay(0));
-  const some = await mock.getScreenshots({
-    ...onDay(0),
-    hours: { from: "08:00", to: "12:00" },
-    apps: ["chrome.exe"],
-  });
+  const shots = await mock.getScreenshots(dayKey(0));
+  const times = shots.map((s) => s.capturedAt);
 
-  expect(some).toEqual(
-    all.filter(
-      (s) => s.appId === "chrome.exe" && hourOf(s.capturedAt) >= 8 && hourOf(s.capturedAt) < 12,
-    ),
-  );
+  expect(new Set(times.map((time) => time.slice(0, 10)))).toEqual(new Set([dayKey(0)]));
+  expect(times).toEqual([...times].sort());
   // 落在真截图那段里的，用那张真截图
-  expect(some[0].screenshotPath).toBe("/demo/screenshots/github-files.jpg");
-  expect(await mock.getScreenshots({ ...onDay(0), deviceId: "demo-mac" })).toEqual([]);
+  const web = shots.find((s) => s.appId === "chrome.exe" && s.capturedAt.slice(11, 13) >= "08");
+  expect(web?.screenshotPath).toBe("/demo/screenshots/github-files.jpg");
+  expect(await mock.getScreenshots(dayKey(0), "demo-mac")).toEqual([]);
 });
 
 // 图片文件名写错，演示里就是一张裂图
@@ -409,7 +402,7 @@ it("has a picture file for every demo screenshot", async () => {
 
   const used = new Set<string>();
   for (let day = 0; day > -14; day--) {
-    for (const s of await mock.getScreenshots(onDay(day))) used.add(s.screenshotPath);
+    for (const s of await mock.getScreenshots(dayKey(day))) used.add(s.screenshotPath);
   }
   expect([...used].filter((path) => !files.includes(path))).toEqual([]);
   expect(files.filter((path) => !used.has(path))).toEqual([]);
@@ -438,14 +431,12 @@ it("narrows a demo search by day, hours and device, and marks every hit", async 
   expect(mac.hits.map((h) => [h.fromThisDevice, h.screenshotPath])).toEqual([[false, null]]);
 });
 
-// 和真的命令一样，颜色条一次最多 31 天，截图一次刚好一天
-it("refuses more than 31 days of color bars, and more than one day of screenshots", async () => {
+// 和真的命令一样，颜色条一次最多 31 天
+it("refuses more than 31 days of color bars", async () => {
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
   const { api: mock } = await import("./api-mock");
 
   const month = await mock.getAppSegments({ from: dayKey(-30), to: dayKey(0) });
   expect(month.length).toBeGreaterThan(0);
   await expect(mock.getAppSegments({ from: dayKey(-31), to: dayKey(0) })).rejects.toMatch(/31/);
-  const twoDays = { from: dayKey(-1), to: dayKey(0) };
-  await expect(mock.getScreenshots({ ...onDay(0), days: twoDays })).rejects.toMatch(/one day/);
 });

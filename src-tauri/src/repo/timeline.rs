@@ -1,7 +1,7 @@
 //! Queries the screenshots and color bars shown on the All time page.
 //!
 //! Entry points:
-//! - [`screenshots`]: returns the screenshots of one device that match a [`HistoryFilter`].
+//! - [`screenshots`]: returns the screenshots of one device for one day.
 //! - [`Screenshot`]: the file path, capture time, window title, app and category of one
 //!   screenshot.
 //! - [`app_segments`]: returns the color bars of one device, which show the app in use at each
@@ -11,15 +11,15 @@
 //! Categories and exclusions follow the same rules as the stats pages: website rules come before
 //! the category of the app, and ignored windows and the "Excluded from stats" and "Private"
 //! categories are left out.
-//! Days and hours use the current time zone of this device, the same as the times on the page.
+//! Days use the current time zone of this device, the same as the times on the page.
 //! Each query covers one device, because screenshot files stay on the device that took them.
 
-use chrono::Local;
+use chrono::{Local, NaiveDate};
 use serde::Serialize;
 
 use crate::error::Result;
 use crate::repo::classification::sql::{from_stats_category_sql, host_rule_with_sql};
-use crate::repo::history_filter::{DayRange, HistoryFilter};
+use crate::repo::history_filter::DayRange;
 use crate::repo::reports::{parse_stored_time, split_by_date};
 use crate::storage::{DbPool, SqliteResultExt};
 
@@ -77,40 +77,10 @@ impl AppSegment {
     }
 }
 
-/// Returns the screenshots `device` took in `days` that match `filter`, oldest first.
-///
-/// Ignores `filter.device_id`.
-pub async fn screenshots(
-    pool: &DbPool,
-    device: &str,
-    days: DayRange,
-    filter: &HistoryFilter,
-) -> Result<Vec<Screenshot>> {
-    let mut found: Vec<_> = load_screenshots_for_days(pool, device, days)
-        .await?
-        .into_iter()
-        .filter_map(|screenshot| Some((parse_stored_time(&screenshot.captured_at)?, screenshot)))
-        .filter(|(captured_at, screenshot)| {
-            filter.contains_time(*captured_at)
-                && filter.contains_app(&screenshot.app_id, &screenshot.category_id)
-        })
-        .collect();
-    // Records can have different time zone offsets, so sort by the parsed time, not by the string.
-    found.sort_by_key(|(captured_at, _)| *captured_at);
-    Ok(found
-        .into_iter()
-        .map(|(_, screenshot)| screenshot)
-        .collect())
-}
-
-/// Loads the screenshots `device` took in `days`, in no particular order.
-async fn load_screenshots_for_days(
-    pool: &DbPool,
-    device: &str,
-    days: DayRange,
-) -> Result<Vec<Screenshot>> {
+/// Returns the screenshots taken by `device` on `day`, oldest first.
+pub async fn screenshots(pool: &DbPool, device: &str, day: NaiveDate) -> Result<Vec<Screenshot>> {
     let device = device.to_string();
-    let bounds = days.local_date_bounds();
+    let bounds = DayRange { from: day, to: day }.local_date_bounds();
     let screenshots = pool
         .0
         .call(move |conn| {
@@ -125,10 +95,11 @@ async fn load_screenshots_for_days(
                  {from}
                   WHERE a.local_date BETWEEN ?1 AND ?2
                     AND a.device_id = ?3
-                    AND date(a.started_at, 'localtime') BETWEEN ?4 AND ?5
+                    AND date(a.started_at, 'localtime') = ?4
                     AND a.screenshot_path IS NOT NULL
                     AND a.excluded = 0
-                    AND c.id IS NOT 'hidden' AND c.id IS NOT 'private'",
+                    AND c.id IS NOT 'hidden' AND c.id IS NOT 'private'
+                  ORDER BY julianday(a.started_at)",
                 host_rule = host_rule_with_sql("activities"),
                 from = from_stats_category_sql("activities"),
             );
@@ -136,8 +107,7 @@ async fn load_screenshots_for_days(
                 bounds.from.to_string(),
                 bounds.to.to_string(),
                 device,
-                days.from.to_string(),
-                days.to.to_string(),
+                day.to_string(),
             ];
             let mut stmt = conn.prepare(&sql).db()?;
             let screenshots = stmt
@@ -209,7 +179,8 @@ async fn load_records_for_days(
     let records = pool
         .0
         .call(move |conn| {
-            // Same parameter layout as `load_screenshots_for_days`.
+            // The first three parameters are the same as in `screenshots`. The last two are the
+            // first and last selected days.
             let sql = format!(
                 "{host_rule}
                  SELECT a.started_at, a.ended_at,
@@ -256,11 +227,10 @@ async fn load_records_for_days(
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveTime, TimeZone, Timelike};
+    use chrono::{DateTime, Duration, FixedOffset, TimeZone, Timelike};
 
     use super::*;
-    use crate::repo::history_filter::HourRange;
-    use crate::repo::test_util::{fresh_test_pool, group, solo, strings, TEST_SELF_ID};
+    use crate::repo::test_util::{fresh_test_pool, group, solo, TEST_SELF_ID};
 
     /// 测试里的「这一天」。
     fn day() -> NaiveDate {
@@ -399,60 +369,9 @@ mod tests {
             .unwrap();
     }
 
-    /// `device` 满足 `filter` 的截图。没选日期就查前后各 10 天，测试数据都在里面。
-    async fn list_on(pool: &DbPool, device: &str, filter: &HistoryFilter) -> Vec<Screenshot> {
-        let days = filter.days.unwrap_or(DayRange {
-            from: day_off(-10),
-            to: day_off(10),
-        });
-        screenshots(pool, device, days, filter).await.unwrap()
-    }
-
-    /// 本机满足 `filter` 的截图。
-    async fn list(pool: &DbPool, filter: &HistoryFilter) -> Vec<Screenshot> {
-        list_on(pool, TEST_SELF_ID, filter).await
-    }
-
-    /// 本机所有的截图。
-    async fn list_all(pool: &DbPool) -> Vec<Screenshot> {
-        list(pool, &HistoryFilter::default()).await
-    }
-
-    fn on_days(from: NaiveDate, to: NaiveDate) -> HistoryFilter {
-        HistoryFilter {
-            days: Some(DayRange { from, to }),
-            ..Default::default()
-        }
-    }
-
-    /// 时段写成（时, 分）。
-    fn hour_range(from: (u32, u32), to: (u32, u32)) -> HourRange {
-        let time = |(h, m)| NaiveTime::from_hms_opt(h, m, 0).unwrap();
-        HourRange {
-            from: time(from),
-            to: time(to),
-        }
-    }
-
-    fn in_hours(from: (u32, u32), to: (u32, u32)) -> HistoryFilter {
-        HistoryFilter {
-            hours: Some(hour_range(from, to)),
-            ..Default::default()
-        }
-    }
-
-    fn of_apps(apps: &[&str]) -> HistoryFilter {
-        HistoryFilter {
-            apps: strings(apps),
-            ..Default::default()
-        }
-    }
-
-    fn of_categories(categories: &[&str]) -> HistoryFilter {
-        HistoryFilter {
-            categories: strings(categories),
-            ..Default::default()
-        }
+    /// 本机在 `day()` 这一天的截图。
+    async fn list(pool: &DbPool) -> Vec<Screenshot> {
+        screenshots(pool, TEST_SELF_ID, day()).await.unwrap()
     }
 
     fn paths(shots: &[Screenshot]) -> Vec<String> {
@@ -477,7 +396,7 @@ mod tests {
         insert(&pool, row("Code", 10, 30)).await;
 
         assert_eq!(
-            paths(&list_all(&pool).await),
+            paths(&list(&pool).await),
             vec![
                 path("Code", 9, 5),
                 path("Slack", 9, 20),
@@ -496,7 +415,7 @@ mod tests {
         insert(&pool, row_away("Code", at(9, 5), 3)).await;
 
         assert_eq!(
-            paths(&list_all(&pool).await),
+            paths(&list(&pool).await),
             vec![path("Code", 9, 5), path("Slack", 10, 0)]
         );
     }
@@ -517,7 +436,7 @@ mod tests {
         insert(&pool, row("Code", 9, 5)).await;
 
         assert_eq!(
-            list_all(&pool).await,
+            list(&pool).await,
             vec![Screenshot {
                 screenshot_path: path("Code", 9, 5),
                 captured_at: at(9, 5).to_rfc3339(),
@@ -536,7 +455,7 @@ mod tests {
         let pool = fresh_test_pool().await;
         insert(&pool, row("mystery", 9, 5)).await;
 
-        let shots = list_all(&pool).await;
+        let shots = list(&pool).await;
 
         assert_eq!(shots.len(), 1);
         assert_eq!(shots[0].app_id, "mystery");
@@ -566,7 +485,7 @@ mod tests {
         insert(&pool, row("New", 9, 5)).await;
         insert(&pool, row("Orphan", 9, 10)).await;
 
-        let shots = list_all(&pool).await;
+        let shots = list(&pool).await;
 
         assert_eq!(
             pick(&shots, |s| &s.category_id),
@@ -600,7 +519,7 @@ mod tests {
         .await;
 
         assert_eq!(
-            pick(&list_all(&pool).await, |s| &s.window_title),
+            pick(&list(&pool).await, |s| &s.window_title),
             vec![(path("Code", 9, 5), String::new())]
         );
     }
@@ -619,7 +538,7 @@ mod tests {
         )
         .await;
 
-        assert_eq!(paths(&list_all(&pool).await), vec![path("Code", 9, 0)]);
+        assert_eq!(paths(&list(&pool).await), vec![path("Code", 9, 0)]);
     }
 
     // 时间写坏的一行跳过，别的照样列出来，不能让整次查询报错。
@@ -636,7 +555,7 @@ mod tests {
         )
         .await;
 
-        assert_eq!(paths(&list_all(&pool).await), vec![path("Code", 9, 0)]);
+        assert_eq!(paths(&list(&pool).await), vec![path("Code", 9, 0)]);
     }
 
     // 只要传进来的那台设备。截图文件只在拍它的那台电脑上，别的设备的截图打不开。
@@ -653,9 +572,9 @@ mod tests {
         )
         .await;
 
-        let theirs = list_on(&pool, "device-win", &HistoryFilter::default()).await;
+        let theirs = screenshots(&pool, "device-win", day()).await.unwrap();
 
-        assert_eq!(paths(&list_all(&pool).await), vec![path("Code", 9, 5)]);
+        assert_eq!(paths(&list(&pool).await), vec![path("Code", 9, 5)]);
         assert_eq!(paths(&theirs), vec![path("Code.exe", 9, 6)]);
     }
 
@@ -687,7 +606,7 @@ mod tests {
         insert(&pool, page("Edge", 25, "bilibili.com")).await;
 
         assert_eq!(
-            paths(&list_all(&pool).await),
+            paths(&list(&pool).await),
             vec![path("Code", 9, 0), path("Chrome", 9, 20)]
         );
     }
@@ -704,7 +623,7 @@ mod tests {
         insert(&pool, row("1Password", 9, 5)).await;
         insert(&pool, page("Chrome", 10, "bank.example")).await;
 
-        assert_eq!(paths(&list_all(&pool).await), vec![path("Code", 9, 0)]);
+        assert_eq!(paths(&list(&pool).await), vec![path("Code", 9, 0)]);
     }
 
     // 浏览器的截图按网站规则归分类，子域名跟着母域名；没有规则的网站和没读到网站的，用浏览器
@@ -720,7 +639,7 @@ mod tests {
         insert(&pool, row("Chrome", 9, 15)).await;
 
         assert_eq!(
-            pick(&list_all(&pool).await, |s| &s.category_id),
+            pick(&list(&pool).await, |s| &s.category_id),
             vec![
                 (path("Chrome", 9, 0), "video".to_string()),
                 (path("Chrome", 9, 5), "video".to_string()),
@@ -730,21 +649,15 @@ mod tests {
         );
     }
 
-    // 选日期：两头都算；只选一天时从和到相等；从比到晚时一张也没有。
+    // 只要这一天的，前一天和后一天的都不要。
     #[tokio::test]
-    async fn screenshots_filter_by_days() {
+    async fn screenshots_are_from_one_day_only() {
         let pool = fresh_test_pool().await;
-        for (process, offset) in [("A", -2), ("B", -1), ("C", 0), ("D", 1)] {
+        for (process, offset) in [("A", -1), ("B", 0), ("C", 1)] {
             insert(&pool, row_at(process, at_on(day_off(offset), 9, 0, 0))).await;
         }
 
-        let two = list(&pool, &on_days(day_off(-1), day())).await;
-        let one = list(&pool, &on_days(day(), day())).await;
-        let reversed = list(&pool, &on_days(day(), day_off(-1))).await;
-
-        assert_eq!(paths(&two), vec![path("B", 9, 0), path("C", 9, 0)]);
-        assert_eq!(paths(&one), vec![path("C", 9, 0)]);
-        assert_eq!(paths(&reversed), Vec::<String>::new());
+        assert_eq!(paths(&list(&pool).await), vec![path("B", 9, 0)]);
     }
 
     // 统计页会把前一天跨过午夜的一行算进今天，截图不跟：截图在这一行开始时拍，属于前一天。
@@ -765,34 +678,22 @@ mod tests {
         insert(&pool, row_at("Code", at_on(day(), 23, 59, 59))).await;
 
         assert_eq!(
-            paths(&list(&pool, &on_days(day(), day())).await),
+            paths(&list(&pool).await),
             vec![path("Code", 0, 0), path("Code", 23, 59)]
         );
     }
 
-    // 哪一天、几点都按这台电脑现在的时区算，和页面上显示的时刻一致。三张都是在比本机快 3
-    // 小时的时区拍的：
-    // - 本机 09:05 那张，库里存成 12:05，按 9 点筛得到，按 12 点筛不到；
+    // 哪一天按这台电脑现在的时区算，和页面上显示的时刻一致。两张都是在比本机快 3 小时的时区拍的：
     // - 本机这一天 22:30 那张，库里的日期是第二天，仍算这一天；
     // - 本机前一天 22:30 那张，库里的日期是这一天，不算。
     #[tokio::test]
     async fn screenshots_follow_the_time_zone_of_this_computer() {
         let pool = fresh_test_pool().await;
-        insert(&pool, row_away("Code", at(9, 5), 3)).await;
         insert(&pool, row_away("Code", at(22, 30), 3)).await;
         let night_before = at_on(day_off(-1), 22, 30, 0);
         insert(&pool, row_away("Slack", night_before, 3)).await;
 
-        let today = list(&pool, &on_days(day(), day())).await;
-        let nine = list(&pool, &in_hours((9, 0), (10, 0))).await;
-        let noon = list(&pool, &in_hours((12, 0), (13, 0))).await;
-
-        assert_eq!(
-            paths(&today),
-            vec![path("Code", 9, 5), path("Code", 22, 30)]
-        );
-        assert_eq!(paths(&nine), vec![path("Code", 9, 5)]);
-        assert_eq!(paths(&noon), Vec::<String>::new());
+        assert_eq!(paths(&list(&pool).await), vec![path("Code", 22, 30)]);
     }
 
     // 哪一天只看拍摄时刻，不看库里的 `local_date`：它早两天、晚两天都照样找到。
@@ -810,85 +711,12 @@ mod tests {
             .await;
         }
 
-        assert_eq!(list(&pool, &on_days(day(), day())).await.len(), 2);
+        assert_eq!(list(&pool).await.len(), 2);
     }
 
-    // 时段不含结束的那一刻。09:10 到 09:20 要 09:10 和 09:19:30，不要 09:05 和 09:20；
-    // 可以跨整点；从不早于到时一张也没有。
+    // 合并成一个组的几个进程，应用 id 都是组的，各自带着自己的进程名（页面用它找图标）。
     #[tokio::test]
-    async fn screenshots_filter_by_hours() {
-        let pool = fresh_test_pool().await;
-        for (h, m) in [(9, 5), (9, 10), (9, 20), (10, 0), (10, 10)] {
-            insert(&pool, row("Code", h, m)).await;
-        }
-        insert(&pool, row_at("Slack", at_on(day(), 9, 19, 30))).await;
-
-        let inside = list(&pool, &in_hours((9, 10), (9, 20))).await;
-        let across = list(&pool, &in_hours((9, 15), (10, 5))).await;
-        let empty = list(&pool, &in_hours((9, 10), (9, 10))).await;
-        let reversed = list(&pool, &in_hours((10, 5), (9, 15))).await;
-
-        assert_eq!(
-            paths(&inside),
-            vec![path("Code", 9, 10), path("Slack", 9, 19)]
-        );
-        assert_eq!(
-            paths(&across),
-            vec![
-                path("Slack", 9, 19),
-                path("Code", 9, 20),
-                path("Code", 10, 0)
-            ]
-        );
-        assert_eq!(paths(&empty), Vec::<String>::new());
-        assert_eq!(paths(&reversed), Vec::<String>::new());
-    }
-
-    // 到 00:00 是到这一天结束：18:00 到 00:00 要 18:00 和 23:59:59，不要 17:59，也不要这一天
-    // 开头的 00:00；00:00 到 00:00 是全天。
-    #[tokio::test]
-    async fn screenshots_treat_an_end_of_midnight_as_the_end_of_the_day() {
-        let pool = fresh_test_pool().await;
-        for (h, m) in [(0, 0), (17, 59), (18, 0)] {
-            insert(&pool, row("Code", h, m)).await;
-        }
-        insert(&pool, row_at("Code", at_on(day(), 23, 59, 59))).await;
-
-        let evening = list(&pool, &in_hours((18, 0), (0, 0))).await;
-        let whole_day = list(&pool, &in_hours((0, 0), (0, 0))).await;
-
-        assert_eq!(
-            paths(&evening),
-            vec![path("Code", 18, 0), path("Code", 23, 59)]
-        );
-        assert_eq!(whole_day.len(), 4);
-    }
-
-    // 选了几天时，每一天都只要这个时段，不是从第一天的几点连到最后一天的几点。
-    #[tokio::test]
-    async fn screenshots_use_the_same_hours_on_every_day() {
-        let pool = fresh_test_pool().await;
-        for (process, offset) in [("A", -1), ("B", 0)] {
-            for h in [8, 9, 20] {
-                insert(&pool, row_at(process, at_on(day_off(offset), h, 0, 0))).await;
-            }
-        }
-
-        let filter = HistoryFilter {
-            hours: Some(hour_range((9, 0), (10, 0))),
-            ..on_days(day_off(-1), day())
-        };
-
-        assert_eq!(
-            paths(&list(&pool, &filter).await),
-            vec![path("A", 9, 0), path("B", 9, 0)]
-        );
-    }
-
-    // 应用按组 id 筛。合并成一个组的几个进程都算，各自带着自己的进程；进了组的进程，用进程名
-    // 筛不到；没进组的进程用进程名当 id。
-    #[tokio::test]
-    async fn screenshots_filter_by_apps() {
+    async fn screenshots_of_one_group_keep_their_own_process() {
         let pool = fresh_test_pool().await;
         group(
             &pool,
@@ -900,89 +728,16 @@ mod tests {
         .await;
         insert(&pool, row("Code", 9, 0)).await;
         insert(&pool, row("Code - Insiders", 9, 5)).await;
-        insert(&pool, row("mystery", 9, 10)).await;
-        insert(&pool, row("Slack", 9, 15)).await;
 
-        let vscode = list(&pool, &of_apps(&["Visual Studio Code"])).await;
-        let two = list(&pool, &of_apps(&["Visual Studio Code", "mystery"])).await;
-        let by_process = list(&pool, &of_apps(&["Code"])).await;
+        let shots = list(&pool).await;
 
+        assert!(shots.iter().all(|s| s.app_id == "Visual Studio Code"));
         assert_eq!(
-            pick(&vscode, |s| &s.app_process),
+            pick(&shots, |s| &s.app_process),
             vec![
                 (path("Code", 9, 0), "Code".to_string()),
                 (path("Code - Insiders", 9, 5), "Code - Insiders".to_string()),
             ]
-        );
-        assert_eq!(
-            paths(&two),
-            vec![
-                path("Code", 9, 0),
-                path("Code - Insiders", 9, 5),
-                path("mystery", 9, 10)
-            ]
-        );
-        assert_eq!(paths(&by_process), Vec::<String>::new());
-    }
-
-    // 分类按网站规则算过以后的分类筛，不按浏览器自己的分类；没有分类的按 other 筛得到。
-    #[tokio::test]
-    async fn screenshots_filter_by_categories_after_website_rules() {
-        let pool = fresh_test_pool().await;
-        solo(&pool, "Chrome", "browse").await;
-        rule(&pool, "bilibili.com", "video").await;
-        insert(&pool, page("Chrome", 0, "bilibili.com")).await;
-        insert(&pool, page("Chrome", 5, "github.com")).await;
-        insert(&pool, row("mystery", 9, 10)).await;
-
-        let video = list(&pool, &of_categories(&["video"])).await;
-        let browse = list(&pool, &of_categories(&["browse"])).await;
-        let other = list(&pool, &of_categories(&["other"])).await;
-        let both = list(&pool, &of_categories(&["video", "browse"])).await;
-
-        assert_eq!(paths(&video), vec![path("Chrome", 9, 0)]);
-        assert_eq!(paths(&browse), vec![path("Chrome", 9, 5)]);
-        assert_eq!(paths(&other), vec![path("mystery", 9, 10)]);
-        assert_eq!(
-            paths(&both),
-            vec![path("Chrome", 9, 0), path("Chrome", 9, 5)]
-        );
-    }
-
-    // 四个条件要同时满足。除了 09:00 那张，每张都只差一个条件：分类、应用、时段、日期。
-    #[tokio::test]
-    async fn screenshots_need_every_filter_to_match() {
-        let pool = fresh_test_pool().await;
-        solo(&pool, "Chrome", "browse").await;
-        solo(&pool, "mpv", "video").await;
-        rule(&pool, "bilibili.com", "video").await;
-        insert(&pool, page("Chrome", 0, "bilibili.com")).await;
-        insert(&pool, page("Chrome", 5, "github.com")).await;
-        insert(&pool, row("mpv", 9, 10)).await;
-        insert(&pool, page("Chrome", 30, "bilibili.com")).await;
-        insert(
-            &pool,
-            Row {
-                host: Some("bilibili.com".into()),
-                ..row_at("Chrome", at_on(day_off(-1), 9, 15, 0))
-            },
-        )
-        .await;
-
-        let filter = HistoryFilter {
-            days: Some(DayRange {
-                from: day(),
-                to: day(),
-            }),
-            hours: Some(hour_range((9, 0), (9, 30))),
-            apps: strings(&["Chrome"]),
-            categories: strings(&["video"]),
-            device_id: None,
-        };
-
-        assert_eq!(
-            paths(&list(&pool, &filter).await),
-            vec![path("Chrome", 9, 0)]
         );
     }
 

@@ -1,4 +1,5 @@
-//! The filter of the All time page: days, hours, apps, categories and device.
+//! The range of days on the All time page, and the filter for keyword search: days, hours, apps,
+//! categories and device.
 //!
 //! Entry points:
 //! - [`HistoryFilter`]: the filter, with [`DayRange`] and [`HourRange`].
@@ -14,7 +15,7 @@ use crate::error::Result;
 use crate::repo::reports::DeviceFilter;
 use crate::storage::{DbPool, SqliteResultExt};
 
-/// The selected filters for the All time page.
+/// The filter selected for keyword search on the All time page.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryFilter {
@@ -49,7 +50,7 @@ pub struct HourRange {
 
 impl HistoryFilter {
     /// Checks whether both the app and the category match the filter.
-    pub fn contains_app(&self, app_id: &str, category_id: &str) -> bool {
+    fn contains_app(&self, app_id: &str, category_id: &str) -> bool {
         let has = |ids: &[String], id: &str| ids.is_empty() || ids.iter().any(|i| i == id);
         has(&self.apps, app_id) && has(&self.categories, category_id)
     }
@@ -270,6 +271,28 @@ mod tests {
         assert!(!contains(day_off(-1), 9, 30));
         assert!(!contains(day_off(2), 9, 30));
         assert!(HistoryFilter::default().contains_time(at(day(), 3, 0).fixed_offset()));
+    }
+
+    // 到 00:00 是到这一天结束：18:00 到 00:00 包含 23:59，不包含这一天开头的 00:00；00:00 到
+    // 00:00 是全天。别的时候从不早于到，什么时间都不包含。
+    #[test]
+    fn history_filter_treats_an_end_of_midnight_as_the_end_of_the_day() {
+        let contains = |from, to, h, m| {
+            let filter = HistoryFilter {
+                hours: Some(hour_range(from, to)),
+                ..Default::default()
+            };
+            filter.contains_time(at(day(), h, m).fixed_offset())
+        };
+
+        assert!(contains((18, 0), (0, 0), 18, 0));
+        assert!(contains((18, 0), (0, 0), 23, 59));
+        assert!(!contains((18, 0), (0, 0), 17, 59));
+        assert!(!contains((18, 0), (0, 0), 0, 0));
+        assert!(contains((0, 0), (0, 0), 0, 0));
+        assert!(contains((0, 0), (0, 0), 23, 59));
+        assert!(!contains((9, 10), (9, 10), 9, 10));
+        assert!(!contains((10, 5), (9, 15), 9, 30));
     }
 
     // 按本机当前时区算：在快 3 小时的时区记的本机 22:30，写成第二天 01:30，仍算这一天的 22 点。

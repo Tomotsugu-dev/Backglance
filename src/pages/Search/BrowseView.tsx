@@ -7,7 +7,7 @@ import { EmptyHint } from "../../components/EmptyHint/EmptyHint";
 import { logError } from "../../lib/logger";
 import { useDeviceFilter } from "../../state/deviceFilter";
 import { displayAppName } from "../../utils/displayName";
-import { NO_PICKS, segmentApps, type AppOption } from "./browse";
+import { segmentApps, type AppOption } from "./browse";
 import { DayCard } from "./DayCard";
 import { AppMenu, DayNav } from "./FilterBar";
 import { stripWindow } from "./strip";
@@ -61,11 +61,11 @@ export function BrowseView({
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    const days = { from: day, to: day };
+    const device = deviceId ?? undefined;
     Promise.all([
-      api.getScreenshots({ ...NO_PICKS, days, deviceId }),
+      api.getScreenshots(day, device),
       // Without the apps the page still works, so it reads them from the screenshots instead
-      api.getAppSegments(days, deviceId ?? undefined).catch((e) => {
+      api.getAppSegments({ from: day, to: day }, device).catch((e) => {
         logError("search.segments", e);
         return null;
       }),
