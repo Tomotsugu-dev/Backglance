@@ -1348,12 +1348,9 @@ export const api = {
       marks: start === 0 ? hits.map(({ sessionId, startedAt }) => ({ sessionId, startedAt })) : [],
     };
   },
-  getScreenshots: async (filter: HistoryFilter): Promise<Screenshot[]> => {
-    // Like the app: anything but one day is a mistake in the page
-    if (!filter.days || filter.days.from !== filter.days.to) throw "expected one day";
-    const date = filter.days.from;
-    const [offset] = rangeOffsets(date, date);
-    return screenshotsOf(offset, date, filter, knownFrames());
+  getScreenshots: async (day: string, deviceId?: string): Promise<Screenshot[]> => {
+    const [offset] = rangeOffsets(day, day);
+    return screenshotsOf(offset, day, deviceId || SELF_DEVICE, knownFrames());
   },
   getAppSegments: async (days: DayRange, deviceId?: string): Promise<AppSegment[]> => {
     const offsets = rangeOffsets(days.from, days.to);

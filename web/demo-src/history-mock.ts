@@ -1,7 +1,7 @@
 // Demo data for the Search tab of the All time page: the color bar of a day and its screenshots.
 // It is built from the same day plan as the stats pages, so the bar and the charts agree.
 
-import type { AppSegment, HistoryFilter, HourRange, Screenshot } from "@app/api/hindsight";
+import type { AppSegment, HourRange, Screenshot } from "@app/api/hindsight";
 import { mockDayActsFor } from "./fixtures";
 
 /** Screenshots exist only on the device that took them. */
@@ -88,21 +88,18 @@ export function inHours(minute: number, hours: HourRange | null): boolean {
   return minute >= at(hours.from) && minute < (at(hours.to) || 1440);
 }
 
-/** The screenshots of the demo day `offset` that match `filter`, oldest first. A screenshot inside
- * a `known` frame shows that frame, the others show a sample of the app. */
+/** The screenshots of the demo day `offset` on `device`, oldest first. A screenshot inside a `known`
+ * frame shows that frame, the others show a sample of the app. */
 export function screenshotsOf(
   offset: number,
   date: string,
-  filter: HistoryFilter,
+  device: string,
   known: KnownFrame[],
 ): Screenshot[] {
-  if (filter.deviceId && filter.deviceId !== SELF_DEVICE) return [];
+  if (device !== SELF_DEVICE) return [];
   const shots: Screenshot[] = [];
-  for (const r of runsOf(offset, SELF_DEVICE)) {
-    if (filter.apps.length > 0 && !filter.apps.includes(r.process)) continue;
-    if (filter.categories.length > 0 && !filter.categories.includes(r.categoryId)) continue;
+  for (const r of runsOf(offset, device)) {
     for (const m of shotMinutes(r)) {
-      if (!inHours(m, filter.hours)) continue;
       const frame =
         known.find((k) => k.date === date && k.process === r.process && m >= k.from && m < k.to) ??
         sampleOf(r.process, m);

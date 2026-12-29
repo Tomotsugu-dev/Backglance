@@ -4,10 +4,11 @@
 //! [`crate::repo::timeline`]. A command queries one device. If all devices are selected, it
 //! queries this device.
 
+use chrono::NaiveDate;
 use tauri::State;
 
 use crate::error::{Error, Result};
-use crate::repo::history_filter::{DayRange, HistoryFilter};
+use crate::repo::history_filter::DayRange;
 use crate::repo::reports::DeviceFilter;
 use crate::repo::timeline::{self, AppSegment, Screenshot};
 use crate::storage::DbPool;
@@ -15,19 +16,15 @@ use crate::storage::DbPool;
 /// The maximum number of days in one color bar query.
 const MAX_SEGMENT_DAYS: i64 = 31;
 
-/// Returns the screenshots of one day that match `filter`, oldest first.
-///
-/// # Errors
-///
-/// Returns an error if `filter.days` is not exactly one day.
+/// Returns the screenshots of `day`, oldest first.
 #[tauri::command]
 pub async fn get_screenshots(
     pool: State<'_, DbPool>,
-    filter: HistoryFilter,
+    day: NaiveDate,
+    device_id: Option<String>,
 ) -> std::result::Result<Vec<Screenshot>, String> {
-    let day = check_days(filter.days, 1)?;
-    let device = device_to_query(filter.device_id.clone())?;
-    timeline::screenshots(&pool, &device, day, &filter)
+    let device = device_to_query(device_id)?;
+    timeline::screenshots(&pool, &device, day)
         .await
         .map_err(Into::into)
 }
@@ -43,21 +40,26 @@ pub async fn get_app_segments(
     days: DayRange,
     device_id: Option<String>,
 ) -> std::result::Result<Vec<AppSegment>, String> {
-    let days = check_days(Some(days), MAX_SEGMENT_DAYS)?;
+    check_days(days)?;
     let device = device_to_query(device_id)?;
     timeline::app_segments(&pool, &device, days)
         .await
         .map_err(Into::into)
 }
 
-/// Returns `days` if it is 1 to `max` days.
+/// Checks that `days` is 1 to [`MAX_SEGMENT_DAYS`] days.
 ///
 /// # Errors
 ///
-/// Returns an error if the number of days is out of range, or if `days` is `None` (all days).
-fn check_days(days: Option<DayRange>, max: i64) -> Result<DayRange> {
-    days.filter(|days| (1..=max).contains(&((days.to - days.from).num_days() + 1)))
-        .ok_or_else(|| Error::InvalidInputDyn(format!("the date range must be 1 to {max} days")))
+/// Returns an error if the number of days is out of range.
+fn check_days(days: DayRange) -> Result<()> {
+    let count = (days.to - days.from).num_days() + 1;
+    if !(1..=MAX_SEGMENT_DAYS).contains(&count) {
+        return Err(Error::InvalidInputDyn(format!(
+            "the date range must be 1 to {MAX_SEGMENT_DAYS} days"
+        )));
+    }
+    Ok(())
 }
 
 /// Returns the id of the device to query.
@@ -74,34 +76,25 @@ fn device_to_query(device_id: Option<String>) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::NaiveDate;
-
     use super::*;
     use crate::repo::test_util::{fresh_test_pool, TEST_SELF_ID};
 
     /// 2026 年 `from`（月, 日）到 `to`（月, 日）。
-    fn range(from: (u32, u32), to: (u32, u32)) -> Option<DayRange> {
+    fn range(from: (u32, u32), to: (u32, u32)) -> DayRange {
         let date = |(m, d)| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
-        Some(DayRange {
+        DayRange {
             from: date(from),
             to: date(to),
-        })
+        }
     }
 
-    // 截图只给一天：没选日期、两天、从比到晚都报错。
+    // 颜色条 1 到 31 天，两头都算：10 月 1 日到 31 日可以，到 11 月 1 日就超了；从比到晚也不行。
     #[test]
-    fn one_day_must_be_exactly_one_day() {
-        assert!(check_days(range((11, 25), (11, 25)), 1).is_ok());
-        assert!(check_days(range((11, 25), (11, 26)), 1).is_err());
-        assert!(check_days(range((11, 25), (11, 24)), 1).is_err());
-        assert!(check_days(None, 1).is_err());
-    }
-
-    // 颜色条最多 31 天，两头都算：10 月 1 日到 31 日可以，到 11 月 1 日就超了。
-    #[test]
-    fn color_bars_cover_at_most_31_days() {
-        assert!(check_days(range((10, 1), (10, 31)), MAX_SEGMENT_DAYS).is_ok());
-        assert!(check_days(range((10, 1), (11, 1)), MAX_SEGMENT_DAYS).is_err());
+    fn color_bars_cover_1_to_31_days() {
+        assert!(check_days(range((10, 1), (10, 1))).is_ok());
+        assert!(check_days(range((10, 1), (10, 31))).is_ok());
+        assert!(check_days(range((10, 1), (11, 1))).is_err());
+        assert!(check_days(range((10, 2), (10, 1))).is_err());
     }
 
     // 选了一台就查那一台；没选、空的 id 是「所有设备」，查本机。
