@@ -18,7 +18,7 @@ use chrono::Local;
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::repo::classification::sql::{from_stats_category_sql, matching_rule_host_sql};
+use crate::repo::classification::sql::{from_stats_category_sql, host_rule_with_sql};
 use crate::repo::history_filter::{DayRange, HistoryFilter};
 use crate::repo::reports::{parse_stored_time, split_by_date};
 use crate::storage::{DbPool, SqliteResultExt};
@@ -77,15 +77,16 @@ impl AppSegment {
     }
 }
 
-/// Returns the screenshots of `device` that match `filter`, oldest first.
+/// Returns the screenshots `device` took in `days` that match `filter`, oldest first.
 ///
 /// Ignores `filter.device_id`.
 pub async fn screenshots(
     pool: &DbPool,
     device: &str,
+    days: DayRange,
     filter: &HistoryFilter,
 ) -> Result<Vec<Screenshot>> {
-    let mut found: Vec<_> = load_screenshots_for_days(pool, device, filter.days)
+    let mut found: Vec<_> = load_screenshots_for_days(pool, device, days)
         .await?
         .into_iter()
         .filter_map(|screenshot| Some((parse_stored_time(&screenshot.captured_at)?, screenshot)))
@@ -103,40 +104,44 @@ pub async fn screenshots(
 }
 
 /// Loads the screenshots `device` took in `days`, in no particular order.
-///
-/// If `days` is `None`, returns the screenshots of all days.
 async fn load_screenshots_for_days(
     pool: &DbPool,
     device: &str,
-    days: Option<DayRange>,
+    days: DayRange,
 ) -> Result<Vec<Screenshot>> {
     let device = device.to_string();
-    let from_day = days.map(|days| days.from.to_string());
-    let to_day = days.map(|days| days.to.to_string());
+    let bounds = days.local_date_bounds();
     let screenshots = pool
         .0
         .call(move |conn| {
-            // Do not use `local_date`: it is the date in the time zone at capture, which can differ
-            // from the date in the current time zone of this device.
+            // `local_date` is indexed: narrow down to nearby days first, then filter by exact
+            // timestamp. `?1` and `?2` are shared with `host_rule_with_sql`, which uses the same
+            // range.
             let sql = format!(
-                "WITH RECURSIVE {host_rule}
+                "{host_rule}
                  SELECT a.screenshot_path, a.started_at, COALESCE(a.window_title, ''),
                         COALESCE(g.id, a.process_name), COALESCE(g.display_name, a.process_name),
                         a.process_name, COALESCE(c.id, 'other')
                  {from}
-                  WHERE a.device_id = ?1
-                    AND (?2 IS NULL OR date(a.started_at, 'localtime') BETWEEN ?2 AND ?3)
+                  WHERE a.local_date BETWEEN ?1 AND ?2
+                    AND a.device_id = ?3
+                    AND date(a.started_at, 'localtime') BETWEEN ?4 AND ?5
                     AND a.screenshot_path IS NOT NULL
                     AND a.excluded = 0
                     AND c.id IS NOT 'hidden' AND c.id IS NOT 'private'",
-                host_rule = matching_rule_host_sql(
-                    "SELECT DISTINCT url_host FROM activities WHERE url_host <> ''"
-                ),
+                host_rule = host_rule_with_sql("activities"),
                 from = from_stats_category_sql("activities"),
             );
+            let params = rusqlite::params![
+                bounds.from.to_string(),
+                bounds.to.to_string(),
+                device,
+                days.from.to_string(),
+                days.to.to_string(),
+            ];
             let mut stmt = conn.prepare(&sql).db()?;
             let screenshots = stmt
-                .query_map(rusqlite::params![device, from_day, to_day], |row| {
+                .query_map(params, |row| {
                     Ok(Screenshot {
                         screenshot_path: row.get(0)?,
                         captured_at: row.get(1)?,
@@ -200,31 +205,37 @@ async fn load_records_for_days(
     days: DayRange,
 ) -> Result<Vec<AppSegment>> {
     let device = device.to_string();
-    let from_day = days.from.to_string();
-    let to_day = days.to.to_string();
+    let bounds = days.local_date_bounds();
     let records = pool
         .0
         .call(move |conn| {
+            // Same parameter layout as `load_screenshots_for_days`.
             let sql = format!(
-                "WITH RECURSIVE {host_rule}
+                "{host_rule}
                  SELECT a.started_at, a.ended_at,
                         COALESCE(g.id, a.process_name), COALESCE(g.display_name, a.process_name),
                         a.process_name, COALESCE(c.id, 'other')
                  {from}
-                  WHERE a.device_id = ?1
-                    AND date(a.ended_at, 'localtime') >= ?2
-                    AND date(a.started_at, 'localtime') <= ?3
+                  WHERE a.local_date BETWEEN ?1 AND ?2
+                    AND a.device_id = ?3
+                    AND date(a.ended_at, 'localtime') >= ?4
+                    AND date(a.started_at, 'localtime') <= ?5
                     AND a.excluded = 0
                     AND c.id IS NOT 'hidden' AND c.id IS NOT 'private'
                   ORDER BY julianday(a.started_at)",
-                host_rule = matching_rule_host_sql(
-                    "SELECT DISTINCT url_host FROM activities WHERE url_host <> ''"
-                ),
+                host_rule = host_rule_with_sql("activities"),
                 from = from_stats_category_sql("activities"),
             );
+            let params = rusqlite::params![
+                bounds.from.to_string(),
+                bounds.to.to_string(),
+                device,
+                days.from.to_string(),
+                days.to.to_string(),
+            ];
             let mut stmt = conn.prepare(&sql).db()?;
             let records = stmt
-                .query_map(rusqlite::params![device, from_day, to_day], |row| {
+                .query_map(params, |row| {
                     Ok(AppSegment {
                         started_at: row.get(0)?,
                         ended_at: row.get(1)?,
@@ -388,9 +399,18 @@ mod tests {
             .unwrap();
     }
 
+    /// `device` 满足 `filter` 的截图。没选日期就查前后各 10 天，测试数据都在里面。
+    async fn list_on(pool: &DbPool, device: &str, filter: &HistoryFilter) -> Vec<Screenshot> {
+        let days = filter.days.unwrap_or(DayRange {
+            from: day_off(-10),
+            to: day_off(10),
+        });
+        screenshots(pool, device, days, filter).await.unwrap()
+    }
+
     /// 本机满足 `filter` 的截图。
     async fn list(pool: &DbPool, filter: &HistoryFilter) -> Vec<Screenshot> {
-        screenshots(pool, TEST_SELF_ID, filter).await.unwrap()
+        list_on(pool, TEST_SELF_ID, filter).await
     }
 
     /// 本机所有的截图。
@@ -633,9 +653,7 @@ mod tests {
         )
         .await;
 
-        let theirs = screenshots(&pool, "device-win", &HistoryFilter::default())
-            .await
-            .unwrap();
+        let theirs = list_on(&pool, "device-win", &HistoryFilter::default()).await;
 
         assert_eq!(paths(&list_all(&pool).await), vec![path("Code", 9, 5)]);
         assert_eq!(paths(&theirs), vec![path("Code.exe", 9, 6)]);
@@ -712,7 +730,7 @@ mod tests {
         );
     }
 
-    // 选日期：两头都算；只选一天时从和到相等；不选就是所有日期；从比到晚时一张也没有。
+    // 选日期：两头都算；只选一天时从和到相等；从比到晚时一张也没有。
     #[tokio::test]
     async fn screenshots_filter_by_days() {
         let pool = fresh_test_pool().await;
@@ -727,7 +745,6 @@ mod tests {
         assert_eq!(paths(&two), vec![path("B", 9, 0), path("C", 9, 0)]);
         assert_eq!(paths(&one), vec![path("C", 9, 0)]);
         assert_eq!(paths(&reversed), Vec::<String>::new());
-        assert_eq!(list_all(&pool).await.len(), 4);
     }
 
     // 统计页会把前一天跨过午夜的一行算进今天，截图不跟：截图在这一行开始时拍，属于前一天。
@@ -1184,6 +1201,35 @@ mod tests {
             spans(&bar(&pool, day_off(1), day_off(1)).await),
             vec!["Code 11-26 00:00 ~ 11-26 00:30"]
         );
+    }
+
+    // 哪一天只看时刻，不看库里的 `local_date`，网站规则照样算：
+    // - 前一天开始、跨过午夜的一条，库里的日期又比那天早两天；
+    // - 这一天的一条，库里的日期晚两天。
+    #[tokio::test]
+    async fn segments_ignore_the_stored_date() {
+        let pool = fresh_test_pool().await;
+        solo(&pool, "Chrome", "browse").await;
+        rule(&pool, "bilibili.com", "video").await;
+        let stored = |offset: i64, r: Row| Row {
+            local_date: day_off(offset).to_string(),
+            host: Some("bilibili.com".into()),
+            ..r
+        };
+        let night = at_on(day_off(-1), 23, 30, 0);
+        insert(&pool, stored(-3, used("Chrome", night, at(0, 30)))).await;
+        insert(&pool, stored(2, used("Chrome", at(9, 0), at(9, 10)))).await;
+
+        let today = bar(&pool, day(), day()).await;
+
+        assert_eq!(
+            spans(&today),
+            vec![
+                "Chrome 11-25 00:00 ~ 11-25 00:30",
+                "Chrome 11-25 09:00 ~ 11-25 09:10"
+            ]
+        );
+        assert!(today.iter().all(|s| s.category_id == "video"));
     }
 
     // 按时刻排，不按写进库的顺序，也不按库里的字符串：09:00 那条是在快 3 小时的时区记的，库里

@@ -25,9 +25,9 @@ pub async fn get_screenshots(
     pool: State<'_, DbPool>,
     filter: HistoryFilter,
 ) -> std::result::Result<Vec<Screenshot>, String> {
-    check_days(filter.days, 1)?;
+    let day = check_days(filter.days, 1)?;
     let device = device_to_query(filter.device_id.clone())?;
-    timeline::screenshots(&pool, &device, &filter)
+    timeline::screenshots(&pool, &device, day, &filter)
         .await
         .map_err(Into::into)
 }
@@ -43,26 +43,21 @@ pub async fn get_app_segments(
     days: DayRange,
     device_id: Option<String>,
 ) -> std::result::Result<Vec<AppSegment>, String> {
-    check_days(Some(days), MAX_SEGMENT_DAYS)?;
+    let days = check_days(Some(days), MAX_SEGMENT_DAYS)?;
     let device = device_to_query(device_id)?;
     timeline::app_segments(&pool, &device, days)
         .await
         .map_err(Into::into)
 }
 
-/// Checks that `days` is 1 to `max` days.
+/// Returns `days` if it is 1 to `max` days.
 ///
 /// # Errors
 ///
 /// Returns an error if the number of days is out of range, or if `days` is `None` (all days).
-fn check_days(days: Option<DayRange>, max: i64) -> Result<()> {
-    let count = days.map(|days| (days.to - days.from).num_days() + 1);
-    match count {
-        Some(count) if (1..=max).contains(&count) => Ok(()),
-        _ => Err(Error::InvalidInputDyn(format!(
-            "the date range must be 1 to {max} days"
-        ))),
-    }
+fn check_days(days: Option<DayRange>, max: i64) -> Result<DayRange> {
+    days.filter(|days| (1..=max).contains(&((days.to - days.from).num_days() + 1)))
+        .ok_or_else(|| Error::InvalidInputDyn(format!("the date range must be 1 to {max} days")))
 }
 
 /// Returns the id of the device to query.
