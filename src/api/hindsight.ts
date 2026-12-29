@@ -1124,6 +1124,10 @@ export const api = {
    *  进度同 ENGINE_DOWNLOAD_EVENT，stage="runtime"。macOS 走系统 Vision 用不到。 */
   downloadOcrRuntime: (force = false) => invoke<void>("download_ocr_runtime", { force }),
   deleteOcrRuntime: () => invoke<void>("delete_ocr_runtime"),
+  /** 文字识别还缺的文件的下载地址（组件的包和模型），已按「下载源」换好；空数组 = 不缺。 */
+  missingOcrFiles: () => invoke<string[]>("missing_ocr_files"),
+  /** 从用户下载好的文件里找出缺的那些，装好。还有缺的就报 [OCR_FILES_MISSING]。 */
+  importOcrFiles: (paths: string[]) => invoke<void>("import_ocr_files", { paths }),
   openEngineDir: () => invoke<void>("open_engine_dir"),
   /** 依次测试日报、周报、聊天三条当前配置的模型连接（本地测完自动停引擎释放显存）。 */
   testAiConnections: () => invoke<TaskConnectionTest[]>("test_ai_connections"),

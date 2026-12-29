@@ -992,6 +992,8 @@ export const api = {
     // demo 里 runtime 视作已装,直接返回
   },
   deleteOcrRuntime: async (): Promise<void> => {},
+  missingOcrFiles: async (): Promise<string[]> => [],
+  importOcrFiles: async (_paths: string[]): Promise<void> => {},
   openEngineDir: async (): Promise<void> => {},
   testAiConnections: async (): Promise<TaskConnectionTest[]> => [
     {

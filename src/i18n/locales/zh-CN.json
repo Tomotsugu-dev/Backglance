@@ -217,7 +217,14 @@
       },
       "ocr": {
         "more": "文字识别组件的更多操作",
-        "uninstall": "卸载文字识别组件"
+        "uninstall": "卸载文字识别组件",
+        "otherWays": "其他安装方式",
+        "import": "从文件导入",
+        "importTitle": "从文件导入文字识别组件",
+        "importDesc": "先用浏览器下载下面的文件，再一次全部选上。文件改过名也能认出来。",
+        "importPick": "选择文件",
+        "importTextHint": ".txt 文件会直接显示在浏览器里，要按 Ctrl+S 保存。",
+        "filesMissing": "有的文件没选上、没下载完整，或者内容不对。上面是还缺的文件，其中的 .nupkg 要一起选。"
       },
       "source": {
         "customDesc": "从你填的地址下载。"

@@ -4,6 +4,7 @@
 //! 命令本身在下载完成（或失败）后才 resolve。
 //! 整目录覆盖删除前都会主动 stop 引擎，避免 Windows 锁文件。
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -11,7 +12,9 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::ai::binary::{self, DownloadPhase};
 use crate::ai::engine::EngineSupervisor;
+use crate::ai::ocr::OcrEngine;
 use crate::ai::{ocr_supervisor, onnx_runtime};
+use crate::memory::digest;
 
 /// 进度事件 payload。前端 listen 这条事件名拿到。
 #[derive(Debug, Clone, Serialize)]
@@ -85,11 +88,7 @@ pub async fn download_ocr_runtime(
     let force = force.unwrap_or(false);
     // Windows 上 installed 已含 DirectML.dll 检查:旧 CPU 构建即使版本号
     // 相同也判未装,迁移场景必然走到下载。
-    let runtime_ok = !force
-        && onnx_runtime::status()
-            .map(|s| s.installed && s.installed_version.as_deref() == Some(s.current_pin.as_str()))
-            .unwrap_or(false);
-    if runtime_ok {
+    if !force && onnx_runtime::is_current() {
         log::info!("onnxruntime 已是 PIN 版本,跳过下载");
         return Ok(());
     }
@@ -97,13 +96,58 @@ pub async fn download_ocr_runtime(
         .await
         .map_err(String::from)?;
     let app_for_runtime = app.clone();
-    // 识别进程加载着旧文件，Windows 上不停掉它就换不了
-    let _stopped = ocr_supervisor::global().stop_worker().await;
-    onnx_runtime::download(&cfg.download_sources, move |phase, downloaded, total| {
-        emit_progress(&app_for_runtime, phase, downloaded, total, "runtime");
-    })
+    onnx_runtime::download(
+        &cfg.download_sources,
+        ocr_supervisor::global().stop_worker(),
+        move |phase, downloaded, total| {
+            emit_progress(&app_for_runtime, phase, downloaded, total, "runtime");
+        },
+    )
     .await
     .map_err(Into::into)
+}
+
+/// 用文字识别还缺的文件的下载地址,已按「下载源」设置换好:先是组件的 NuGet 包,再是模型。
+///
+/// 用户照着在浏览器里下载,再用 [`import_ocr_files`] 导入。空列表 = 不缺。
+#[tauri::command]
+pub async fn missing_ocr_files(
+    pool: State<'_, crate::storage::DbPool>,
+) -> Result<Vec<String>, String> {
+    if !OcrEngine::needs_models() {
+        return Ok(Vec::new());
+    }
+    let mut urls = Vec::new();
+    if !onnx_runtime::is_current() {
+        urls.extend(onnx_runtime::packages());
+    }
+    urls.extend(digest::missing_models());
+
+    let cfg = crate::repo::settings::load(&pool)
+        .await
+        .map_err(String::from)?;
+    urls.into_iter()
+        .map(|url| cfg.download_sources.url(url).map_err(String::from))
+        .collect()
+}
+
+/// 从用户选的文件里找出 [`missing_ocr_files`] 列的那些,装好。`paths` 是绝对路径。
+///
+/// 按内容认文件,不看文件名。组件的包要一次选齐才装;模型找到几个装几个。
+/// 还有缺的就返回 `[OCR_FILES_MISSING]`。
+#[tauri::command]
+pub async fn import_ocr_files(paths: Vec<PathBuf>) -> Result<(), String> {
+    if !OcrEngine::needs_models() {
+        return Ok(());
+    }
+    let runtime = if onnx_runtime::is_current() {
+        Ok(())
+    } else {
+        onnx_runtime::import(&paths, ocr_supervisor::global().stop_worker()).await
+    };
+    // 组件没选齐时，选中的模型也先装好
+    let models = digest::import_models(&paths).await;
+    runtime.and(models).map_err(String::from)
 }
 
 /// 删除文字识别(OCR)组件。先停掉识别进程:Windows 不让删正在被加载的 dll。

@@ -428,6 +428,8 @@ pub fn run() {
             commands::ai_binary::download_binary,
             commands::ai_binary::delete_binary,
             commands::ai_binary::download_ocr_runtime,
+            commands::ai_binary::missing_ocr_files,
+            commands::ai_binary::import_ocr_files,
             commands::ai_binary::delete_ocr_runtime,
             commands::ai_binary::open_engine_dir,
             // --- ai: 模型管理 ---

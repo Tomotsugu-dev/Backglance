@@ -6,6 +6,7 @@
 //! 当前形态:进程内任务(由命令/定时触发)。独立子进程化(`--digest-worker`)时
 //! 把 [`RUNNING`] 换成文件锁即可,消化逻辑本身不变。
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -13,6 +14,8 @@ use super::frames::{self, PendingFrame};
 use super::sessions::Folder;
 use super::MemoryDb;
 use crate::ai::ocr::OcrEngine;
+use crate::ai::ocr_model::{ModelFile, CURRENT};
+use crate::download::{self, Part};
 use crate::error::{Error, Result};
 use crate::storage::{DbPool, SqliteResultExt};
 
@@ -220,20 +223,63 @@ pub async fn ensure_models(sources: &crate::ai::download_sources::DownloadSource
     if !OcrEngine::needs_models() {
         return Ok(());
     }
-    let model = crate::ai::ocr_model::CURRENT;
-    let mapped: Vec<(&str, String)> = [
-        ("det.onnx", model.det_url),
-        ("rec.onnx", model.rec_url),
-        ("dict.txt", model.dict_url),
-    ]
-    .iter()
-    .map(|(name, url)| Ok((*name, sources.url(url)?)))
-    .collect::<Result<_>>()?;
+    let mapped: Vec<(&str, String)> = CURRENT
+        .files
+        .iter()
+        .map(|f| Ok((f.name, sources.url(f.url)?)))
+        .collect::<Result<_>>()?;
     let urls: Vec<(&str, &str)> = mapped
         .iter()
         .map(|(name, url)| (*name, url.as_str()))
         .collect();
-    install_model(&crate::ai::ocr_model::ocr_root(), model, &urls).await
+    install_model(&crate::ai::ocr_model::ocr_root(), CURRENT, &urls).await
+}
+
+/// 当前模型还缺的文件的官方下载地址。
+pub fn missing_models() -> Vec<&'static str> {
+    missing_files(&CURRENT.dir(), &CURRENT.files)
+        .iter()
+        .map(|f| f.url)
+        .collect()
+}
+
+/// 从用户自己下载好的 `paths` 里找出当前模型缺的文件,装好。
+///
+/// 找到几个装几个。还有缺的就返回 [`Error::OcrFilesMissing`]。
+pub async fn import_models(paths: &[PathBuf]) -> Result<()> {
+    import_missing(&CURRENT.dir(), &CURRENT.files, paths).await
+}
+
+/// `files` 里还没装进 `dir` 的。大小不对的是坏文件,也算没装,导入时换成好的。
+fn missing_files<'a>(dir: &Path, files: &'a [ModelFile]) -> Vec<&'a ModelFile> {
+    let installed = |f: &ModelFile| {
+        std::fs::metadata(dir.join(f.name)).is_ok_and(|on_disk| on_disk.len() == f.size)
+    };
+    files.iter().filter(|f| !installed(f)).collect()
+}
+
+async fn import_missing(dir: &Path, files: &[ModelFile], paths: &[PathBuf]) -> Result<()> {
+    tokio::fs::create_dir_all(dir).await?;
+    let mut missing = Vec::new();
+    for f in missing_files(dir, files) {
+        let whole = Part::Range {
+            offset: 0,
+            len: f.size,
+        };
+        let Some(bytes) = download::find_in_files(paths, whole, f.sha256).await? else {
+            missing.push(f.url.to_string());
+            continue;
+        };
+        // 不和下载共用 .downloading:后台可能正在下载同一个文件
+        let temp = dir.join(format!("{}.importing", f.name));
+        tokio::fs::write(&temp, &bytes).await?;
+        tokio::fs::rename(&temp, dir.join(f.name)).await?;
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::OcrFilesMissing(missing))
+    }
 }
 
 /// 把 `model` 的三个文件装进 `root/<model.folder>/`,装齐后删掉 `root` 这一层 v5 的三个文件。
@@ -602,7 +648,7 @@ mod tests {
     use rusqlite::params;
 
     use super::*;
-    use crate::ai::ocr_model::{CURRENT, PP_OCRV6_SMALL};
+    use crate::ai::ocr_model::PP_OCRV6_SMALL;
 
     // ───────────────────────── 测试基建 ─────────────────────────
 
@@ -1589,6 +1635,133 @@ mod tests {
                 std::fs::read(root.join(f)).unwrap(),
                 b"v5",
                 "v5 的 {f} 应原样保留"
+            );
+        }
+    }
+
+    // ───────────────────── 从本地文件导入模型(#470) ─────────────────────
+
+    /// 用户在 `dir` 里下载好的三个文件。两个模型在网上都叫 inference.onnx,第二个被浏览器改了名。
+    /// 两个模型一样大,只比大小分不出来。返回它们的路径,和对应的清单。
+    fn downloaded_models(dir: &std::path::Path) -> (Vec<PathBuf>, [ModelFile; 3]) {
+        use sha2::{Digest, Sha256};
+        let file = |name, url, saved_as: &str, bytes: &[u8]| {
+            let path = dir.join(saved_as);
+            std::fs::write(&path, bytes).unwrap();
+            let model = ModelFile {
+                name,
+                url,
+                size: bytes.len() as u64,
+                sha256: Box::leak(format!("{:x}", Sha256::digest(bytes)).into_boxed_str()),
+            };
+            (path, model)
+        };
+        let (rec_path, rec) = file("rec.onnx", "https://x/rec", "inference.onnx", b"rec model");
+        let (det_path, det) = file(
+            "det.onnx",
+            "https://x/det",
+            "inference (1).onnx",
+            b"det model",
+        );
+        let (dict_path, dict) = file("dict.txt", "https://x/dict", "dict.txt", b"a\nb\n");
+        (vec![rec_path, det_path, dict_path], [det, rec, dict])
+    }
+
+    fn urls_of(files: &[&ModelFile]) -> Vec<&'static str> {
+        files.iter().map(|f| f.url).collect()
+    }
+
+    /// 两个模型按内容认:文件名一样、选的顺序不同,也不会装反。
+    #[tokio::test]
+    async fn import_tells_the_models_apart_by_content() {
+        let (downloads, dir) = (scratch_dir("import-src"), scratch_dir("import"));
+        let (paths, files) = downloaded_models(&downloads);
+
+        import_missing(&dir, &files, &paths).await.unwrap();
+
+        assert_eq!(std::fs::read(dir.join("det.onnx")).unwrap(), b"det model");
+        assert_eq!(std::fs::read(dir.join("rec.onnx")).unwrap(), b"rec model");
+        assert_eq!(std::fs::read(dir.join("dict.txt")).unwrap(), b"a\nb\n");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "不留临时文件");
+        assert!(missing_files(&dir, &files).is_empty());
+    }
+
+    /// 只选了一部分:选中的装好,报错只说还缺的。下次补上缺的就齐了。
+    #[tokio::test]
+    async fn import_keeps_what_it_found_and_names_the_rest() {
+        let (downloads, dir) = (scratch_dir("import-part-src"), scratch_dir("import-part"));
+        let (paths, files) = downloaded_models(&downloads);
+
+        let err = import_missing(&dir, &files, &paths[..1]).await.unwrap_err();
+
+        assert!(
+            matches!(&err, Error::OcrFilesMissing(urls) if *urls == ["https://x/det", "https://x/dict"]),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(dir.join("rec.onnx")).unwrap(), b"rec model");
+        assert_eq!(
+            urls_of(&missing_files(&dir, &files)),
+            ["https://x/det", "https://x/dict"]
+        );
+
+        import_missing(&dir, &files, &paths[1..]).await.unwrap();
+        assert!(missing_files(&dir, &files).is_empty());
+    }
+
+    /// 已经装好的文件不动,也不用再选。
+    #[tokio::test]
+    async fn import_leaves_installed_models_alone() {
+        let (downloads, dir) = (scratch_dir("import-have-src"), scratch_dir("import-have"));
+        let (paths, files) = downloaded_models(&downloads);
+        std::fs::write(dir.join("rec.onnx"), b"installed").unwrap();
+
+        import_missing(&dir, &files, &paths[1..]).await.unwrap();
+
+        assert_eq!(std::fs::read(dir.join("rec.onnx")).unwrap(), b"installed");
+    }
+
+    /// 只剩半截的模型算缺,导入能换成好的。
+    #[tokio::test]
+    async fn import_replaces_a_damaged_model() {
+        let (downloads, dir) = (scratch_dir("import-bad-src"), scratch_dir("import-bad"));
+        let (paths, files) = downloaded_models(&downloads);
+        import_missing(&dir, &files, &paths).await.unwrap();
+        std::fs::write(dir.join("rec.onnx"), b"rec").unwrap();
+
+        assert_eq!(urls_of(&missing_files(&dir, &files)), ["https://x/rec"]);
+        import_missing(&dir, &files, &paths).await.unwrap();
+
+        assert_eq!(std::fs::read(dir.join("rec.onnx")).unwrap(), b"rec model");
+    }
+
+    /// 清单里的大小、sha256 和官方地址上的文件一致。换模型时手动跑,要联网:
+    /// `cargo test --lib the_model_list_matches_the_files_online -- --ignored`
+    #[tokio::test]
+    #[ignore = "要联网下载约 31 MB,换模型时手动跑"]
+    async fn the_model_list_matches_the_files_online() {
+        use sha2::{Digest, Sha256};
+        for f in &CURRENT.files {
+            let bytes = reqwest::get(f.url).await.unwrap().bytes().await.unwrap();
+            assert_eq!(bytes.len() as u64, f.size, "{}", f.name);
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                f.sha256,
+                "{}",
+                f.name
+            );
+        }
+    }
+
+    /// 地址要固定在一个 commit 上:指向分支的话,上游换了文件,sha256 就对不上,导入会一直失败。
+    #[test]
+    fn model_addresses_are_pinned_to_a_commit() {
+        for f in &CURRENT.files {
+            assert!(
+                f.url
+                    .split('/')
+                    .any(|part| part.len() == 40 && part.chars().all(|c| c.is_ascii_hexdigit())),
+                "{}",
+                f.url
             );
         }
     }

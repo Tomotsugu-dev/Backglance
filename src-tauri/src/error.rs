@@ -245,6 +245,11 @@ pub enum Error {
         received: String,
     },
 
+    /// 从本地导入 OCR 时，用户选的文件里没有这几个，里面是它们的官方下载地址。
+    /// 没选、没下载完、内容不对，都算没有。
+    #[error("[OCR_FILES_MISSING] not found in the picked files: {}", .0.join(", "))]
+    OcrFilesMissing(Vec<String>),
+
     // ───────────── Plugins ─────────────
     /// manifest.json is not valid JSON or breaks a rule.
     #[error("plugin manifest: {0}")]
