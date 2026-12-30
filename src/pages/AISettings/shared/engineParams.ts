@@ -131,7 +131,7 @@ export interface RecommendedEngineParams {
   batchSize: number | null;
   parallelSlots: number;
   ctxSize: number | null;
-  /** UI 文案分支：noGpu = 没显存 / Mac Intel；tightFit = 显存装不下；computed = 正常算出来。 */
+  /** UI 文案分支：noGpu = 没显存；tightFit = 显存装不下；computed = 正常算出来。 */
   rationale: "noGpu" | "tightFit" | "computed";
 }
 
@@ -157,11 +157,7 @@ export function recommendEngineParams(
   const m = modelName.match(/(\d+(?:\.\d+)?)\s*B/i);
   const params = m ? parseFloat(m[1]) : 4;
 
-  const cpuOnly =
-    !systemVram ||
-    platformId === "win-cpu-x64" ||
-    platformId === "ubuntu-x64" ||
-    platformId === "macos-x64";
+  const cpuOnly = !systemVram || platformId === "win-cpu-x64" || platformId === "ubuntu-x64";
   if (cpuOnly) {
     return {
       batchSize: null,
@@ -258,8 +254,6 @@ export function humanAccelLabel(platformId: string, t: (key: string) => string):
       return t("aiSettings.engine.accel.winCpu");
     case "macos-arm64":
       return t("aiSettings.engine.accel.macArm");
-    case "macos-x64":
-      return t("aiSettings.engine.accel.macIntel");
     case "ubuntu-x64":
       return t("aiSettings.engine.accel.linuxCpu");
     default:

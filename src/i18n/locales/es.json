@@ -1375,7 +1375,6 @@
         "cuda13": "CUDA 13.1",
         "winCpu": "Modo CPU",
         "macArm": "Apple Silicon · Metal",
-        "macIntel": "Mac Intel",
         "linuxCpu": "Linux CPU"
       },
       "noCuda": {

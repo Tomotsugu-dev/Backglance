@@ -240,17 +240,6 @@ const MACOS_ARM64: &[Artifact] = &[
     },
 ];
 
-const MACOS_X64: &[Artifact] = &[
-    // runtimes/osx-x64/native/libonnxruntime.dylib
-    Artifact {
-        package: ORT_PACKAGE,
-        offset: 96_657_506,
-        packed_size: 10_890_575,
-        sha256: "3301f125246da6042c633a478b05e1399255fff3222bb8b56ea0c88f04f517f3",
-        dest: "libonnxruntime.dylib",
-    },
-];
-
 /// 平台要装的文件。
 fn artifacts(p: Platform) -> &'static [Artifact] {
     match p {
@@ -259,7 +248,6 @@ fn artifacts(p: Platform) -> &'static [Artifact] {
         }
         Platform::LinuxX64Cpu => LINUX_X64,
         Platform::MacOSArm64Metal => MACOS_ARM64,
-        Platform::MacOSX64 => MACOS_X64,
     }
 }
 
@@ -416,13 +404,12 @@ mod tests {
     use super::*;
     use crate::download::fake::{FakeServer, RangeSupport};
 
-    const ALL_PLATFORMS: [Platform; 6] = [
+    const ALL_PLATFORMS: [Platform; 5] = [
         Platform::WindowsX64Cpu,
         Platform::WindowsX64Cuda12,
         Platform::WindowsX64Cuda13,
         Platform::LinuxX64Cpu,
         Platform::MacOSArm64Metal,
-        Platform::MacOSX64,
     ];
 
     /// 一个测试一个空文件夹，测完删掉。

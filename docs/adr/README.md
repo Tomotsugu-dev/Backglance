@@ -34,3 +34,4 @@ Each ADR records one decision: the problem, what we chose, and why. Start a new 
 | [0025](0025-site-rules-per-browser.md) | Per-browser website rules: browser overrides take precedence over global rules | 🟢 | ✅ | [中文](zh/0025-site-rules-per-browser.md) |
 | [0026](0026-webdav-pull-progress.md) | WebDAV uses push counts, not time, to know which files it has pulled | 🟢 | ✅ | [中文](zh/0026-webdav-pull-progress.md) |
 | [0027](0027-webdav-deleted-manifest.md) | When its manifest on WebDAV is gone, a device uploads everything again | 🟢 | ✅ | [中文](zh/0027-webdav-deleted-manifest.md) |
+| [0028](0028-drop-intel-mac.md) | Stop supporting Intel Macs | 🟢 | ✅ | [中文](zh/0028-drop-intel-mac.md) |

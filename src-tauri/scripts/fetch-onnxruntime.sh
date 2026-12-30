@@ -22,7 +22,6 @@ case "$OS" in
     Darwin)
         case "$ARCH" in
             arm64) ASSET="onnxruntime-osx-arm64-$VERSION.tgz" ;;
-            x86_64) ASSET="onnxruntime-osx-x86_64-$VERSION.tgz" ;;
             *) echo "unsupported macOS arch: $ARCH" >&2; exit 1 ;;
         esac
         LIB_NAME_GLOB='libonnxruntime.*.dylib'

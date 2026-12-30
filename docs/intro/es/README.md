@@ -117,7 +117,7 @@ Descarga `Backglance_x.y.z_x64-setup.exe` y haz doble clic para instalarlo.
 
 ### macOS
 
-Descarga `Backglance_x.y.z_universal.dmg`, haz doble clic para montar la imagen y arrastra Backglance a la carpeta Aplicaciones.
+Descarga `Backglance_x.y.z_aarch64.dmg`, haz doble clic para montar la imagen y arrastra Backglance a la carpeta Aplicaciones. Necesita un Mac con chip de Apple. La última versión para Mac con Intel es la 0.15.1.
 
 ### Linux
 
