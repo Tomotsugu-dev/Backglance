@@ -1625,12 +1625,12 @@
         "choosePrompt": "选一个云服务，在多台设备间同步活动数据。截图不上传。"
       },
       "stats": {
-        "pending": "待发送 {{count}}",
+        "pending_other": "待发送 {{count}} 个文件",
         "synced": "已同步 · {{when}}",
         "waitingFirst": "等待首次同步",
-        "deadLetter": "· {{count}} 条失败",
+        "deadLetter_other": "· {{count}} 个文件失败",
         "paused": "已暂停",
-        "pausedPending": "已暂停 · 待发送 {{count}}"
+        "pausedPending_other": "已暂停 · 待发送 {{count}} 个文件"
       },
       "editCreds": "改凭证",
       "actions": {

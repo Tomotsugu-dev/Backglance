@@ -1631,12 +1631,15 @@
         "choosePrompt": "Choose a cloud service to sync activity data across devices. Screenshots are never uploaded."
       },
       "stats": {
-        "pending": "{{count}} pending",
+        "pending_one": "{{count}} file pending",
+        "pending_other": "{{count}} files pending",
         "synced": "Synced · {{when}}",
         "waitingFirst": "Waiting for first sync",
-        "deadLetter": "· {{count}} failed",
+        "deadLetter_one": "· {{count}} file failed",
+        "deadLetter_other": "· {{count}} files failed",
         "paused": "Paused",
-        "pausedPending": "Paused · {{count}} pending"
+        "pausedPending_one": "Paused · {{count}} file pending",
+        "pausedPending_other": "Paused · {{count}} files pending"
       },
       "editCreds": "Edit credentials",
       "actions": {

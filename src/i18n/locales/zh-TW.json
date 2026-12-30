@@ -1625,12 +1625,12 @@
         "choosePrompt": "選一個雲端服務，在多台裝置間同步活動資料。截圖不上傳。"
       },
       "stats": {
-        "pending": "待發送 {{count}}",
+        "pending_other": "待發送 {{count}} 個檔案",
         "synced": "已同步 · {{when}}",
         "waitingFirst": "等待首次同步",
-        "deadLetter": "· {{count}} 條失敗",
+        "deadLetter_other": "· {{count}} 個檔案失敗",
         "paused": "已暫停",
-        "pausedPending": "已暫停 · 待發送 {{count}}"
+        "pausedPending_other": "已暫停 · 待發送 {{count}} 個檔案"
       },
       "editCreds": "改憑證",
       "actions": {
