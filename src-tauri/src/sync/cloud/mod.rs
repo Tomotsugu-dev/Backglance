@@ -3,6 +3,8 @@
 //! needs, and every backend must give them the same meaning.
 
 pub mod drive;
+#[cfg(test)]
+mod test_util;
 pub mod webdav;
 
 use std::time::Duration;

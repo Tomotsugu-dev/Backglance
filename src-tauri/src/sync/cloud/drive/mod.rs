@@ -615,13 +615,9 @@ async fn http_err(stage: &'static str, resp: reqwest::Response) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
     use super::*;
     use crate::repo::test_util::fresh_test_pool;
+    use crate::sync::cloud::test_util::{run_in_own_process, FakeProxy};
 
     fn oauth(operation: &'static str, status: u16) -> Error {
         Error::OAuthHttp {
@@ -734,67 +730,26 @@ mod tests {
     /// 所以放到单独的子进程里跑。
     #[test]
     fn drive_follows_a_proxy_change() {
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        child.args([
-            "--exact",
-            "--ignored",
-            "sync::cloud::drive::tests::proxy_change_in_its_own_process",
-        ]);
-        for name in ["ALL_PROXY", "HTTPS_PROXY", "NO_PROXY"] {
-            child.env_remove(name).env_remove(name.to_lowercase());
-        }
-        let output = child.output().unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{stdout}"
-        );
+        run_in_own_process("sync::cloud::drive::tests::proxy_change_in_its_own_process");
     }
 
-    /// 两个假代理都在本机，对每个连接回 502，所以请求到不了 Google。
     #[tokio::test]
     #[ignore = "由 drive_follows_a_proxy_change 在子进程里跑"]
     async fn proxy_change_in_its_own_process() {
-        let (old_proxy, old_hits) = fake_proxy().await;
-        let (new_proxy, new_hits) = fake_proxy().await;
-        let hits = || {
-            (
-                old_hits.load(Ordering::SeqCst),
-                new_hits.load(Ordering::SeqCst),
-            )
-        };
-        std::env::set_var("HTTPS_PROXY", &old_proxy);
+        let old_proxy = FakeProxy::start("www.googleapis.com").await;
+        let new_proxy = FakeProxy::start("www.googleapis.com").await;
+        let hits = || (old_proxy.hits(), new_proxy.hits());
+        std::env::set_var("HTTPS_PROXY", &old_proxy.url);
         let server = DriveClient::new(fresh_test_pool().await).server;
 
         assert!(server.download("token", "id").await.is_err());
         assert_eq!(hits(), (1, 0));
 
-        std::env::set_var("HTTPS_PROXY", &new_proxy);
+        std::env::set_var("HTTPS_PROXY", &new_proxy.url);
         assert!(server.list("token", "").await.is_err());
         assert!(server.download("token", "id").await.is_err());
         assert!(server.upsert_by_name("token", "name", b"").await.is_err());
         assert!(server.delete("token", "id").await.is_err());
         assert_eq!(hits(), (1, 4), "（旧代理，新代理）收到的连接数");
-    }
-
-    /// 返回代理的地址，和它收到的、要连 Google 的连接数。
-    async fn fake_proxy() -> (String, Arc<AtomicUsize>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let hits = Arc::new(AtomicUsize::new(0));
-        let counter = hits.clone();
-        tokio::spawn(async move {
-            loop {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut request = [0; 1024];
-                let len = stream.read(&mut request).await.unwrap();
-                if request[..len].starts_with(b"CONNECT www.googleapis.com:443") {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                }
-                let reply = b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n";
-                stream.write_all(reply).await.unwrap();
-            }
-        });
-        (url, hits)
     }
 }
