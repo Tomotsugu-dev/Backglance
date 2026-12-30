@@ -99,7 +99,7 @@ outbox 里一个文件只有一行。同一个文件又有改动时，`enqueue` 
 | 失败原因 | 本轮怎么做 |
 |---|---|
 | 生成内容或加密失败 | 继续处理下一个文件 |
-| 上传失败，错误类型是 `Transient` | 继续处理下一个文件 |
+| 上传失败，错误类型是 `Transient` | 继续处理下一个文件；连着 3 个文件都这样失败就停下，剩下的文件留在 outbox 里 |
 | 上传失败，错误类型是 `ServerBusy`、`OutOfSpace`、`AccountExpired` 或 `CredentialInvalid` | 停下，剩下的文件留在 outbox 里 |
 
 ### 什么时候重试

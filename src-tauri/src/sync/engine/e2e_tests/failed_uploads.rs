@@ -1,5 +1,6 @@
 //! 上传失败以后：哪些行留在 outbox，什么时候重试，设备页上显示什么。
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use chrono::{Duration, Local};
@@ -226,6 +227,96 @@ async fn webdav_a_busy_server_ends_the_round() {
     dav.fail_gets_under(None).await;
     b.engine.sync_now().await.unwrap();
     assert_eq!(count_for_device(&b, "device-a").await, 2);
+}
+
+/// 每天的文件失败过几次，日期早的在前。
+async fn attempts_by_day(pool: &DbPool) -> Vec<i64> {
+    pool.0
+        .call(|conn| {
+            conn.prepare(
+                "SELECT attempts FROM sync_outbox ORDER BY json_extract(payload, '$.localDate')",
+            )
+            .db()?
+            .query_map([], |r| r.get(0))
+            .db()?
+            .collect::<rusqlite::Result<_>>()
+            .db()
+        })
+        .await
+        .unwrap()
+}
+
+/// 服务器拒绝每个文件（坚果云流量用完回 403、服务器出错回 500）：连着 3 个文件传不上去，
+/// 这一轮就停下，后面的文件不试、不算失败。服务器好了，下一轮先传它们。
+#[tokio::test]
+async fn three_failed_uploads_in_a_row_end_the_round() {
+    for (status, body) in [
+        (403, "<s:exception>TrafficRateExhausted</s:exception>"),
+        (500, ""),
+    ] {
+        let dav = Arc::new(FakeDav::new());
+        let a = make_webdav_device("device-a", dav.clone()).await;
+        publish_version_file(&a).await;
+        let days: Vec<_> = (0..5)
+            .rev()
+            .map(|n| Local::now() - Duration::days(n))
+            .collect();
+        for day in &days {
+            insert_sealed(&a, "Code", *day, 30).await;
+        }
+
+        dav.fail_puts(Some((status, body))).await;
+        let from = dav.calls().await.len();
+        a.engine.sync_now().await.expect_err("传不上去，这一轮报错");
+        let tried: BTreeSet<String> = dav.calls().await[from..]
+            .iter()
+            .filter_map(|c| match c {
+                Call::Put(path) => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tried.len(), 3, "{status}：{tried:?}");
+        assert_eq!(attempts_by_day(&a.pool).await, [1, 1, 1, 0, 0], "{status}");
+
+        dav.fail_puts(None).await;
+        a.engine.sync_now().await.unwrap();
+        for day in &days[3..] {
+            assert!(dav.file(&webdav_day_file("device-a", *day)).await.is_some());
+        }
+    }
+}
+
+/// 几个文件自己传不上去，别的能传：中间成功一个就重新数，这一轮把每个文件都试一遍。
+#[tokio::test]
+async fn a_successful_upload_restarts_the_failure_count() {
+    let dav = Arc::new(FakeDav::new());
+    let a = make_webdav_device("device-a", dav.clone()).await;
+    publish_version_file(&a).await;
+    let days: Vec<_> = (0..6)
+        .rev()
+        .map(|n| Local::now() - Duration::days(n))
+        .collect();
+    for day in &days {
+        insert_sealed(&a, "Code", *day, 30).await;
+    }
+
+    // 第 3 天和第 6 天能传，其余 4 天传不上去
+    let refused: Vec<String> = [0, 1, 3, 4]
+        .iter()
+        .map(|&i| days[i].format("%Y-%m-%d").to_string())
+        .collect();
+    dav.fail_puts_naming(&refused).await;
+    a.engine
+        .sync_now()
+        .await
+        .expect_err("有文件传不上去，这一轮报错");
+    for i in [2, 5] {
+        assert!(dav
+            .file(&webdav_day_file("device-a", days[i]))
+            .await
+            .is_some());
+    }
+    assert_eq!(attempts_by_day(&a.pool).await, [1, 1, 1, 1]);
 }
 
 /// #280：上传连续失败 10 轮（失败是「下一轮可能自己好」的那类，这里用 500），这两天的文件算进

@@ -99,7 +99,7 @@ Whether a round continues after a file fails depends on the cause:
 | Failure cause | What the round does |
 |---|---|
 | Content build or encryption failed | Continues to the next file |
-| Upload failed with `Transient` | Continues to the next file |
+| Upload failed with `Transient` | Continues to the next file. Stops after 3 files in a row fail this way, and leaves remaining files in the outbox |
 | Upload failed with `ServerBusy`, `OutOfSpace`, `AccountExpired`, or `CredentialInvalid` | Stops and leaves remaining files in the outbox |
 
 ### Retry policy
