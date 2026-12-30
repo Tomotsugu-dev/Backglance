@@ -89,9 +89,11 @@ export default function AboutTab() {
         ? t("settings.about.update.status.uptodate")
         : phase === "installing"
           ? t("settings.about.update.status.installing")
-          : phase === "error"
-            ? t("settings.about.update.status.error", { message: errorMsg })
-            : undefined;
+          : phase === "packageMissing"
+            ? t("settings.about.update.status.packageMissing")
+            : phase === "error"
+              ? t("settings.about.update.status.error", { message: errorMsg })
+              : undefined;
 
   return (
     <>

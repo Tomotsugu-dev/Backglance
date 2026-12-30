@@ -169,6 +169,9 @@ function UpdateNote() {
   if (phase === "installing") {
     return <p className={styles.effect}>{t("settings.about.update.status.installing")}</p>;
   }
+  if (phase === "packageMissing") {
+    return <p className={styles.effect}>{t("settings.about.update.status.packageMissing")}</p>;
+  }
   if (phase === "error") {
     return <p className={styles.actionError}>{t("settings.about.update.status.error")}</p>;
   }

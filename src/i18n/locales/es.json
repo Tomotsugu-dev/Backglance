@@ -641,6 +641,7 @@
           "checking": "Buscando…",
           "uptodate": "Actualizado",
           "installing": "Descargando e instalando: la aplicación se reiniciará al terminar…",
+          "packageMissing": "No se encontró un paquete para este equipo. Puede que aún se esté subiendo; inténtalo más tarde.",
           "error": "Comprueba tu conexión de red"
         },
         "autoLabel": "Buscar actualizaciones automáticamente",

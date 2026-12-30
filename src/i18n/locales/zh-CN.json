@@ -641,6 +641,7 @@
           "checking": "正在检查…",
           "uptodate": "已是最新版本",
           "installing": "下载并安装中，完成后将自动重启…",
+          "packageMissing": "没有找到适合这台电脑的安装包，可能还在上传，请稍后再试",
           "error": "请检查网络连接"
         },
         "autoLabel": "自动检查更新",

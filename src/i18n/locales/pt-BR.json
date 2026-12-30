@@ -641,6 +641,7 @@
           "checking": "Verificando…",
           "uptodate": "Atualizado",
           "installing": "Baixando e instalando — o aplicativo será reiniciado ao concluir…",
+          "packageMissing": "Nenhum pacote encontrado para este computador. Talvez ele ainda esteja sendo enviado; tente novamente mais tarde.",
           "error": "Verifique sua conexão de rede"
         },
         "autoLabel": "Verificar atualizações automaticamente",

@@ -14,10 +14,17 @@ import { useTranslation } from "react-i18next";
 import { ConfirmDialog } from "../components/ConfirmDialog/ConfirmDialog";
 import { MarkdownText } from "../components/MarkdownText/MarkdownText";
 import { pickReleaseNotesForLang } from "../lib/releaseNotes";
+import { isPackageMissing } from "../lib/updateError";
 import { useSettings } from "./settings";
 import styles from "./updater.module.css";
 
-export type UpdatePhase = "idle" | "checking" | "uptodate" | "installing" | "error";
+export type UpdatePhase =
+  | "idle"
+  | "checking"
+  | "uptodate"
+  | "installing"
+  | "packageMissing"
+  | "error";
 
 interface UpdaterContextValue {
   phase: UpdatePhase;
@@ -66,8 +73,11 @@ export function UpdaterProvider({ children }: { children: ReactNode }) {
         setPhase("uptodate");
       }
     } catch (e) {
+      // 先退出「检查中」：万一下面读不出报错文字，按钮也不会一直不能点
       setPhase("error");
-      setErrorMsg(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      setErrorMsg(message);
+      if (isPackageMissing(message)) setPhase("packageMissing");
     }
   }, [updateSettings]);
 

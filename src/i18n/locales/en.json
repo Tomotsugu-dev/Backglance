@@ -641,6 +641,7 @@
           "checking": "Checking…",
           "uptodate": "Up to date",
           "installing": "Downloading and installing — the app will restart when done…",
+          "packageMissing": "No package found for this computer. It may still be uploading, so please try again later.",
           "error": "Please check your network connection"
         },
         "autoLabel": "Check for updates automatically",

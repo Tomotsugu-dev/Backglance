@@ -641,6 +641,7 @@
           "checking": "正在檢查…",
           "uptodate": "已是最新版本",
           "installing": "下載並安裝中，完成後將自動重啟…",
+          "packageMissing": "沒有找到適合這台電腦的安裝檔，可能還在上傳，請稍後再試",
           "error": "請檢查網路連線"
         },
         "autoLabel": "自動檢查更新",
