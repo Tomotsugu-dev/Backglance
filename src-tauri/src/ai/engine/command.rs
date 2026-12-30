@@ -37,7 +37,14 @@ pub(super) fn build_command(
     let mut cmd = Command::new(binary_path);
     cmd.arg("--host").arg("127.0.0.1");
     cmd.arg("--port").arg(port.to_string());
-    cmd.arg("-m").arg(model);
+    // Run llama-server inside the model's folder, so `-m` needs only the file name.
+    // On Windows, versions before b9730 cannot open a model if the `-m` path has non-ASCII
+    // characters, such as Chinese. The app does not replace an installed engine by itself.
+    if let Some(models_dir) = model.parent() {
+        cmd.current_dir(models_dir);
+    }
+    cmd.arg("-m")
+        .arg(model.file_name().unwrap_or(model.as_os_str()));
     // Do not pass -ngl. `--fit`, which is on by default, then decides how many layers go to
     // the GPU. If -ngl is set, `--fit` leaves it alone, and the engine fails to start when the
     // GPU memory is too small.
@@ -94,6 +101,25 @@ mod tests {
     fn flag_value(args: &[String], flag: &str) -> Option<String> {
         let idx = args.iter().position(|arg| arg == flag)?;
         args.get(idx + 1).cloned()
+    }
+
+    // 模型文件夹带中文时，中文不能出现在参数里：-m 只给文件名，文件夹设成工作目录。
+    #[test]
+    fn model_in_a_non_ascii_folder_is_passed_by_file_name() {
+        let models_dir = Path::new("/用户/张三/models");
+        let cmd = build_command(
+            Path::new("llama-server"),
+            4242,
+            &models_dir.join("m.gguf"),
+            &EngineStartOverrides::default(),
+        );
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(flag_value(&args, "-m").as_deref(), Some("m.gguf"));
+        assert_eq!(cmd.as_std().get_current_dir(), Some(models_dir));
     }
 
     // 不传 -ngl：传了的话显存不够时 fit 不会把层挪回 CPU，引擎起不来。
