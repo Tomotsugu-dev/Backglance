@@ -1680,7 +1680,7 @@ const DEMO_SCREENS: {
       "Quick Start. Download the installer for your platform from Releases and install it.",
       "Windows. Download Backglance_x.y.z_x64-setup.exe and double-click to install.",
       'The installer is not code-signed yet, so Windows may show "Windows protected your PC". Click "More info" → "Run anyway".',
-      "macOS. Download Backglance_x.y.z_universal.dmg, double-click to mount, then drag Backglance into the Applications folder.",
+      "macOS. Download Backglance_x.y.z_aarch64.dmg, double-click to mount, then drag Backglance into the Applications folder.",
     ].join("\n"),
   },
   {

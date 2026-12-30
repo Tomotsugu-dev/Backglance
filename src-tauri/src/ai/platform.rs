@@ -5,7 +5,6 @@
 //!   - `llama-b9025-bin-win-cuda-12.4-x64.zip`
 //!   - `llama-b9025-bin-win-cuda-13.1-x64.zip`
 //!   - `llama-b9025-bin-macos-arm64.tar.gz`
-//!   - `llama-b9025-bin-macos-x64.tar.gz`
 //!   - `llama-b9025-bin-ubuntu-x64.tar.gz`
 //!
 //! Windows CUDA 变体由用户驱动决定（不是我们装 CUDA，是检测他装的）：
@@ -14,8 +13,7 @@
 //! - >= 12.4 但 < 13.1 → 选 `cuda-12.4` binary
 //! - 没装驱动或太老 → CPU
 //!
-//! macOS：Apple Silicon 内建 Metal，Intel Mac 用 x64 binary（也支持 Metal，
-//! Metal 是 OS framework）；不需要 GPU 检测。
+//! macOS：只支持 Apple Silicon，内建 Metal，不需要 GPU 检测。
 //!
 //! Linux：v1 不主动支持 Linux——只留 CPU 占位变体让 enum 完整。
 //! Linux 上 llama.cpp 官方未发 CUDA binary，要 GPU 加速用户得自编。
@@ -47,8 +45,6 @@ pub enum Platform {
     WindowsX64Cuda13,
     /// Apple Silicon——内建 Metal
     MacOSArm64Metal,
-    /// Intel Mac——binary 自带 Metal 支持（如硬件允许），无需检测
-    MacOSX64,
     /// 占位：v1 不主动支持 Linux；只为 enum 完整保留这个变体
     LinuxX64Cpu,
 }
@@ -68,8 +64,7 @@ fn detect_uncached() -> Platform {
 
     match (os, arch) {
         ("windows", "x86_64") => detect_windows_x64(),
-        ("macos", "aarch64") => Platform::MacOSArm64Metal,
-        ("macos", _) => Platform::MacOSX64,
+        ("macos", _) => Platform::MacOSArm64Metal,
         ("linux", _) => Platform::LinuxX64Cpu,
         // 兜底：未支持组合（Windows ARM / 32-bit / 其它 OS）退化到最近 CPU 变体
         ("windows", _) => Platform::WindowsX64Cpu,
@@ -171,7 +166,6 @@ pub fn release_asset_name(p: Platform, tag: &str) -> String {
         Platform::WindowsX64Cuda12 => format!("llama-{tag}-bin-win-cuda-12.4-x64.zip"),
         Platform::WindowsX64Cuda13 => format!("llama-{tag}-bin-win-cuda-13.1-x64.zip"),
         Platform::MacOSArm64Metal => format!("llama-{tag}-bin-macos-arm64.tar.gz"),
-        Platform::MacOSX64 => format!("llama-{tag}-bin-macos-x64.tar.gz"),
         Platform::LinuxX64Cpu => format!("llama-{tag}-bin-ubuntu-x64.tar.gz"),
     }
 }
@@ -203,7 +197,7 @@ pub fn binary_relative_path(p: Platform) -> &'static str {
         Platform::WindowsX64Cpu | Platform::WindowsX64Cuda12 | Platform::WindowsX64Cuda13 => {
             "llama-server.exe"
         }
-        Platform::MacOSArm64Metal | Platform::MacOSX64 | Platform::LinuxX64Cpu => "llama-server",
+        Platform::MacOSArm64Metal | Platform::LinuxX64Cpu => "llama-server",
     }
 }
 
@@ -222,7 +216,6 @@ pub fn estimated_bytes(p: Platform) -> u64 {
         Platform::WindowsX64Cuda13 => 520 * MB,
         // macOS / Linux：CPU 体积，~30MB
         Platform::MacOSArm64Metal => 30 * MB,
-        Platform::MacOSX64 => 30 * MB,
         Platform::LinuxX64Cpu => 30 * MB,
     }
 }
@@ -337,7 +330,6 @@ mod tests {
         Platform::WindowsX64Cuda12,
         Platform::WindowsX64Cuda13,
         Platform::MacOSArm64Metal,
-        Platform::MacOSX64,
         Platform::LinuxX64Cpu,
     ];
 
@@ -369,7 +361,6 @@ mod tests {
     #[test]
     fn unix_binaries_no_extension() {
         assert!(!binary_relative_path(Platform::MacOSArm64Metal).ends_with(".exe"));
-        assert!(!binary_relative_path(Platform::MacOSX64).ends_with(".exe"));
         assert!(!binary_relative_path(Platform::LinuxX64Cpu).ends_with(".exe"));
     }
 

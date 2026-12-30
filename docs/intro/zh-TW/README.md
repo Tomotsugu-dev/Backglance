@@ -117,7 +117,7 @@
 
 ### macOS
 
-下載 `Backglance_x.y.z_universal.dmg`，按兩下掛載後將 Backglance 拖入「應用程式」即可。
+下載 `Backglance_x.y.z_aarch64.dmg`，按兩下掛載後將 Backglance 拖入「應用程式」即可。只支援 Apple 晶片的 Mac，Intel Mac 能用的最後一個版本是 0.15.1。
 
 ### Linux
 

@@ -117,7 +117,7 @@
 
 ### macOS
 
-`Backglance_x.y.z_universal.dmg` をダウンロードし、ダブルクリックでマウントしてから Backglance を「アプリケーション」フォルダにドラッグします。
+`Backglance_x.y.z_aarch64.dmg` をダウンロードし、ダブルクリックでマウントしてから Backglance を「アプリケーション」フォルダにドラッグします。対応しているのは Apple シリコン搭載の Mac だけです。Intel Mac で使える最後のバージョンは 0.15.1 です。
 
 ### Linux
 
