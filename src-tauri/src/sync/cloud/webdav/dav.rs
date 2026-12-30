@@ -54,7 +54,8 @@ const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <D:propfind xmlns:D="DAV:"><D:prop><D:getlastmodified/><D:getcontentlength/><D:resourcetype/></D:prop></D:propfind>"#;
 
 pub(crate) struct HttpDav {
-    client: reqwest::Client,
+    /// See [`Self::renew_client`].
+    client: std::sync::Mutex<reqwest::Client>,
     /// URL of the sync root, ending with `/`,
     /// e.g., `https://dav.jianguoyun.com/dav/hindsight/`.
     root: Url,
@@ -79,10 +80,22 @@ impl HttpDav {
             .join(ROOT_DIR)
             .map_err(|e| Error::InvalidInputDyn(format!("WebDAV URL is invalid: {e}")))?;
         Ok(Self {
-            client: http_client(),
+            client: std::sync::Mutex::new(http_client()),
             root,
             credentials: Default::default(),
         })
+    }
+
+    /// Builds a new HTTP client, so that later requests use the current system proxy.
+    ///
+    /// A client reads the system proxy only when it is built. Once at the start of each round is
+    /// enough: the requests of a round share a client, and do not connect again for each file.
+    pub(crate) fn renew_client(&self) {
+        *self.client.lock().unwrap() = http_client();
+    }
+
+    fn client(&self) -> reqwest::Client {
+        self.client.lock().unwrap().clone()
     }
 
     pub(crate) fn set_credentials(&self, user: String, password: String) {
@@ -144,7 +157,7 @@ impl HttpDav {
 impl DavOps for HttpDav {
     async fn propfind(&self, dir: &str) -> Result<Vec<DavEntry>> {
         let req = self
-            .client
+            .client()
             .request(
                 Method::from_bytes(b"PROPFIND").expect("PROPFIND is a valid method"),
                 self.dir_path_to_url(dir)?,
@@ -158,14 +171,14 @@ impl DavOps for HttpDav {
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>> {
-        let req = self.client.get(self.file_path_to_url(path)?);
+        let req = self.client().get(self.file_path_to_url(path)?);
         let resp = self.send("get", req).await?;
         Ok(resp.bytes().await?.to_vec())
     }
 
     async fn put(&self, path: &str, body: Vec<u8>) -> Result<()> {
         let req = self
-            .client
+            .client()
             .put(self.file_path_to_url(path)?)
             .header(CONTENT_TYPE, "application/octet-stream")
             .body(body);
@@ -175,7 +188,7 @@ impl DavOps for HttpDav {
 
     async fn mv(&self, from: &str, to: &str) -> Result<()> {
         let req = self
-            .client
+            .client()
             .request(
                 Method::from_bytes(b"MOVE").expect("MOVE is a valid method"),
                 self.file_path_to_url(from)?,
@@ -187,7 +200,7 @@ impl DavOps for HttpDav {
     }
 
     async fn mkcol(&self, dir: &str) -> Result<()> {
-        let req = self.client.request(
+        let req = self.client().request(
             Method::from_bytes(b"MKCOL").expect("MKCOL is a valid method"),
             self.dir_path_to_url(dir)?,
         );
@@ -196,7 +209,7 @@ impl DavOps for HttpDav {
     }
 
     async fn delete(&self, path: &str) -> Result<()> {
-        let req = self.client.delete(self.file_path_to_url(path)?);
+        let req = self.client().delete(self.file_path_to_url(path)?);
         self.send("delete", req).await?;
         Ok(())
     }
@@ -220,6 +233,15 @@ impl Dav {
     pub(crate) fn set_credentials(&self, user: String, password: String) {
         match self {
             Dav::Http(d) => d.set_credentials(user, password),
+            #[cfg(test)]
+            Dav::Fake(_) => {}
+        }
+    }
+
+    /// See [`HttpDav::renew_client`]. The fake server does not use the network.
+    pub(crate) fn renew_client(&self) {
+        match self {
+            Dav::Http(d) => d.renew_client(),
             #[cfg(test)]
             Dav::Fake(_) => {}
         }
@@ -654,6 +676,32 @@ mod tests {
             request
         });
         (d, server)
+    }
+
+    /// 一轮里的请求共用一条连接：每个文件都重新连接的话，几百个文件会慢很多。服务器只收
+    /// 一条连接，第二个请求要是另开一条就没人理，5 秒后超时。
+    #[tokio::test]
+    async fn requests_of_one_round_share_a_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut d = dav("https://dav.example.com/dav/");
+        d.root = Url::parse(&format!("http://{addr}/dav/hindsight/")).unwrap();
+        d.renew_client();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            for _ in 0..2 {
+                read_request(&mut sock).await;
+                let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+                sock.write_all(reply).await.unwrap();
+            }
+            listener
+        });
+
+        for path in ["a.json", "b.json"] {
+            let got = tokio::time::timeout(Duration::from_secs(5), d.get(path)).await;
+            assert_eq!(got.expect("没有沿用上一条连接").unwrap(), b"ok");
+        }
+        server.await.unwrap();
     }
 
     /// 列目录只要一层，要的是修改时间、大小、是不是目录；207 的正文解析成条目。

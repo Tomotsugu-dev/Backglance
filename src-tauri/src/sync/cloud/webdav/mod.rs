@@ -146,6 +146,9 @@ impl WebDavClient {
     /// Reads the saved user name and password, so that later requests to the
     /// server carry them.
     ///
+    /// Also builds a new HTTP client, so that those requests use the current
+    /// system proxy.
+    ///
     /// Returns `false` when either one is not saved.
     ///
     /// # Errors
@@ -161,6 +164,7 @@ impl WebDavClient {
         let password = String::from_utf8(password)
             .map_err(|_| Error::Crypto("webdav password utf-8 decode"))?;
         self.dav.set_credentials(user, password);
+        self.dav.renew_client();
         Ok(true)
     }
 
@@ -246,6 +250,7 @@ mod tests {
     use super::manifest::{manifest_path, Manifest};
     use super::*;
     use crate::repo::test_util::fresh_test_pool;
+    use crate::sync::cloud::test_util::{run_in_own_process, FakeProxy};
     use crate::sync::cloud::FileMeta;
 
     pub(super) async fn client(dav: &Arc<FakeDav>) -> WebDavClient {
@@ -318,6 +323,39 @@ mod tests {
             http.credentials(),
             ("you@example.com".to_string(), "app-password".to_string())
         );
+    }
+
+    /// 软件开着的时候换了代理，下一轮同步的请求要走新的。代理用环境变量换，整个进程都会受
+    /// 影响，所以放到单独的子进程里跑。
+    #[test]
+    fn webdav_follows_a_proxy_change() {
+        run_in_own_process("sync::cloud::webdav::tests::proxy_change_in_its_own_process");
+    }
+
+    #[tokio::test]
+    #[ignore = "由 webdav_follows_a_proxy_change 在子进程里跑"]
+    async fn proxy_change_in_its_own_process() {
+        let old_proxy = FakeProxy::start("dav.example.com").await;
+        let new_proxy = FakeProxy::start("dav.example.com").await;
+        let hits = || (old_proxy.hits(), new_proxy.hits());
+        std::env::set_var("HTTPS_PROXY", &old_proxy.url);
+        let pool = fresh_test_pool().await;
+        save_test_credentials(&pool, "me", "app-password").await;
+        let client =
+            WebDavClient::connect("https://dav.example.com/dav/", pool, "me".into()).unwrap();
+
+        assert!(client.ensure_credential().await.unwrap());
+        assert!(client.download("a/categories.json").await.is_err());
+        assert_eq!(hits(), (1, 0));
+
+        std::env::set_var("HTTPS_PROXY", &new_proxy.url);
+        assert!(client.ensure_credential().await.unwrap());
+        assert!(client.dav.list_root().await.is_err());
+        assert!(client.download("a/categories.json").await.is_err());
+        let name = "device.me.categories.json";
+        assert!(client.upsert_by_name(name, b"{}").await.is_err());
+        assert!(client.delete("me/categories.json").await.is_err());
+        assert_eq!(hits(), (1, 4), "（旧代理，新代理）收到的连接数");
     }
 
     /// 密码是别的机器的密钥加密的（库被拷了过来）：解不开，报凭证失效，让用户重新填。
