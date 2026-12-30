@@ -30,6 +30,41 @@ pub fn open_in_file_manager(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Returns the free space, in bytes, of the disk partition that holds `path`. Returns `None` if
+/// `path` does not exist.
+///
+/// Does not use `sysinfo`. On macOS, `sysinfo` also counts files that the system can remove, so
+/// it can report several GB on a full disk.
+#[cfg(target_os = "macos")]
+pub fn available_disk_bytes_at(path: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `path` ends with NUL. When `statfs` returns 0, it has filled `stat`.
+    let stat = unsafe {
+        if libc::statfs(path.as_ptr(), stat.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stat.assume_init()
+    };
+    Some(stat.f_bavail * u64::from(stat.f_bsize))
+}
+
+/// Returns the free space, in bytes, of the disk partition that holds `path`.
+///
+/// `sysinfo` only gives a list of mount points. So this takes the partition whose mount point is
+/// the longest one that `path` starts with.
+#[cfg(not(target_os = "macos"))]
+pub fn available_disk_bytes_at(path: &std::path::Path) -> Option<u64> {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    disks
+        .list()
+        .iter()
+        .filter(|d| path.starts_with(d.mount_point()))
+        .max_by_key(|d| d.mount_point().as_os_str().len())
+        .map(|d| d.available_space())
+}
+
 /// 返回当前操作系统标识符（同 `std::env::consts::OS`）。
 pub fn local_os_id() -> &'static str {
     std::env::consts::OS
@@ -752,6 +787,34 @@ pub fn read_machine_id() -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 剩余空间跟 `df` 报的一样，不算系统可以清除的文件。两次查询之间别的程序也在写盘，
+    // 所以容许差 500 MB。路径不存在时查不到
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn free_space_matches_df() {
+        let dir = std::env::temp_dir();
+        let df = std::process::Command::new("df")
+            .arg("-k")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let df = String::from_utf8(df.stdout).unwrap();
+        let free_kb: u64 = df
+            .lines()
+            .last()
+            .and_then(|line| line.split_whitespace().nth(3))
+            .and_then(|kb| kb.parse().ok())
+            .unwrap_or_else(|| panic!("看不懂 df 的输出：{df}"));
+
+        let free_bytes = available_disk_bytes_at(&dir).unwrap();
+        assert!(
+            free_bytes.abs_diff(free_kb * 1024) < 500_000_000,
+            "查到 {free_bytes}，df 是 {} ",
+            free_kb * 1024
+        );
+        assert_eq!(available_disk_bytes_at(&dir.join("没有这个文件夹")), None);
+    }
 
     // 调试版换一个应用标识：单实例锁按标识区分，正式版开着时调试版照样能启动。
     // 窗口标题和托盘提示带 Dev，两个同时开时分得清哪个是哪个
