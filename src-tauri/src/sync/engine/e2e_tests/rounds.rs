@@ -60,16 +60,16 @@ async fn set_webdav_password(dev: &TestDevice, sql_value: &'static str) {
         .unwrap();
 }
 
-/// 后台循环一轮只推一批（200 行），剩下的留给下一轮；推完接着拉。
+/// 后台循环一轮只推一批（200 个文件），剩下的留给下一轮；推完接着拉。
 #[tokio::test]
 async fn a_background_round_pushes_one_batch_then_pulls() {
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive.clone()).await;
     let b = make_device("device-b", drive).await;
     upload_an_activity(&b).await;
-    let start = Local::now() - Duration::hours(1);
-    for i in 0..250 {
-        insert_sealed(&a, "Code", start + Duration::seconds(i), 1).await;
+    let now = Local::now();
+    for day in 0..250 {
+        insert_sealed(&a, "Code", now - Duration::days(day), 1).await;
     }
 
     a.engine.start().await;
@@ -240,14 +240,14 @@ async fn a_failed_background_pull_also_waits_for_the_pull_interval() {
     assert_eq!(count_for_device(&a, "device-b").await, 0);
 }
 
-/// 「立即同步」一直推到没有待上传：积下的行比一轮能读的（200 行）多，也一次传完。
+/// 「立即同步」一直推到没有待上传：要传的文件比一轮能传的（200 个）多，也一次传完。
 #[tokio::test]
 async fn sync_now_pushes_until_nothing_is_left() {
     let drive = Arc::new(InMemoryDriveStore::new());
     let a = make_device("device-a", drive).await;
-    let start = Local::now() - Duration::hours(1);
-    for i in 0..450 {
-        insert_sealed(&a, "Code", start + Duration::seconds(i), 1).await;
+    let now = Local::now();
+    for day in 0..450 {
+        insert_sealed(&a, "Code", now - Duration::days(day), 1).await;
     }
 
     a.engine.sync_now().await.unwrap();

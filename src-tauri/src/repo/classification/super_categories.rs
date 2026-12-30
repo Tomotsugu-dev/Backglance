@@ -537,7 +537,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reorder_enqueues_each_moved_super_category() {
+    async fn reorder_enqueues_the_super_category_file() {
         let pool = fresh_test_pool().await;
         let ids: Vec<String> = list(&pool)
             .await
@@ -547,9 +547,8 @@ mod tests {
             .collect();
         clear_outbox(&pool).await;
         reorder(&pool, ids.clone()).await.unwrap();
-        let got = outbox(&pool).await;
-        assert_eq!(got.len(), ids.len());
-        assert!(got.iter().all(|(e, _)| e == "super_category"));
+        // 大类都在一个文件里，只留最后写的那一行
+        assert_eq!(outbox(&pool).await, vec![sc(ids.last().unwrap())]);
     }
 
     #[tokio::test]

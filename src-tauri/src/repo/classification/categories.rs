@@ -787,7 +787,7 @@ mod tests {
         pool.0
             .call(move |conn| {
                 let n = conn.query_row(
-                    "SELECT COUNT(*) FROM sync_outbox WHERE entity = ?1",
+                    "SELECT COUNT(*) FROM outbox_writes WHERE entity = ?1",
                     rusqlite::params![e],
                     |r| r.get::<_, i64>(0),
                 )?;
@@ -800,7 +800,7 @@ mod tests {
     async fn outbox_total(pool: &DbPool) -> i64 {
         pool.0
             .call(|conn| {
-                let n = conn.query_row("SELECT COUNT(*) FROM sync_outbox", [], |r| {
+                let n = conn.query_row("SELECT COUNT(*) FROM outbox_writes", [], |r| {
                     r.get::<_, i64>(0)
                 })?;
                 Ok(n)

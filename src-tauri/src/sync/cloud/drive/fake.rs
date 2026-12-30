@@ -35,6 +35,8 @@ pub struct InMemoryDriveStore {
     fail_next_list: AtomicBool,
     /// 测试注入：`upsert_by_name` 还能放行几次，用完就停在那里等。默认不限。
     upsert_permits: Semaphore,
+    /// 有几次 `upsert_by_name` 正停在那里等放行。
+    waiting_upserts: AtomicU64,
 }
 
 #[cfg(test)]
@@ -48,6 +50,7 @@ impl InMemoryDriveStore {
             fail_next_downloads: Mutex::new(Vec::new()),
             fail_next_list: AtomicBool::new(false),
             upsert_permits: Semaphore::new(Semaphore::MAX_PERMITS),
+            waiting_upserts: AtomicU64::new(0),
         }
     }
 
@@ -72,6 +75,11 @@ impl InMemoryDriveStore {
     pub fn allow_upserts(&self, n: usize) {
         self.upsert_permits.forget_permits(usize::MAX);
         self.upsert_permits.add_permits(n);
+    }
+
+    /// 正停在半路的 [`Self::upsert_by_name`] 有几次。
+    pub fn waiting_upserts(&self) -> u64 {
+        self.waiting_upserts.load(Ordering::SeqCst)
     }
 
     async fn next_modified_time(&self) -> String {
@@ -145,7 +153,9 @@ impl InMemoryDriveStore {
     }
 
     pub async fn upsert_by_name(&self, name: &str, content: &[u8]) -> Result<String> {
+        self.waiting_upserts.fetch_add(1, Ordering::SeqCst);
         self.upsert_permits.acquire().await.unwrap().forget();
+        self.waiting_upserts.fetch_sub(1, Ordering::SeqCst);
         // 失败注入：配额 > 0 时原子扣减一次并返回 500。checked_sub 在 0 时返回
         // None → try_update Err → 不注入，走正常路径。
         if self

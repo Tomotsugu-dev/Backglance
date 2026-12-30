@@ -128,8 +128,8 @@ A separate flag, `sync_in_flight`, is not used for locking and serves only two p
 | `sync_in_flight` | Whether a round is in flight (the flag from Section 3) |
 | `last_pushed_at` | Timestamp of the last successful outbox upload; fingerprint pushes do not update it |
 | `last_error` | Most recent failure, with its error prefix |
-| `pending` | Number of outbox rows with fewer than 8 failures |
-| `dead_letter` | Number of outbox rows with 8 or more failures; these rows continue to be retried |
+| `pending` | Number of outbox rows with fewer than 8 failures. Each file has one row, so this is also the number of files waiting to be uploaded |
+| `dead_letter` | Number of outbox rows with 8 or more failures, which is the number of failed files; these rows continue to be retried |
 | `encryption` | This device's encryption state and full re-upload progress, tracked by remaining re-upload rows in the outbox (ADR-0023) |
 | `update_required` | When another device has a higher sync version than this device, the version this device needs to update to (ADR-0024) |
 

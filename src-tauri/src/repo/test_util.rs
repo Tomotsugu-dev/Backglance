@@ -13,12 +13,26 @@ pub const TEST_SELF_ID: &str = "test-self-device";
 /// 开一个新鲜的 in-memory SQLite + 跑完所有 schema migrations + 初始化
 /// `device::self_id() == TEST_SELF_ID`。每个测试调一次，互不影响（in-memory
 /// DB 是每个连接独立的）。
+///
+/// 库里多一张临时表 `outbox_writes`：每往 `sync_outbox` 写一行就记一行 entity。同一个文件的
+/// 新行会替换旧行，数 `sync_outbox` 看不出一次操作写没写，要数这张表。
 pub async fn fresh_test_pool() -> DbPool {
     let _ = crate::device::init_for_tests(TEST_SELF_ID);
     let pool = DbPool::open_in_memory()
         .await
         .expect("open in-memory sqlite");
     migrations::run(&pool).await.expect("run migrations");
+    pool.0
+        .call(|conn| {
+            conn.execute_batch(
+                "CREATE TEMP TABLE outbox_writes(entity TEXT);
+                 CREATE TEMP TRIGGER log_outbox_writes AFTER INSERT ON main.sync_outbox
+                 BEGIN INSERT INTO outbox_writes VALUES(NEW.entity); END;",
+            )
+            .db()
+        })
+        .await
+        .expect("log outbox writes");
     pool
 }
 

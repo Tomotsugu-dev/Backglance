@@ -228,8 +228,8 @@ async fn webdav_a_busy_server_ends_the_round() {
     assert_eq!(count_for_device(&b, "device-a").await, 2);
 }
 
-/// #280：上传连续失败 10 轮（失败是「下一轮可能自己好」的那类，这里用 500），这几行算进
-/// 设备页的「N 条失败」，但不放弃。服务器恢复、重试时间到了，下一轮同步就把它们的文件
+/// #280：上传连续失败 10 轮（失败是「下一轮可能自己好」的那类，这里用 500），这两天的文件算进
+/// 设备页的「N 个文件失败」，但不放弃。服务器恢复、重试时间到了，下一轮同步就把它们的文件
 /// 传上去，失败数归零，不用用户做什么。
 #[tokio::test]
 async fn rows_that_failed_10_times_upload_once_the_server_recovers() {
@@ -264,7 +264,7 @@ async fn rows_that_failed_10_times_upload_once_the_server_recovers() {
         a.engine.sync_now().await.expect_err("传不上去，这一轮报错");
     }
     let status = a.engine.status().await;
-    assert_eq!(status.dead_letter, 3);
+    assert_eq!(status.dead_letter, 2);
     assert_eq!(status.pending, 0);
 
     // 服务器恢复，重试时间到了

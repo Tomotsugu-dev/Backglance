@@ -1137,6 +1137,19 @@ const SYNC_VERSIONS_TABLE_SQL: &str = r#"
     );
 "#;
 
+/// v53: keeps only the latest `sync_outbox` row per cloud file.
+///
+/// `outbox::enqueue` searches for existing rows of the same file on every write. Duplicate
+/// rows slow down those writes. Rows hold no upload data. Deleting duplicates loses no data.
+const ONE_OUTBOX_ROW_PER_FILE_SQL: &str = r#"
+    DELETE FROM sync_outbox WHERE id NOT IN (
+        SELECT MAX(id) FROM sync_outbox
+        GROUP BY entity,
+                 CASE WHEN entity IN ('activity', 'memory') AND json_valid(payload)
+                      THEN json_extract(payload, '$.localDate') END
+    );
+"#;
+
 /// The main database layout version that this code knows: see
 /// [`crate::storage::downgrade_guard`]. The main database has had no layout change that older
 /// versions cannot read, so it is 0.
@@ -1147,7 +1160,7 @@ pub const LAYOUT_VERSION: i64 = 0;
 pub async fn run(pool: &DbPool) -> Result<()> {
     // v1..v10 是 MIGRATIONS 静态数组，v11+ 平台/运行时拼装放 extras。
     // 顺序就是版本顺序（idx + static_count + 1 = version）。
-    let extras: [&'static str; 42] = [
+    let extras: [&'static str; 43] = [
         CROSS_OS_CLEANUP_SQL,                  // v11
         V12_PLACEHOLDER,                       // v12（occupied，no-op）
         BACKFILL_OUTBOX_SQL,                   // v13
@@ -1190,6 +1203,7 @@ pub async fn run(pool: &DbPool) -> Result<()> {
         DEFAULT_COLORS_SQL,                    // v50
         SYNC_ENCRYPTION_TABLES_SQL,            // v51
         SYNC_VERSIONS_TABLE_SQL,               // v52
+        ONE_OUTBOX_ROW_PER_FILE_SQL,           // v53
     ];
     pool.0
         .call(move |conn| {
@@ -1730,7 +1744,7 @@ mod tests {
 
         assert_eq!(
             count(&pool, "SELECT COUNT(*) FROM schema_version").await,
-            52
+            53
         );
 
         let tables = table_names(&pool).await;
@@ -1953,6 +1967,57 @@ mod tests {
         assert_eq!(count(&pool, sql).await, 2);
     }
 
+    /// v53：升级前积下的重复行清掉，每个文件只留最新的一行。天不同、类型不同的不动；
+    /// 坏数据不让迁移出错。
+    #[tokio::test]
+    async fn v53_keeps_the_newest_outbox_row_of_each_file() {
+        let pool = DbPool::open_in_memory().await.unwrap();
+        run(&pool).await.unwrap();
+        pool.0
+            .call(|conn| {
+                conn.execute("DELETE FROM schema_version WHERE version > 52", [])
+                    .db()?;
+                for (entity, pk, payload) in [
+                    ("activity", "1", r#"{"localDate":"2026-05-15"}"#),
+                    ("activity", "2", r#"{"localDate":"2026-05-15"}"#),
+                    ("activity", "3", r#"{"localDate":"2026-05-16"}"#),
+                    ("memory", "4", r#"{"localDate":"2026-05-15"}"#),
+                    ("category", "5", "{}"),
+                    ("activity", "6", "not json"),
+                    ("activity", "7", r#"{"localDate":"2026-05-15"}"#),
+                    ("category", "8", r#"{"id":"code"}"#),
+                ] {
+                    conn.execute(
+                        "INSERT INTO sync_outbox(op, entity, entity_pk, payload, created_at,
+                            attempts, next_retry_at)
+                         VALUES('upsert', ?1, ?2, ?3, '', 0, '')",
+                        [entity, pk, payload],
+                    )
+                    .db()?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        run(&pool).await.unwrap();
+
+        let left: String = pool
+            .0
+            .call(|conn| {
+                conn.query_row(
+                    "SELECT group_concat(entity_pk, ' ') FROM
+                       (SELECT entity_pk FROM sync_outbox ORDER BY id)",
+                    [],
+                    |r| r.get(0),
+                )
+                .db()
+            })
+            .await
+            .unwrap();
+        assert_eq!(left, "3 4 6 7 8");
+    }
+
     /// v46：升级时库里已有记录，记下每条记录覆盖的日期，第一次查询时整表算出来。
     #[tokio::test]
     async fn v46_notes_every_date_of_an_existing_database() {
@@ -2106,7 +2171,7 @@ mod tests {
         run(&pool).await.unwrap();
         assert_eq!(
             count(&pool, "SELECT COUNT(*) FROM schema_version").await,
-            52
+            53
         );
         assert_eq!(
             count(&pool, "SELECT COUNT(*) FROM categories WHERE id = 'code'").await,
@@ -2175,7 +2240,7 @@ mod tests {
 
         assert_eq!(
             count(&pool, "SELECT COUNT(*) FROM schema_version").await,
-            52
+            53
         );
         // 正常数据完好,且被 v26 回填了 remote_id
         assert_eq!(

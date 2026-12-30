@@ -78,7 +78,11 @@ All payloads uploaded by `push_optional` and `push_outbox` are produced by `buil
 
 ## 2. Outbox push (`push_outbox`)
 
-Core, website rules, and super-categories go through the outbox. Deleting a screen memory session also inserts an outbox row (see Section 4). `push_outbox` processes one batch at a time:
+Core, website rules, and super-categories go through the outbox. Deleting a screen memory session also inserts an outbox row (see Section 4).
+
+The outbox has one row for each file. When the same file changes again, `enqueue` replaces the old row with a new one. The new row keeps the failure count and the re-upload mark, and it is due immediately. It also has a new `id`. Push deletes rows by `id` after an upload, so a change made during the upload is not deleted with them. The next round uploads it.
+
+`push_outbox` processes one batch at a time:
 
 1. **Read due rows**: reads newly inserted rows and rows whose retry time has passed, ordered by ascending `id`, up to 200 rows. Returns `0` if none are due. When screen memory sync is enabled but the memory database is temporarily unavailable, memory rows are excluded from the query so they do not consume batch capacity they cannot use.
 2. **Compute files to rewrite (`dirty_files`)**: collapses multiple rows targeting the same file into a single rewrite. Activity and screen memory rows map to a day file via `localDate`. Two kinds of rows are invalid: unrecognized entity types, and activity or screen memory rows missing a usable `localDate`.

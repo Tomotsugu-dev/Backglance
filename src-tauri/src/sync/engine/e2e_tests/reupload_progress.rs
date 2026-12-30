@@ -50,7 +50,7 @@ async fn reupload_progress(dev: &TestDevice) -> Option<(u64, u64)> {
     Some((progress.done, progress.total))
 }
 
-/// 开启加密再同步，只有图标文件传不上去：进度停在 6/8，剩下的两行都是图标文件的。
+/// 开启加密再同步，只有图标文件传不上去：进度停在 6/7。
 async fn reupload_all_but_the_icons(dev: &TestDevice) {
     make_the_icons_file_fail_to_build(dev).await;
     dev.engine
@@ -61,7 +61,7 @@ async fn reupload_all_but_the_icons(dev: &TestDevice) {
         .sync_now()
         .await
         .expect_err("图标文件生成不了，这一轮报错");
-    assert_eq!(reupload_progress(dev).await, Some((6, 8)));
+    assert_eq!(reupload_progress(dev).await, Some((6, 7)));
 }
 
 /// 每传完一个文件，进度就走一格，不等整批传完。
@@ -101,7 +101,7 @@ async fn new_activity_does_not_move_the_reupload_progress() {
 
     insert_sealed(&a, "Code", Local::now(), 30).await;
 
-    assert_eq!(reupload_progress(&a).await, Some((6, 8)));
+    assert_eq!(reupload_progress(&a).await, Some((6, 7)));
 }
 
 /// 要重传的都传完了，进度就清掉；重传期间记下的活动还没传，不用等它。
@@ -140,7 +140,7 @@ async fn the_reupload_progress_ends_while_new_activity_waits() {
     assert_eq!(reupload_progress(&a).await, None);
 }
 
-/// 重传到一半又换口令：全部文件从头再传，进度回到 0；上次剩下的两行也算进总数。
+/// 重传到一半又换口令：全部文件从头再传，进度回到 0；上次没传完的文件不重复算。
 #[tokio::test]
 async fn changing_the_passphrase_restarts_the_reupload_progress() {
     let drive = Arc::new(InMemoryDriveStore::new());
@@ -152,5 +152,5 @@ async fn changing_the_passphrase_restarts_the_reupload_progress() {
         .await
         .unwrap();
 
-    assert_eq!(reupload_progress(&a).await, Some((0, 9)));
+    assert_eq!(reupload_progress(&a).await, Some((0, 7)));
 }

@@ -83,7 +83,18 @@ impl OutboxEntity {
     }
 }
 
+/// SQL predicate matching `sync_outbox` rows for the same cloud file.
+///
+/// Bind `?1` to `entity` and `?2` to `payload`. `activity` and `memory` have one cloud file
+/// per day. Every other `entity` has one cloud file for the whole table.
+const SAME_FILE: &str = "entity = ?1 AND (?1 NOT IN ('activity', 'memory')
+    OR CASE WHEN json_valid(payload) THEN json_extract(payload, '$.localDate') END
+       = json_extract(?2, '$.localDate'))";
+
 /// Marks the cloud file behind this entity as dirty, so the next push rewrites it.
+///
+/// Keeps one row per cloud file. Replacing an existing row keeps `attempts` and
+/// [`OutboxOp::Reupload`]. It resets `next_retry_at` to now.
 ///
 /// Must run in the same transaction as the business write. If the table write
 /// lands and this row does not, the file is never marked dirty, and the change
@@ -100,10 +111,21 @@ pub fn enqueue(
     payload: &str,
 ) -> rusqlite::Result<()> {
     let now = utc_now_rfc3339();
+    let reupload = OutboxOp::Reupload.as_str();
+    // Do not update the old row in place. Push deletes the rows it read by `id` after
+    // uploading. A change written during an upload needs a new `id` so push does not delete it.
     conn.execute(
-        "INSERT INTO sync_outbox (op, entity, entity_pk, payload, created_at, attempts, next_retry_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?5)",
-        params![op.as_str(), entity.as_str(), entity_pk, payload, now],
+        &format!(
+            "INSERT INTO sync_outbox (op, entity, entity_pk, payload, created_at, attempts, next_retry_at)
+             SELECT CASE WHEN MAX(op = ?6) THEN ?6 ELSE ?3 END, ?1, ?4, ?2, ?5,
+                    COALESCE(MAX(attempts), 0), ?5
+             FROM sync_outbox WHERE {SAME_FILE}"
+        ),
+        params![entity.as_str(), payload, op.as_str(), entity_pk, now, reupload],
+    )?;
+    conn.execute(
+        &format!("DELETE FROM sync_outbox WHERE id <> ?3 AND {SAME_FILE}"),
+        params![entity.as_str(), payload, conn.last_insert_rowid()],
     )?;
     Ok(())
 }
@@ -351,6 +373,118 @@ mod tests {
             assert_eq!(OutboxEntity::parse(entity.as_str()), Some(entity));
         }
         assert_eq!(OutboxEntity::parse("no_such_entity"), None);
+    }
+
+    async fn mark(pool: &DbPool, entity: OutboxEntity, pk: &'static str, payload: &'static str) {
+        pool.0
+            .call(move |conn| enqueue(conn, OutboxOp::Upsert, entity, pk, payload).db())
+            .await
+            .unwrap();
+    }
+
+    const MAY_15: &str = r#"{"localDate":"2026-05-15"}"#;
+    const MAY_16: &str = r#"{"localDate":"2026-05-16"}"#;
+
+    /// 一个云端文件只有一行：同一天的活动、同一张整表再改，新行替换旧行。
+    /// 不同的天、活动和屏幕记忆是不同的文件，各留各的。「待发送」数的就是文件。
+    #[tokio::test]
+    async fn each_file_has_one_row() {
+        let pool = fresh_test_pool().await;
+        for (entity, pk, payload) in [
+            (OutboxEntity::Activity, "1", MAY_15),
+            (OutboxEntity::Activity, "2", MAY_15),
+            (OutboxEntity::Memory, "2026-05-15", MAY_15),
+            (OutboxEntity::Activity, "3", MAY_16),
+            (OutboxEntity::Category, "code", "{}"),
+            (OutboxEntity::SiteRule, "a.example", "{}"),
+            (OutboxEntity::Activity, "4", MAY_15),
+            (OutboxEntity::Category, "game", "{}"),
+        ] {
+            mark(&pool, entity, pk, payload).await;
+        }
+
+        let rows: Vec<String> = pool
+            .0
+            .call(|conn| {
+                conn.prepare("SELECT entity || ' ' || entity_pk FROM sync_outbox ORDER BY id")
+                    .db()?
+                    .query_map([], |r| r.get(0))
+                    .db()?
+                    .collect::<rusqlite::Result<_>>()
+                    .db()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                "memory 2026-05-15",
+                "activity 3",
+                "site_rule a.example",
+                "activity 4",
+                "category game",
+            ]
+        );
+        assert_eq!(count_pending(&pool).await.unwrap(), 5);
+    }
+
+    /// 传不上去的文件又有新改动：失败次数接着算，设备页照样显示「失败」；马上到期，不用等退避。
+    #[tokio::test]
+    async fn a_new_change_keeps_the_failure_count_and_is_due_now() {
+        let pool = fresh_test_pool().await;
+        mark(&pool, OutboxEntity::Activity, "1", MAY_15).await;
+        let id = read_due(&pool, 100, false).await.unwrap()[0].id;
+        for _ in 0..FAILED_AFTER_ATTEMPTS {
+            bump_retry(&pool, &[id], "x").await.unwrap();
+        }
+        assert!(read_due(&pool, 100, false).await.unwrap().is_empty());
+
+        mark(&pool, OutboxEntity::Activity, "2", MAY_15).await;
+
+        assert_eq!(count_dead_letter(&pool).await.unwrap(), 1);
+        assert_eq!(count_pending(&pool).await.unwrap(), 0);
+        let due = read_due(&pool, 100, false).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert_ne!(due[0].id, id, "新改动要有新的 id");
+    }
+
+    /// 重传还没轮到的文件又有新改动：它还算在重传进度里，进度不会提前走完。
+    #[tokio::test]
+    async fn a_new_change_does_not_finish_a_reupload_early() {
+        let pool = fresh_test_pool().await;
+        mark(&pool, OutboxEntity::Activity, "1", MAY_15).await;
+        let total = pool
+            .0
+            .call(|conn| mark_all_as_reupload(conn).db())
+            .await
+            .unwrap();
+        assert_eq!(total, 1);
+
+        mark(&pool, OutboxEntity::Activity, "2", MAY_15).await;
+        mark(&pool, OutboxEntity::Activity, "3", MAY_16).await;
+
+        assert_eq!(count_reupload(&pool).await.unwrap(), 1);
+        assert_eq!(count_pending(&pool).await.unwrap(), 2);
+    }
+
+    /// 库里有一行坏数据，不能让后面的活动都写不进去。
+    #[tokio::test]
+    async fn an_unreadable_row_does_not_block_new_ones() {
+        let pool = fresh_test_pool().await;
+        pool.0
+            .call(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO sync_outbox(op, entity, entity_pk, payload, created_at, attempts, next_retry_at)
+                     VALUES('upsert', 'activity', 'bad', 'not json', '', 0, '')",
+                )
+                .db()
+            })
+            .await
+            .unwrap();
+
+        mark(&pool, OutboxEntity::Activity, "1", MAY_15).await;
+
+        assert_eq!(read_due(&pool, 100, false).await.unwrap().len(), 2);
     }
 
     /// 失败多少次都接着重试：从第 8 次起设备页把这行算进「失败」，到点了 `read_due`
