@@ -584,7 +584,7 @@ mod tests {
         pool.0
             .call(|conn| {
                 conn.query_row(
-                    "SELECT COUNT(*) FROM sync_outbox WHERE entity = 'site_rule'",
+                    "SELECT COUNT(*) FROM outbox_writes WHERE entity = 'site_rule'",
                     [],
                     |r| r.get(0),
                 )

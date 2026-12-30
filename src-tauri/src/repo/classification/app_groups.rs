@@ -900,14 +900,14 @@ mod tests {
             .call(|conn| {
                 let g: i64 = conn
                     .query_row(
-                        "SELECT COUNT(*) FROM sync_outbox WHERE entity = 'app_group'",
+                        "SELECT COUNT(*) FROM outbox_writes WHERE entity = 'app_group'",
                         [],
                         |r| r.get(0),
                     )
                     .db()?;
                 let m: i64 = conn
                     .query_row(
-                        "SELECT COUNT(*) FROM sync_outbox WHERE entity = 'app_group_member'",
+                        "SELECT COUNT(*) FROM outbox_writes WHERE entity = 'app_group_member'",
                         [],
                         |r| r.get(0),
                     )
@@ -925,7 +925,7 @@ mod tests {
         pool.0
             .call(|conn| {
                 let n: i64 = conn
-                    .query_row("SELECT COUNT(*) FROM sync_outbox", [], |r| r.get(0))
+                    .query_row("SELECT COUNT(*) FROM outbox_writes", [], |r| r.get(0))
                     .db()?;
                 Ok(n)
             })
@@ -1150,7 +1150,7 @@ mod tests {
         pool.0
             .call(|conn| {
                 conn.query_row(
-                    "SELECT COUNT(*) FROM sync_outbox WHERE entity = 'site_rule'",
+                    "SELECT COUNT(*) FROM outbox_writes WHERE entity = 'site_rule'",
                     [],
                     |r| r.get(0),
                 )

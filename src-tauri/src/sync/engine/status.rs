@@ -25,11 +25,10 @@ pub struct SyncStatus {
     /// The latest failure, prefixed as `ERR_PREFIX_CRED_EXPIRED` and
     /// `ERR_PREFIX_TRANSIENT` describe. Cleared once a push uploads again.
     pub last_error: Option<String>,
-    /// Outbox rows waiting to be pushed. Rows counted in `dead_letter` are not
-    /// included.
+    /// Number of files waiting to upload, excluding `dead_letter`.
     pub pending: u64,
-    /// Outbox rows that have failed `FAILED_AFTER_ATTEMPTS` times or more. Push
-    /// keeps retrying them; the Devices page counts them as failed.
+    /// Number of files that have failed at least `FAILED_AFTER_ATTEMPTS` times.
+    /// Push still retries them. The Devices page treats them as failed.
     pub dead_letter: u64,
     /// This device's end-to-end encryption state, and the progress of the full
     /// re-upload (ADR-0023).

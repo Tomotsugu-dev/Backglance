@@ -1631,12 +1631,15 @@
         "choosePrompt": "Elige un servicio en la nube para sincronizar los datos de actividad entre dispositivos. Las capturas de pantalla nunca se envían."
       },
       "stats": {
-        "pending": "{{count}} pendiente(s)",
+        "pending_one": "{{count}} archivo pendiente",
+        "pending_other": "{{count}} archivos pendientes",
         "synced": "Sincronizado · {{when}}",
         "waitingFirst": "Esperando la primera sincronización",
-        "deadLetter": "· {{count}} con fallo",
+        "deadLetter_one": "· {{count}} archivo con fallo",
+        "deadLetter_other": "· {{count}} archivos con fallo",
         "paused": "En pausa",
-        "pausedPending": "En pausa · {{count}} pendiente(s)"
+        "pausedPending_one": "En pausa · {{count}} archivo pendiente",
+        "pausedPending_other": "En pausa · {{count}} archivos pendientes"
       },
       "editCreds": "Editar las credenciales",
       "actions": {

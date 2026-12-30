@@ -1108,7 +1108,7 @@ mod tests {
             .call(|conn| {
                 let n: i64 = conn
                     .query_row(
-                        "SELECT COUNT(*) FROM sync_outbox WHERE entity = 'activity'",
+                        "SELECT COUNT(*) FROM outbox_writes WHERE entity = 'activity'",
                         [],
                         |r| r.get(0),
                     )

@@ -128,8 +128,8 @@ Round::pull                      拉取一次
 | `sync_in_flight` | 是不是「同步中」（第 3 节的标志） |
 | `last_pushed_at` | 最近一次通过 outbox 上传成功的时间；按指纹推送的不算 |
 | `last_error` | 最近一次失败，带前缀 |
-| `pending` | 失败次数不到 8 次的 outbox 行数 |
-| `dead_letter` | 失败次数满 8 次的 outbox 行数；这些行还会继续重试 |
+| `pending` | 失败次数不到 8 次的 outbox 行数。一个文件一行，所以也是等着上传的文件数 |
+| `dead_letter` | 失败次数满 8 次的 outbox 行数，也就是失败的文件数；这些行还会继续重试 |
 | `encryption` | 本机的加密状态和全量重传进度；进度看 outbox 里还剩几行重传记录（ADR-0023） |
 | `update_required` | 有设备的同步版本号比本机高时，本机要更新到哪个版本（ADR-0024） |
 

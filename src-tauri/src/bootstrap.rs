@@ -19,6 +19,8 @@ use tauri::{App, AppHandle, Manager};
 
 use crate::capture::{CaptureService, FocusChange};
 use crate::device::{self, DeviceMeta};
+use crate::error::Error;
+use crate::memory::status::FailureKind;
 use crate::repo::settings::Settings;
 use crate::repo::sync::devices;
 use crate::storage::downgrade_guard::NewerLayout;
@@ -178,6 +180,85 @@ pub fn refuse_newer_database(newer: &NewerLayout) -> ! {
     let text = newer_database_message(platform::system_language(), newer.app_version.as_deref());
     show_error(&text);
     std::process::exit(1);
+}
+
+/// Shows a dialog that asks the user to free up `needed_bytes` of disk space, and quits when the
+/// user clicks OK. The kind of dialog and the language are the same as in
+/// [`refuse_newer_database`].
+pub fn refuse_full_disk(needed_bytes: u64) -> ! {
+    show_error(&full_disk_message(
+        platform::system_language(),
+        needed_bytes,
+    ));
+    std::process::exit(1);
+}
+
+/// Returns how many bytes of free space the main database needs, if `error` stopped it from
+/// opening because the disk is full. Returns `None` if there is another cause.
+pub fn space_needed_if_disk_full(error: &Error) -> Option<u64> {
+    let path = db_path().ok()?;
+    let database_bytes = fs::metadata(&path).map_or(0, |file| file.len());
+    space_needed(
+        error,
+        platform::available_disk_bytes_at(path.parent()?),
+        database_bytes,
+    )
+}
+
+/// Works out the result of [`space_needed_if_disk_full`] from the free space and the size of the
+/// main database file.
+fn space_needed(error: &Error, free_bytes: Option<u64>, database_bytes: u64) -> Option<u64> {
+    const MIN_NEEDED_BYTES: u64 = 100_000_000;
+    // A migration first writes its changes into the `-wal` file. After that, the database file can
+    // grow too. In the worst case, each of them takes as much space as the database.
+    let needed_bytes = (database_bytes * 2).max(MIN_NEEDED_BYTES);
+    // The error code alone is not enough. With almost no space left, SQLite cannot create the
+    // `-wal` and `-shm` files, and reports "unable to open database file" or "disk I/O error".
+    let disk_full = FailureKind::of(error) == FailureKind::DiskFull
+        || free_bytes.is_some_and(|free| free < needed_bytes);
+    disk_full.then_some(needed_bytes)
+}
+
+/// The text of the [`refuse_full_disk`] dialog. `lang` is one of the six from
+/// [`platform::system_language`], and any other value gets English.
+fn full_disk_message(lang: &str, needed_bytes: u64) -> String {
+    let size = size_text(needed_bytes);
+    match lang {
+        "zh" => format!(
+            "磁盘空间不足，Backglance 无法打开数据库。\
+             请清理出至少 {size} 空间，再重新打开 Backglance。"
+        ),
+        "tw" => format!(
+            "磁碟空間不足，Backglance 無法開啟資料庫。\
+             請清理出至少 {size} 空間，再重新開啟 Backglance。"
+        ),
+        "ja" => format!(
+            "ディスクの空き容量が足りないため、Backglance はデータベースを開けません。\
+             {size} 以上の空き容量を確保してから、Backglance をもう一度開いてください。"
+        ),
+        "pt" => format!(
+            "Não há espaço suficiente no disco, e o Backglance não consegue abrir o banco de dados. \
+             Libere pelo menos {size} e abra o Backglance novamente."
+        ),
+        "es" => format!(
+            "No hay espacio suficiente en el disco y Backglance no puede abrir la base de datos. \
+             Libera al menos {size} y vuelve a abrir Backglance."
+        ),
+        _ => format!(
+            "There is not enough disk space, so Backglance cannot open the database. \
+             Free up at least {size}, then open Backglance again."
+        ),
+    }
+}
+
+/// Writes a number of bytes as `346 MB` or `5.6 GB`, rounded up.
+fn size_text(bytes: u64) -> String {
+    let mb = bytes.div_ceil(1_000_000);
+    if mb < 1000 {
+        return format!("{mb} MB");
+    }
+    let tenths_of_gb = mb.div_ceil(100);
+    format!("{}.{} GB", tenths_of_gb / 10, tenths_of_gb % 10)
 }
 
 /// Shows `text` in a blocking dialog, and returns when the user clicks OK.
@@ -836,6 +917,72 @@ mod tests {
         let dev = std::path::Path::new("Hindsight Dev");
         assert!(config_file().unwrap().ends_with(dev.join("bootstrap.json")));
         assert!(default_data_root().ends_with(dev));
+    }
+
+    // 主库打不开时，哪些情况算磁盘满，要腾出多少空间。错误码是在小磁盘上实测的：剩几 MB 时
+    // SQLite 报 FULL；几乎没有空间时建不出 -wal、-shm 文件，报的是 CANTOPEN 和 IOERR_SHMSIZE
+    #[test]
+    fn a_start_that_failed_on_a_full_disk_says_how_much_space_it_needs() {
+        use super::space_needed;
+        use rusqlite::ffi;
+        const MB: u64 = 1_000_000;
+        let needed_mb = |code, free_mb: Option<u64>, database_mb: u64| {
+            let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            space_needed(
+                &crate::storage::DbError::from(error).into(),
+                free_mb.map(|n| n * MB),
+                database_mb * MB,
+            )
+            .map(|bytes| bytes / MB)
+        };
+
+        // 数据库文件的 2 倍，最少 100 MB
+        assert_eq!(needed_mb(ffi::SQLITE_FULL, Some(9), 173), Some(346));
+        assert_eq!(needed_mb(ffi::SQLITE_FULL, Some(9), 2800), Some(5600));
+        assert_eq!(needed_mb(ffi::SQLITE_FULL, Some(9), 31), Some(100));
+        assert_eq!(needed_mb(ffi::SQLITE_CANTOPEN, Some(0), 0), Some(100));
+
+        // SQLite 说满了就是满了：系统报的剩余空间可能偏大，也可能查不到
+        assert_eq!(needed_mb(ffi::SQLITE_FULL, Some(9000), 173), Some(346));
+        assert_eq!(needed_mb(ffi::SQLITE_FULL, None, 173), Some(346));
+
+        // 别的错误码要看剩余空间够不够
+        assert_eq!(
+            needed_mb(ffi::SQLITE_IOERR_SHMSIZE, Some(3), 173),
+            Some(346)
+        );
+        assert_eq!(needed_mb(ffi::SQLITE_CANTOPEN, Some(345), 173), Some(346));
+        assert_eq!(needed_mb(ffi::SQLITE_CANTOPEN, Some(346), 173), None);
+        assert_eq!(needed_mb(ffi::SQLITE_CORRUPT, Some(500), 173), None);
+        assert_eq!(needed_mb(ffi::SQLITE_CANTOPEN, None, 173), None);
+    }
+
+    // 弹窗里的大小往上取整；满 1 GB 就用 GB，带一位小数
+    #[test]
+    fn sizes_in_the_full_disk_dialog_round_up() {
+        use super::size_text;
+        assert_eq!(size_text(100_000_000), "100 MB");
+        assert_eq!(size_text(346_000_001), "347 MB");
+        assert_eq!(size_text(999_000_000), "999 MB");
+        assert_eq!(size_text(999_000_001), "1.0 GB");
+        assert_eq!(size_text(5_600_000_000), "5.6 GB");
+        assert_eq!(size_text(5_600_000_001), "5.7 GB");
+    }
+
+    // 磁盘满时弹窗的文字：六种语言各不相同，都写出要腾多少空间；认不出的语言用英文
+    #[test]
+    fn full_disk_message_per_language() {
+        use super::full_disk_message;
+        assert_eq!(
+            full_disk_message("zh", 346_000_000),
+            "磁盘空间不足，Backglance 无法打开数据库。请清理出至少 346 MB 空间，再重新打开 Backglance。"
+        );
+        let texts: std::collections::BTreeSet<_> = ["zh", "tw", "ja", "pt", "es", "en"]
+            .map(|lang| full_disk_message(lang, 346_000_000))
+            .into();
+        assert_eq!(texts.len(), 6);
+        assert!(texts.iter().all(|t| t.contains("346 MB")), "{texts:?}");
+        assert_eq!(full_disk_message("xx", 1), full_disk_message("en", 1));
     }
 
     // 主库被更新版本升级过时对话框的文字：六种语言，有要装的版本就写出来，没有就请用户更新到

@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use rusqlite::Connection;
 
+use crate::platform::available_disk_bytes_at;
 use crate::storage::{DbResult, SqliteResultExt};
 
 const BYTES_PER_MIB: u64 = 1024 * 1024;
@@ -72,20 +73,6 @@ fn compact_with(
         started.elapsed().as_millis()
     );
     Ok(true)
-}
-
-/// Returns the free space, in bytes, of the disk partition that holds `path`.
-///
-/// `sysinfo` only gives a list of mount points. So this takes the partition whose mount point is
-/// the longest one that `path` starts with.
-fn available_disk_bytes_at(path: &Path) -> Option<u64> {
-    let disks = sysinfo::Disks::new_with_refreshed_list();
-    disks
-        .list()
-        .iter()
-        .filter(|d| path.starts_with(d.mount_point()))
-        .max_by_key(|d| d.mount_point().as_os_str().len())
-        .map(|d| d.available_space())
 }
 
 #[cfg(test)]

@@ -1215,14 +1215,20 @@ mod tests {
         let first = purge(&pool, Some(&mem), &dir, TEST_SELF_ID, &PurgeTarget::Private)
             .await
             .unwrap();
-        let outbox_after_first = outbox_days(&pool).await;
+        let outbox_writes = async || {
+            pool.0
+                .call(|conn| column::<String>(conn, "SELECT entity FROM outbox_writes", ()))
+                .await
+                .unwrap()
+        };
+        let after_first = outbox_writes().await;
         let second = purge(&pool, Some(&mem), &dir, TEST_SELF_ID, &PurgeTarget::Private)
             .await
             .unwrap();
 
         assert_ne!(first, PurgeReport::default());
         assert_eq!(second, PurgeReport::default());
-        assert_eq!(outbox_days(&pool).await, outbox_after_first);
+        assert_eq!(outbox_writes().await, after_first);
     }
 
     /// 删一个网站：连同跟随它的子域名，本机和别的设备记的行都删，别的网站不动。

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Local, Timelike};
 
+use crate::repo::sync::outbox::{enqueue, OutboxEntity, OutboxOp};
 use crate::storage::{migrations, utc_now_rfc3339, DbPool, SqliteResultExt};
 use crate::sync::cloud::drive::{DriveClient, InMemoryDriveStore};
 use crate::sync::cloud::webdav::{save_test_credentials, Call, FakeDav, WebDavClient};
@@ -136,12 +137,8 @@ pub(super) async fn insert_sealed(
             .db()?;
             let id = conn.last_insert_rowid();
             let payload = serde_json::json!({ "localDate": local_date_for_outbox }).to_string();
-            conn.execute(
-                "INSERT INTO sync_outbox(op, entity, entity_pk, payload, created_at, attempts, next_retry_at)
-                 VALUES('upsert', 'activity', ?, ?, ?, 0, ?)",
-                rusqlite::params![id.to_string(), payload, now, now],
-            )
-            .db()?;
+            let (op, entity) = (OutboxOp::Upsert, OutboxEntity::Activity);
+            enqueue(conn, op, entity, &id.to_string(), &payload).db()?;
             Ok(id)
         })
         .await

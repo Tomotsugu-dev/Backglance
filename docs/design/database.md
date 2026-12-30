@@ -104,7 +104,7 @@ Indexes: `(group_id)`.
 
 ## sync_outbox
 
-Queue of local changes waiting to be pushed to the cloud. Each business write enqueues a row in the same transaction, so a persisted change is always sync-reachable. Rows are deleted after a successful push.
+Queue of local changes waiting to be pushed to the cloud. Each business write enqueues a row in the same transaction, so a persisted change is always sync-reachable. Each cloud file has one row: a new change to the same file replaces the old row and keeps its failure count. Rows are deleted after a successful push.
 
 A backend switch enqueues a row for every file of this device, one per day with activity plus one per whole-table file, so the new backend gets all of this device's data (ADR-0011 §2).
 

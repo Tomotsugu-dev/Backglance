@@ -1625,12 +1625,12 @@
         "choosePrompt": "クラウドサービスを選ぶと、複数のデバイス間でアクティビティデータを同期します。スクリーンショットはアップロードされません。"
       },
       "stats": {
-        "pending": "保留中 {{count}} 件",
+        "pending_other": "未送信のファイル {{count}} 件",
         "synced": "同期済み · {{when}}",
         "waitingFirst": "初回同期を待機中",
-        "deadLetter": "· 失敗 {{count}} 件",
+        "deadLetter_other": "· 失敗したファイル {{count}} 件",
         "paused": "一時停止中",
-        "pausedPending": "一時停止中 · 保留中 {{count}} 件"
+        "pausedPending_other": "一時停止中 · 未送信のファイル {{count}} 件"
       },
       "editCreds": "認証情報を編集",
       "actions": {

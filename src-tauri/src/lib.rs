@@ -194,13 +194,17 @@ pub fn run() {
                     .expect("加载设备身份失败");
                 let pool = match bootstrap::init_database(&dev_meta).await {
                     Ok(pool) => pool,
-                    Err(e) => match storage::downgrade_guard::NewerLayout::find(&e) {
-                        Some(newer) => {
+                    Err(e) => {
+                        if let Some(newer) = storage::downgrade_guard::NewerLayout::find(&e) {
                             log::error!("main database: {e}");
                             bootstrap::refuse_newer_database(newer);
                         }
-                        None => panic!("初始化数据库失败: {e:?}"),
-                    },
+                        if let Some(needed_bytes) = bootstrap::space_needed_if_disk_full(&e) {
+                            log::error!("main database: {e}");
+                            bootstrap::refuse_full_disk(needed_bytes);
+                        }
+                        panic!("初始化数据库失败: {e:?}");
+                    }
                 };
 
                 let cfg = settings::load(&pool).await.expect("读取设置");

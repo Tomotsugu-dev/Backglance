@@ -72,6 +72,8 @@ struct State {
     refuse_move_overwrite: bool,
     /// 设了就让每个 `PUT` 回这个状态码和响应体，比如空间满的 507。
     fail_puts: Option<(u16, String)>,
+    /// `PUT` 的路径里带着其中一段文字，就回 500；别的文件照常。
+    fail_puts_naming: Vec<String>,
     /// 设了就让这个目录下的 `GET` 回这个状态码；目录外的（比如根目录的 manifest 文件）照常。
     fail_gets_under: Option<(String, u16)>,
     /// 还能放行几次 `GET`，用完回 503；`None` 是不限。
@@ -110,6 +112,7 @@ impl FakeDav {
                 root_appears_first: false,
                 refuse_move_overwrite: false,
                 fail_puts: None,
+                fail_puts_naming: Vec::new(),
                 fail_gets_under: None,
                 gets_left: None,
                 fail_propfinds: None,
@@ -210,6 +213,11 @@ impl FakeDav {
     pub(crate) async fn fail_puts(&self, failure: Option<(u16, &str)>) {
         self.state.lock().await.fail_puts =
             failure.map(|(status, body)| (status, body.to_string()));
+    }
+
+    /// 之后路径里带着其中一段文字的 `PUT` 都回 500，别的文件照常。
+    pub(crate) async fn fail_puts_naming(&self, parts: &[String]) {
+        self.state.lock().await.fail_puts_naming = parts.to_vec();
     }
 
     /// `Some((目录, 状态码))` 让之后这个目录下的 `GET` 都这样失败，`None` 恢复正常。
@@ -435,6 +443,9 @@ impl FakeDav {
         st.calls.push(Call::Put(path.to_string()));
         if let Some((status, body)) = &st.fail_puts {
             return Err(http_err("put", *status, body));
+        }
+        if st.fail_puts_naming.iter().any(|part| path.contains(part)) {
+            return Err(http_err("put", 500, ""));
         }
         if !st.dirs.contains(parent_of(path)) {
             return Err(http_err("put", st.missing_parent_status, path));
