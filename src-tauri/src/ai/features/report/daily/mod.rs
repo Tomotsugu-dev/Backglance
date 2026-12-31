@@ -61,12 +61,13 @@ impl<S: ProgressSink> DaySummaryRunner<S> {
         }
     }
 
-    /// 生成 `local_date` 的全部时段总结。
+    /// Generates the summaries of all segments of `local_date`.
     ///
-    /// - `force_refresh = false`：已有 `ok` 的段直接跳过复用。
-    /// - `force_refresh = true`：不前置删库，直接重跑所有段并用新结果原地覆盖；
-    ///   整轮跑完后再按有效段下标清理配置缩小或改非法留下的孤儿行。
-    /// - `profile`：决定 AI 能看到哪些活动。
+    /// - `force_refresh = false`: skips the segments that have text and did not fail last time.
+    /// - `force_refresh = true`: runs every segment again. Nothing is deleted first: a new
+    ///   result replaces the old one. After the whole run, rows of segments that are no longer
+    ///   in the settings, or no longer valid, are removed.
+    /// - `profile`: decides which activities the AI can see.
     pub async fn run(
         &self,
         local_date: NaiveDate,
@@ -102,18 +103,18 @@ impl<S: ProgressSink> DaySummaryRunner<S> {
         let ai = settings_repo::load(&self.pool).await?.ai;
 
         ai.check_ready(Task::Daily).map_err(Error::InvalidInput)?;
-        // 启动引擎前先读可见性策略：配置被删时直接报错，不白等模型加载
+        // Read this before the engine starts: if the profile was deleted, fail at once instead
+        // of after the model has loaded.
         let visible = AiDataPolicy::load(&self.pool.0, profile)
             .await?
             .main_filter();
 
         let date_str = local_date.format("%Y-%m-%d").to_string();
-        // 不前置 clear_day：引擎起不来或配置失效时，已有日报不会归零；
-        // 新内容通过 upsert 原地覆盖，孤儿段留到整轮跑完后统一清理。
+        // Do not clear the day here: if the engine cannot start, the old report must stay.
 
         let total_segments = ai.segments.len() as u32;
 
-        // 整轮持有引擎租约，防止其他任务中途换掉引擎
+        // Held for the whole run, so another task cannot switch the engine halfway.
         let engine = acquire_engine(
             &self.supervisor,
             &self.sink,
@@ -130,7 +131,7 @@ impl<S: ProgressSink> DaySummaryRunner<S> {
         let port = engine.as_ref().map_or(0, EngineGuard::port);
         let model = open_model(&ai, Task::Daily, port)?;
 
-        // 记录本轮有效段下标，循环结束后用来收敛掉孤儿行
+        // The valid segments of this run. Rows of all other segments are removed at the end.
         let mut kept: Vec<u32> = Vec::new();
         for (idx, seg) in ai.segments.iter().enumerate() {
             if self.cancel.load(Ordering::Relaxed) {
@@ -145,12 +146,14 @@ impl<S: ProgressSink> DaySummaryRunner<S> {
                 return Ok(());
             }
             if seg.end_hour <= seg.start_hour {
-                // 非法时段不加入 kept，整轮完成后会被清理掉
+                // Not added to `kept`, so its old row is removed at the end.
                 continue;
             }
             let index = idx as u32;
             kept.push(index);
-            if !force_refresh && self.segment_already_ok(&date_str, index).await? {
+            if !force_refresh
+                && ai_summaries::is_segment_done(&self.pool, DAILY_SOURCE, &date_str, index).await?
+            {
                 continue;
             }
             let target = SegmentTarget {
@@ -165,7 +168,8 @@ impl<S: ProgressSink> DaySummaryRunner<S> {
                 .await?;
         }
 
-        // 整轮顺利跑完（未被取消、未提前报错）才清理失效段；清理失败只打警告不影响本次结果
+        // Only reached when the run was not cancelled and did not return early. If the cleanup
+        // fails, the new summaries are still good.
         match ai_summaries::prune_segments_except(&self.pool, DAILY_SOURCE, &date_str, &kept).await
         {
             Ok(n) if n > 0 => log::info!("{DAILY_SOURCE} {date_str}: 清理 {n} 条失效段"),
@@ -187,13 +191,6 @@ impl<S: ProgressSink> DaySummaryRunner<S> {
 
     fn emit(&self, payload: SummaryProgress) {
         self.sink.emit_progress(payload);
-    }
-
-    async fn segment_already_ok(&self, date_str: &str, segment_idx: u32) -> Result<bool> {
-        let status =
-            ai_summaries::get_segment_status(&self.pool, DAILY_SOURCE, date_str, segment_idx)
-                .await?;
-        Ok(status.as_deref() == Some("ok"))
     }
 
     /// 跑单段：合成时间线与 top apps → 调模型 → 落库并推送 `segment_done`。
@@ -886,6 +883,78 @@ mod tests {
         assert_eq!(rows.len(), 1, "强刷后仍只应一行: {rows:?}");
         assert_eq!(rows[0].content, "第二版总结。", "强刷应覆盖成新内容");
         assert_eq!(bodies3.lock().unwrap().len(), 1);
+    }
+
+    /// 重新生成时有一段失败：这一段的旧正文留着，只记下错误；别的段照常换成新的。
+    /// 之后不强刷再跑一次，只补失败的那一段，补上后错误清掉。
+    #[tokio::test]
+    async fn failed_regeneration_keeps_the_old_segment() {
+        let pool = fresh_test_pool().await;
+        insert_act(&pool, "2026-05-15", 9, "VSCode", "a.rs", 300).await;
+        insert_act(&pool, "2026-05-15", 13, "VSCode", "a.rs", 300).await;
+        let segments = || vec![seg("早", 9, 12), seg("午", 13, 18)];
+        let run = |force: bool, sink: RecordingSink| {
+            let runner = make_runner(&pool, sink, Arc::new(AtomicBool::new(false)));
+            async move {
+                runner
+                    .run(
+                        date_2026_05_15(),
+                        DeviceFilter::All,
+                        force,
+                        &ProfileChoice::Main,
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+
+        let (port, _) =
+            spawn_scripted_openai_server(vec![Canned::Ok("旧的早。"), Canned::Ok("旧的午。")])
+                .await;
+        seed_cloud_settings(&pool, port, segments()).await;
+        run(false, RecordingSink::default()).await;
+        let before = ai_summaries::get_day(&pool, "daily", "2026-05-15")
+            .await
+            .unwrap();
+
+        let (port, _) =
+            spawn_scripted_openai_server(vec![Canned::Http500, Canned::Ok("新的午。")]).await;
+        seed_cloud_settings(&pool, port, segments()).await;
+        let sink = RecordingSink::default();
+        run(true, sink.clone()).await;
+
+        let rows = ai_summaries::get_day(&pool, "daily", "2026-05-15")
+            .await
+            .unwrap();
+        let failed = row_by_idx(&rows, 0);
+        assert_eq!(failed.content, "旧的早。", "失败不许清空旧正文");
+        assert_eq!(failed.status, "ok");
+        assert_eq!(
+            failed.generated_at,
+            row_by_idx(&before, 0).generated_at,
+            "生成时间不许往前走，否则同步会当成新内容"
+        );
+        assert!(failed.error.as_deref().is_some_and(|e| e.contains("500")));
+        assert_eq!(row_by_idx(&rows, 1).content, "新的午。");
+        // 界面仍然收到这一段失败的事件
+        let events = sink.events.lock().unwrap().clone();
+        let done = events
+            .iter()
+            .find(|p| p.phase == "segment_done" && p.segment_idx == Some(0))
+            .unwrap();
+        assert_eq!(done.status, Some("error"));
+        assert!(done.message.is_some());
+
+        let (port, bodies) = spawn_scripted_openai_server(vec![Canned::Ok("补上的早。")]).await;
+        seed_cloud_settings(&pool, port, segments()).await;
+        run(false, RecordingSink::default()).await;
+
+        assert_eq!(bodies.lock().unwrap().len(), 1, "只该补失败的那一段");
+        let rows = ai_summaries::get_day(&pool, "daily", "2026-05-15")
+            .await
+            .unwrap();
+        assert_eq!(row_by_idx(&rows, 0).content, "补上的早。");
+        assert_eq!(row_by_idx(&rows, 0).error, None);
     }
 
     /// 既没选本地模型也没选云端：进门即报 InvalidInput（前端错误条引导去配置），

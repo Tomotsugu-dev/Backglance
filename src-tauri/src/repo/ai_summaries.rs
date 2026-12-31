@@ -3,10 +3,11 @@
 //! 表结构见 [storage::migrations] 的 v18 (`AI_SUMMARIES_TABLE_SQL`)。
 //! 主键 `(local_date, segment_idx)` —— 每天每段一行，重跑同段直接 UPSERT 覆盖。
 //!
-//! 三种 status：
-//! - `ok`：模型正常出文，content 是 markdown 段落
-//! - `skipped_no_screenshots`：段内无截图（用户该时段没用电脑），content 空
-//! - `error`：LLM 报错或超时，content 空、error 字段填可读描述
+//! The values of `status`:
+//! - `ok`: the model wrote the text, and `content` holds it as Markdown. If `error` is set,
+//!   a later run failed and `content` is still the earlier text.
+//! - `skipped_no_screenshots`: the segment has no screenshots. `content` is empty.
+//! - `error`: the model failed or timed out. `content` is empty, and `error` says why.
 //!
 //! 不进 sync_outbox：本地产物 + 模型差异大，跨设备同步无意义。
 
@@ -143,37 +144,37 @@ pub async fn get_range(
     Ok(rows)
 }
 
-/// 拿某段已落库的 status；没行返回 None。给 Phase 2 step2_only 看到空 stored 时
-/// 区分"真空截图"（Phase 1 已写 skipped）跟"step 1 全失败"（Phase 1 已写 error）用。
-pub async fn get_segment_status(
+/// Returns whether this segment has text and its latest run did not fail.
+pub async fn is_segment_done(
     pool: &DbPool,
     source: &str,
     local_date: &str,
     segment_idx: u32,
-) -> Result<Option<String>> {
+) -> Result<bool> {
     let src = source.to_string();
     let date = local_date.to_string();
-    let row = pool
+    let done = pool
         .0
         .call(move |conn| {
-            let row = conn
-                .query_row(
-                    "SELECT status FROM ai_summaries
-                       WHERE source = ?1 AND local_date = ?2 AND segment_idx = ?3
-                       LIMIT 1",
-                    rusqlite::params![src, date, segment_idx as i64],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()
-                .db()?;
-            Ok(row)
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM ai_summaries
+                   WHERE source = ?1 AND local_date = ?2 AND segment_idx = ?3
+                     AND status = 'ok' AND error IS NULL)",
+                rusqlite::params![src, date, segment_idx as i64],
+                |r| r.get(0),
+            )
+            .db()
         })
         .await?;
-    Ok(row)
+    Ok(done)
 }
 
-/// 写入或覆盖一段。`generated_at` 自动用当前 UTC 时间填，调用方不用管。
-/// PK = (source, local_date, segment_idx)，所以 daily / weekly 互不冲突。
+/// Inserts or replaces one segment. An empty `generated_at` becomes the current UTC time.
+///
+/// The key is `(source, local_date, segment_idx)`, so daily and weekly rows never collide.
+///
+/// An `error` row does not replace an `ok` row. The old row only takes over `error`, and
+/// keeps its text and `generated_at`.
 pub async fn upsert_segment(pool: &DbPool, row: &SegmentSummaryRow) -> Result<()> {
     let mut row = row.clone();
     if row.generated_at.is_empty() {
@@ -181,6 +182,24 @@ pub async fn upsert_segment(pool: &DbPool, row: &SegmentSummaryRow) -> Result<()
     }
     pool.0
         .call(move |conn| {
+            if row.status == "error" {
+                let kept = conn
+                    .execute(
+                        "UPDATE ai_summaries SET error = ?4
+                          WHERE source = ?1 AND local_date = ?2 AND segment_idx = ?3
+                            AND status = 'ok'",
+                        rusqlite::params![
+                            row.source,
+                            row.local_date,
+                            row.segment_idx as i64,
+                            row.error,
+                        ],
+                    )
+                    .db()?;
+                if kept > 0 {
+                    return Ok(());
+                }
+            }
             conn.execute(
                 "INSERT INTO ai_summaries(
                      source, local_date, segment_idx, label, start_hour, end_hour,
@@ -311,11 +330,11 @@ pub async fn latest_generated_at(
     Ok(out)
 }
 
-/// 某 source 某天是否存在 status='error' 的段。
+/// Returns whether the latest run of any segment on this day failed. A segment that kept its
+/// earlier text counts too.
 ///
-/// 自动总结的账本(`latest_generated_at`)只看"生成时刻",不看结果:部分段失败时
-/// 成功段的 generated_at 照样把时间点标记成已完成,失败段从此永不补跑。
-/// 调度侧用这个函数把"还有失败段"从"已完成"里摘出来。
+/// [`latest_generated_at`] only knows the time, not the result. When some segments fail, the
+/// others still move it forward, so the time alone would hide the failed ones.
 pub async fn has_error_segment(pool: &DbPool, source: &str, local_date: &str) -> Result<bool> {
     let source = source.to_string();
     let local_date = local_date.to_string();
@@ -325,7 +344,8 @@ pub async fn has_error_segment(pool: &DbPool, source: &str, local_date: &str) ->
             let n: i64 = conn
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM ai_summaries
-                     WHERE source = ?1 AND local_date = ?2 AND status = 'error')",
+                     WHERE source = ?1 AND local_date = ?2
+                       AND (status = 'error' OR error IS NOT NULL))",
                     rusqlite::params![source, local_date],
                     |r| r.get(0),
                 )
@@ -841,18 +861,11 @@ mod tests {
         assert_eq!(weekly.len(), 1);
         assert_eq!(weekly[0].content, "weekly 第二版");
 
-        // get_segment_status 同样按 source 隔离：查不存在的 source 必须是 None，
-        // 否则会把别的 source 的状态误判成 daily 已跑过而跳段。
-        assert_eq!(
-            get_segment_status(&pool, "daily", date, 0).await.unwrap(),
-            Some("ok".to_string())
-        );
-        assert_eq!(
-            get_segment_status(&pool, "nonexistent", date, 0)
-                .await
-                .unwrap(),
-            None
-        );
+        // is_segment_done 同样按 source 隔离，否则别的 source 写过就会误跳这一段
+        assert!(is_segment_done(&pool, "daily", date, 0).await.unwrap());
+        assert!(!is_segment_done(&pool, "nonexistent", date, 0)
+            .await
+            .unwrap());
     }
 
     /// 同 (source, date, segment) 重跑必须整行覆盖。真实翻车场景：某段先失败
@@ -919,20 +932,47 @@ mod tests {
             Some("connection refused (port 8080)")
         );
 
-        // get_segment_status 是 Phase 2 区分「真无截图」vs「step1 全失败」的依据
-        assert_eq!(
-            get_segment_status(&pool, "daily", date, 0).await.unwrap(),
-            Some("skipped_no_screenshots".to_string())
-        );
-        assert_eq!(
-            get_segment_status(&pool, "daily", date, 1).await.unwrap(),
-            Some("error".to_string())
-        );
-        assert_eq!(
-            get_segment_status(&pool, "daily", date, 2).await.unwrap(),
-            None,
-            "没跑过的段必须返回 None，返回空串会让调用方误判已跑"
-        );
+        // 跳过的、失败的、没跑过的，下次都要再跑
+        for idx in 0u32..3 {
+            assert!(!is_segment_done(&pool, "daily", date, idx).await.unwrap());
+        }
+    }
+
+    /// 已有正文的段又生成失败：正文和生成时间不变，只多一条错误，定时生成还能找到它；
+    /// 再生成成功后，正文换成新的，错误清掉。
+    #[tokio::test]
+    async fn an_error_never_replaces_a_finished_segment() {
+        let pool = fresh_test_pool().await;
+        let date = "2026-07-20";
+        let old = seg("daily", date, 0);
+        upsert_segment(&pool, &old).await.unwrap();
+        assert!(is_segment_done(&pool, "daily", date, 0).await.unwrap());
+
+        let mut failed = seg("daily", date, 0);
+        failed.status = "error".to_string();
+        failed.content = String::new();
+        failed.model = "new-model.gguf".to_string();
+        failed.error = Some("LLM 超时".to_string());
+        failed.generated_at = "2026-07-21T01:02:03+00:00".to_string();
+        upsert_segment(&pool, &failed).await.unwrap();
+
+        let rows = get_day(&pool, "daily", date).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, "ok");
+        assert_eq!(rows[0].content, old.content);
+        assert_eq!(rows[0].model, old.model);
+        assert_eq!(rows[0].generated_at, old.generated_at);
+        assert_eq!(rows[0].error.as_deref(), Some("LLM 超时"));
+        assert!(!is_segment_done(&pool, "daily", date, 0).await.unwrap());
+        assert!(has_error_segment(&pool, "daily", date).await.unwrap());
+
+        let mut new = seg("daily", date, 0);
+        new.content = "新正文".to_string();
+        upsert_segment(&pool, &new).await.unwrap();
+        let rows = get_day(&pool, "daily", date).await.unwrap();
+        assert_eq!(rows[0].content, "新正文");
+        assert_eq!(rows[0].error, None);
+        assert!(!has_error_segment(&pool, "daily", date).await.unwrap());
     }
 
     /// generated_at 空串时自动补当前 UTC；调用方显式给了就原样存。
