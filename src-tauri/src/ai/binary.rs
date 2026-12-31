@@ -37,6 +37,9 @@ const EMIT_INTERVAL: Duration = Duration::from_millis(120);
 /// 国内网络慢的话十几分钟很正常
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
+/// 这么久没收到数据就算断线。
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// 给前端展示当前安装状态。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -233,6 +236,7 @@ where
     // 提前 HEAD 拿合计大小，前端进度条总数才能正确累计。
     let client = reqwest::Client::builder()
         .timeout(DOWNLOAD_TIMEOUT)
+        .read_timeout(STALL_TIMEOUT)
         .build()?;
     let mut sizes: Vec<Option<u64>> = Vec::with_capacity(assets.len());
     let mut combined_total: Option<u64> = Some(0);
@@ -1018,6 +1022,37 @@ mod tests {
         assert_eq!(files(&dir), new_engine());
         uninstall(&changing, &dir, async {}).await.unwrap();
         assert_eq!(files(&root.0), vec![]);
+    }
+
+    /// 连上了，但服务器一直不回话：几分钟内就要报错，不能等到 30 分钟的总超时。
+    /// 下载期间拿着锁，等多久，用户就有多久不能重试、不能卸载。
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_server_does_not_block_updates_for_long() {
+        let root = TempDir::with_old_engine();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/engine.zip", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok(connection) = listener.accept().await {
+                open.push(connection);
+            }
+        });
+
+        let started = tokio::time::Instant::now();
+        let result = install(
+            &Mutex::new(()),
+            &root.0.join(DIR),
+            Platform::WindowsX64Cpu,
+            "b2",
+            &[("engine.zip".to_string(), url)],
+            async {},
+            |_, _, _| {},
+        )
+        .await;
+
+        assert!(result.is_err());
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(5 * 60), "等了 {waited:?}");
     }
 
     /// 停引擎返回的守卫，要等目录换好、删好才放开：放早了，引擎可能又启动起来，占住旧目录。
