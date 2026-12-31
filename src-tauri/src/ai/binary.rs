@@ -264,43 +264,31 @@ fn release_url(tag: &str, asset: &str) -> String {
     format!("https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{asset}")
 }
 
-/// 带退避重试的 `remove_dir_all`。
+/// 执行 `op`，失败了等一会儿再试，一共 6 次、约 7 秒。全部失败时返回最后一次的错误。
 ///
-/// 触发场景：刚 `kill` llama-server 后立刻删目录，Windows 内核还没 unmap .exe / .dll
-/// 文件镜像，或者 Defender 仍在扫描，`remove_dir_all` 会回 PermissionDenied (os 5)。
-/// 实测 ~几百 ms 即可释放，所以退避序列 0.2s/0.5s/1s/2s/3s 共 ~7s。
-///
-/// 重试到底还失败就把最后一次错误带路径抛上去。
-/// 清空目录但保留 `keep` 里列出的文件名（本次要续传的 `.partial`）。
-/// 删除带退避重试，原因同 [`remove_dir_all_retry`]（Windows 释放 exe/dll 文件锁有窗口期）。
-async fn clear_dir_keep_partials(dir: &Path, keep: &[String]) -> Result<()> {
+/// llama-server 刚停时，Windows 还占着它的 exe 和 dll，Defender 也可能正在扫描，
+/// 这时删除和改名会被拒绝（PermissionDenied），等几百毫秒就好。
+async fn retry_while_locked(
+    stage: &'static str,
+    path: &Path,
+    mut op: impl FnMut() -> std::io::Result<()>,
+) -> Result<()> {
     const BACKOFFS_MS: [u64; 5] = [200, 500, 1000, 2000, 3000];
-    let mut last_err: Option<std::io::Error> = None;
-    for (attempt, delay_ms) in std::iter::once(0)
-        .chain(BACKOFFS_MS.iter().copied())
-        .enumerate()
-    {
-        if delay_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-        }
-        match try_clear_keep(dir, keep) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => {
-                log::warn!(
-                    "清理引擎目录第 {} 次失败: path={} kind={:?} err={e}",
-                    attempt + 1,
-                    dir.display(),
-                    e.kind()
-                );
-                last_err = Some(e);
-            }
+    let mut backoffs = BACKOFFS_MS.into_iter();
+    loop {
+        let Err(e) = op() else { return Ok(()) };
+        let details = format!("path={} kind={:?} err={e}", path.display(), e.kind());
+        log::warn!("引擎目录操作失败: stage={stage} {details}");
+        match backoffs.next() {
+            Some(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+            None => return Err(Error::EngineBinary { stage, details }),
         }
     }
-    Err(Error::EngineBinary {
-        stage: "cleanup",
-        details: format!("path={} err={:?}", dir.display(), last_err),
-    })
+}
+
+/// 清空目录但保留 `keep` 里列出的文件名（本次要续传的 `.partial`）。
+async fn clear_dir_keep_partials(dir: &Path, keep: &[String]) -> Result<()> {
+    retry_while_locked("cleanup", dir, || try_clear_keep(dir, keep)).await
 }
 
 fn try_clear_keep(dir: &Path, keep: &[String]) -> std::io::Result<()> {
@@ -320,51 +308,13 @@ fn try_clear_keep(dir: &Path, keep: &[String]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// 删除 `dir` 和里面的所有东西。`dir` 不存在也算成功。
 async fn remove_dir_all_retry(dir: &Path) -> Result<()> {
-    const BACKOFFS_MS: [u64; 5] = [200, 500, 1000, 2000, 3000];
-    let mut last_err: Option<std::io::Error> = None;
-    for (attempt, delay_ms) in std::iter::once(0)
-        .chain(BACKOFFS_MS.iter().copied())
-        .enumerate()
-    {
-        if delay_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-        }
-        match std::fs::remove_dir_all(dir) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => {
-                log::warn!(
-                    "remove_dir_all 第 {} 次失败: path={} kind={:?} err={e}",
-                    attempt + 1,
-                    dir.display(),
-                    e.kind()
-                );
-                last_err = Some(e);
-            }
-        }
-    }
-    // 走到这里说明所有重试都失败；理论上 last_err 必为 Some，但用 match 而非
-    // expect 避免未来逻辑修改后出现"早 return 但 last_err=None"的隐性 panic
-    match last_err {
-        Some(e) => Err(Error::EngineBinary {
-            stage: "cleanup",
-            details: format!(
-                "remove_dir_all 失败（重试 {} 次仍被拒）: path={} err={e}（kind={:?}）",
-                BACKOFFS_MS.len() + 1,
-                dir.display(),
-                e.kind()
-            ),
-        }),
-        None => Err(Error::EngineBinary {
-            stage: "cleanup",
-            details: format!(
-                "remove_dir_all 失败（重试 {} 次但无错误捕获）: path={}",
-                BACKOFFS_MS.len() + 1,
-                dir.display()
-            ),
-        }),
-    }
+    retry_while_locked("cleanup", dir, || match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    })
+    .await
 }
 
 /// 删除当前平台的安装目录（NSIS 卸载向导可调；UI 卸载按钮也走这里）。
