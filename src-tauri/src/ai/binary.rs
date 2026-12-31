@@ -444,7 +444,7 @@ where
 
     // 断点续传：dest（.partial）已有字节 → 带 Range 头接着下。
     // GitHub releases 支持 Range；服务器不认（返 200 而非 206）就 truncate 重头。
-    let resume_from = tokio::fs::metadata(dest)
+    let mut resume_from = tokio::fs::metadata(dest)
         .await
         .map(|m| m.len())
         .unwrap_or(0);
@@ -452,7 +452,12 @@ where
     if resume_from > 0 {
         req = req.header(reqwest::header::RANGE, format!("bytes={resume_from}-"));
     }
-    let resp = req.send().await?;
+    let mut resp = req.send().await?;
+    if resume_from > 0 && resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        // 后面没有内容了：上次已经下完，但没解压完程序就退出了。从头下载
+        resume_from = 0;
+        resp = client.get(url).send().await?;
+    }
     let status = resp.status();
     if !status.is_success() {
         return Err(Error::EngineBinary {
@@ -1016,6 +1021,19 @@ mod tests {
         let half = engine.len() / 2;
         put_partial(&root, &engine[..half]);
         engine[..half].fill(0xFF);
+
+        let (result, _) = update(&root, engine, "cudart.zip").await;
+
+        result.unwrap();
+        assert_eq!(files(&root.0.join(DIR)), new_engine());
+    }
+
+    /// 上次刚下完、还没解压完程序就退出了：没有剩下的可以接着下，服务器回 416。这次要能装好。
+    #[tokio::test]
+    async fn a_retry_works_after_a_finished_download() {
+        let root = TempDir::new();
+        let engine = zip_of("llama-server.exe", "new");
+        put_partial(&root, &engine);
 
         let (result, _) = update(&root, engine, "cudart.zip").await;
 

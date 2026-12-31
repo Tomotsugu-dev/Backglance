@@ -14,7 +14,7 @@ use tokio::net::{TcpListener, TcpStream};
 /// 服务器怎么对待请求里的 Range。
 #[derive(Clone, Copy)]
 pub(crate) enum RangeSupport {
-    /// 回 206 和要的那一段。
+    /// 回 206 和要的那一段。要的位置在文件末尾之后时回 416。
     Followed,
     /// 不理会 Range，回 200 和整个文件。
     Ignored,
@@ -98,13 +98,23 @@ async fn serve(
         (None, _, _) => ("404 Not Found".to_string(), &[][..]),
         (Some(file), Some(asked), RangeSupport::Followed) => {
             let (first, last) = byte_range(asked, file.len());
-            (
-                format!(
-                    "206 Partial Content\r\nContent-Range: bytes {first}-{last}/{}",
-                    file.len()
-                ),
-                &file[first..=last],
-            )
+            if first >= file.len() {
+                (
+                    format!(
+                        "416 Range Not Satisfiable\r\nContent-Range: bytes */{}",
+                        file.len()
+                    ),
+                    &[][..],
+                )
+            } else {
+                (
+                    format!(
+                        "206 Partial Content\r\nContent-Range: bytes {first}-{last}/{}",
+                        file.len()
+                    ),
+                    &file[first..=last],
+                )
+            }
         }
         (Some(file), _, _) => ("200 OK".to_string(), &file[..]),
     };
