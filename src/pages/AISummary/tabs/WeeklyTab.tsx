@@ -35,7 +35,13 @@ import { MarkdownText } from "../../../components/MarkdownText/MarkdownText";
 import { Button } from "../../../components/Button/Button";
 import { IconButton } from "../../../components/Button/IconButton";
 import { PeriodNav } from "../../../components/PeriodNav/PeriodNav";
-import { MainButton, NoticeBars, ReportHeader, ReportStatus } from "./ReportControls";
+import {
+  KeptOldNotice,
+  MainButton,
+  NoticeBars,
+  ReportHeader,
+  ReportStatus,
+} from "./ReportControls";
 import ctl from "./ReportControls.module.css";
 import { SegmentTimeline, SegmentTimelineRow } from "./SegmentTimeline";
 import tl from "./SegmentTimeline.module.css";
@@ -988,7 +994,10 @@ function WeekBody({ state, emptyHint, editing, onSaveEdit, onCancelEdit }: WeekB
       return editing ? (
         <SummaryEditor initial={state.row.content} onSave={onSaveEdit} onCancel={onCancelEdit} />
       ) : (
-        <MarkdownText text={state.row.content} className={styles.bodyText} />
+        <>
+          <KeptOldNotice error={state.row.error} />
+          <MarkdownText text={state.row.content} className={styles.bodyText} />
+        </>
       );
     case "error":
       return (

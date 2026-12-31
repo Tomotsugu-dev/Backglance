@@ -1924,6 +1924,7 @@
       "note": "Markdown works here. Regenerating replaces your edits.",
       "saving": "Saving…"
     },
+    "keptOld": "Could not regenerate. The text below is the earlier one. Reason: ",
     "weekly": {
       "title": "Weekly",
       "hint": "Weekly activity rollup with date + theme breakdown.",

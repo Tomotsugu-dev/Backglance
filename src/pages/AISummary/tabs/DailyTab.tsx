@@ -28,7 +28,13 @@ import {
 import { Button } from "../../../components/Button/Button";
 import { IconButton } from "../../../components/Button/IconButton";
 import { PeriodNav } from "../../../components/PeriodNav/PeriodNav";
-import { MainButton, NoticeBars, ReportHeader, ReportStatus } from "./ReportControls";
+import {
+  KeptOldNotice,
+  MainButton,
+  NoticeBars,
+  ReportHeader,
+  ReportStatus,
+} from "./ReportControls";
 import ctl from "./ReportControls.module.css";
 import { SegmentTimeline, SegmentTimelineRow } from "./SegmentTimeline";
 import tl from "./SegmentTimeline.module.css";
@@ -170,7 +176,10 @@ export default function DailyTab() {
       };
       setRows((prev) => {
         const next = new Map(prev);
-        next.set(ev.segmentIdx!, row);
+        const old = prev.get(ev.segmentIdx!);
+        // 跟后端存的一样：失败时旧正文留着，只记下错误
+        const keepOld = ev.status === "error" && old?.status === "ok";
+        next.set(ev.segmentIdx!, keepOld ? { ...old, error: row.error } : row);
         return next;
       });
     });
@@ -731,7 +740,10 @@ function RowBody({
       return editing ? (
         <SummaryEditor initial={state.row.content} onSave={onSaveEdit} onCancel={onCancelEdit} />
       ) : (
-        <MarkdownText text={state.row.content} className={tl.bodyText} />
+        <>
+          <KeptOldNotice error={state.row.error} />
+          <MarkdownText text={state.row.content} className={tl.bodyText} />
+        </>
       );
     case "skipped":
       return (
