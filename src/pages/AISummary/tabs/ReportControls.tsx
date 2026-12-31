@@ -1,10 +1,36 @@
 // 日报、周报共用的控件：页面顶部（副标题、时段切换、操作按钮、模型）、内容框里的状态行和提示条。
 // 样式在 ReportControls.module.css；占位条、错误框这类正文里的样式也在那里，各 tab 直接引用。
 import type { ReactNode } from "react";
-import { AlertTriangle, Check, Loader2, Play, RefreshCcw, Square, X } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import {
+  AlertCircle,
+  AlertTriangle,
+  Check,
+  Loader2,
+  Play,
+  RefreshCcw,
+  Square,
+  X,
+} from "lucide-react";
 import { Button } from "../../../components/Button/Button";
 import { IconButton } from "../../../components/Button/IconButton";
+import { localizeAiError } from "../../../lib/aiErrors";
 import styles from "./ReportControls.module.css";
+
+/** 重新生成失败、旧正文还留着时，放在正文上面的说明。没失败时什么都不画。 */
+export function KeptOldNotice({ error }: { error: string | null }) {
+  const { t } = useTranslation();
+  if (!error) return null;
+  return (
+    <div className={`${styles.errorBox} ${styles.keptOld}`}>
+      <AlertCircle size={14} strokeWidth={2} />
+      <span className={styles.errorText}>
+        <strong>{t("aiSummary.keptOld")}</strong>
+        {localizeAiError(error)}
+      </span>
+    </div>
+  );
+}
 
 interface ReportHeaderProps {
   subtitle: string;

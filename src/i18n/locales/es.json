@@ -1924,6 +1924,7 @@
       "note": "Admite Markdown. Regenerar reemplaza tus cambios.",
       "saving": "Guardando…"
     },
+    "keptOld": "No se pudo regenerar. El texto de abajo es el anterior. Motivo: ",
     "weekly": {
       "title": "Semanal",
       "hint": "Resumen semanal de actividad con desglose por fecha y tema.",

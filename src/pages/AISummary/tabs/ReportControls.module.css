@@ -156,6 +156,11 @@
   line-height: 1.5;
 }
 
+/* 下面紧跟着旧正文 */
+.keptOld {
+  margin-bottom: calc(10px * var(--density));
+}
+
 .errorBox > svg {
   flex: none;
 }

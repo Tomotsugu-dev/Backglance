@@ -21,13 +21,13 @@ pub(super) struct SegmentTarget<'a> {
     pub end_hour: u8,
 }
 
-/// 为单个时段调用模型生成总结并落库。
+/// Asks the model for the summary of one segment and saves the result.
 ///
-/// 落库语义：
-/// - 模型成功：写入 `status = "ok"` 和正文。
-/// - 模型失败：写入 `status = "error"` 和错误描述，返回 `Ok` 让日报继续跑后面的段。
-/// - 按下停止：中断在途请求并返回 [`Error::SummaryCancelled`]，**不写库**。
-/// - 写库失败仅记录错误日志不抛错，确保调用方仍能发 `segment_done` 更新界面。
+/// - The model succeeds: saves `status = "ok"` and the text.
+/// - The model fails: saves the error and keeps the text that is already there. Returns `Ok`,
+///   so the report goes on with the next segments.
+/// - Stop is pressed: ends the request and returns [`Error::SummaryCancelled`]. Saves nothing.
+/// - Saving fails: only logs it, so the caller can still emit `segment_done`.
 pub(super) async fn summarize_segment(
     pool: &DbPool,
     model: &Step2Chat,
@@ -88,7 +88,7 @@ pub(super) async fn summarize_segment(
         ),
     };
 
-    // 磁盘满或库锁导致写库失败时不中止整轮，让上层照常推送 `segment_done`
+    // A full disk or a locked database must not stop the whole run.
     if let Err(e) = ai_summaries::upsert_segment(pool, &row).await {
         log::error!(
             "ai_summaries upsert 失败（段 {} status={}）：{e}",

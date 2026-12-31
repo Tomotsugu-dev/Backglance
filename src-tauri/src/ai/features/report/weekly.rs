@@ -66,12 +66,15 @@ impl<S: ProgressSink> WeekSummaryRunner<S> {
         }
     }
 
-    /// 生成以 `week_start`（必须为周一）开始这一周的周报。
+    /// Generates the weekly report of the week that starts on `week_start`, which must be a Monday.
     ///
-    /// - `force_refresh = false` 且已有 `ok` 行时，直接发 `all_done` 早返回。
-    /// - 重跑时旧周报留到本轮写下结果才被覆盖：取消或引擎起不来时旧周报还在。
-    /// - `allow_missing_days = true` 时，缺日报的天用当日 top apps 替代；整周无日报但有活动也能跑。
-    /// - `profile` 控制应用统计的可见范围；已有日报正文按原文读取。
+    /// - `force_refresh = false`: if there is a report and its latest run did not fail, only
+    ///   emits `all_done`.
+    /// - The old report is replaced only when the new one succeeds. It stays after a stop or
+    ///   a failure.
+    /// - `allow_missing_days = true`: the top apps of a day take the place of its missing daily
+    ///   report. A week with activity but no daily reports works too.
+    /// - `profile` decides which apps the AI can see. The text of the daily reports is used as is.
     pub async fn run(
         &self,
         week_start: NaiveDate,
@@ -138,7 +141,15 @@ impl<S: ProgressSink> WeekSummaryRunner<S> {
         let week_key = week_start.format("%Y-%m-%d").to_string();
         let end_key = week_end.format("%Y-%m-%d").to_string();
 
-        if !force_refresh && self.weekly_already_ok(&week_key).await? {
+        if !force_refresh
+            && ai_summaries::is_segment_done(
+                &self.pool,
+                WEEKLY_SOURCE,
+                &week_key,
+                WEEKLY_SEGMENT_IDX,
+            )
+            .await?
+        {
             self.emit_phase("all_done", &week_key, None, None);
             return Ok(());
         }
@@ -151,7 +162,6 @@ impl<S: ProgressSink> WeekSummaryRunner<S> {
             .await?
             .main_filter();
 
-        // 拉取本周全部日报段并按日期分组
         let daily_rows =
             ai_summaries::get_range(&self.pool, DAILY_SOURCE, &week_key, &end_key).await?;
         let lang = ai.prompt_language.as_str().to_string();
@@ -167,7 +177,7 @@ impl<S: ProgressSink> WeekSummaryRunner<S> {
                 .await;
         }
 
-        // 宽松模式：缺日报的天用当日 top apps 补位，既没日报也没活动的天直接跳过
+        // The top apps take the place of a missing daily report. A day with neither is left out.
         if allow_missing_days {
             let present_dates: HashSet<String> = days.iter().map(|(d, _, _)| d.clone()).collect();
             let mut day = week_start;
@@ -198,7 +208,8 @@ impl<S: ProgressSink> WeekSummaryRunner<S> {
             days.sort_by(|a, b| a.0.cmp(&b.0));
         }
 
-        // 启动引擎前先查整周 top apps，无任何活动时早退，省去加载模型
+        // Read these before the engine starts: a week without activity ends here, and the model
+        // is not loaded for nothing.
         let top_apps = ai_summaries::list_range_top_apps(
             &self.pool,
             &week_key,
@@ -227,7 +238,7 @@ impl<S: ProgressSink> WeekSummaryRunner<S> {
             return Err(Error::SummaryCancelled);
         }
 
-        // 整轮持有引擎租约，防止其他任务中途换掉引擎
+        // Held for the whole run, so another task cannot switch the engine halfway.
         let engine = acquire_engine(
             &self.supervisor,
             &self.sink,
@@ -270,7 +281,7 @@ impl<S: ProgressSink> WeekSummaryRunner<S> {
             self.emit(p);
         }
 
-        // 生成中途按停止时不写库，保留旧周报
+        // After a stop, save nothing and keep the old report.
         let chat_result = cancellable(&self.cancel, model.chat(&system, &user_text)).await;
         if matches!(chat_result, Err(Error::SummaryCancelled)) {
             return Err(Error::SummaryCancelled);
@@ -292,8 +303,9 @@ impl<S: ProgressSink> WeekSummaryRunner<S> {
                 },
                 "ok",
             ),
-            // TODO: 这行错误会盖掉旧周报。开了同步时，它还会盖掉别的设备上正常的周报：
-            // 合并按 generated_at 新的赢，推送也不过滤错误行。日报一样，要改两个一起改。
+            // TODO: without an old report on this device, this saves an `error` row. With sync on,
+            // that row can replace a good report on another device: the later `generated_at` wins,
+            // and error rows are uploaded too. The daily report has the same problem.
             Err(e) => (
                 SegmentSummaryRow {
                     source: WEEKLY_SOURCE.to_string(),
@@ -312,7 +324,7 @@ impl<S: ProgressSink> WeekSummaryRunner<S> {
             ),
         };
 
-        // 写库失败仅打日志不中断，确保前端仍能收到 `segment_done`
+        // Only log a failed save, so the page still gets `segment_done`.
         if let Err(e) = ai_summaries::upsert_segment(&self.pool, &row).await {
             log::error!(
                 "ai_summaries upsert 失败（weekly {} status={}）：{e}",
@@ -337,19 +349,8 @@ impl<S: ProgressSink> WeekSummaryRunner<S> {
         Ok(())
     }
 
-    async fn weekly_already_ok(&self, week_key: &str) -> Result<bool> {
-        let status = ai_summaries::get_segment_status(
-            &self.pool,
-            WEEKLY_SOURCE,
-            week_key,
-            WEEKLY_SEGMENT_IDX,
-        )
-        .await?;
-        Ok(status.as_deref() == Some("ok"))
-    }
-
-    /// 这一周没有可用材料时写一行 `error` 并推送 `segment_done` / `all_done`。
-    /// 写之前先查 `cancel`，避免 OCR 清积压或查库期间按停止时把旧周报盖掉。
+    /// Saves an error for a week that has nothing to summarize, and emits `segment_done` and
+    /// `all_done`. If Stop was pressed before this, saves nothing.
     async fn write_no_data_error(
         &self,
         week_key: &str,
@@ -758,6 +759,51 @@ mod tests {
             weekly_rows(&pool).await,
             vec![("ok".to_string(), "新周报".to_string())]
         );
+    }
+
+    #[tokio::test]
+    async fn failed_generation_keeps_old_weekly_report() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        seed_old_report(&pool).await;
+        let (port, _) = spawn_scripted_openai_server(vec![Canned::Http500]).await;
+        seed_cloud_settings(&pool, port, Vec::new()).await;
+        let sink = RecordingSink::default();
+
+        make_runner(&pool, sink.clone(), Arc::new(AtomicBool::new(false)))
+            .run(old_week_start(), true, false, &ProfileChoice::Main)
+            .await
+            .unwrap();
+
+        assert_eq!(weekly_rows(&pool).await, old_report_only());
+        let events = sink.events.lock().unwrap().clone();
+        let done = events.iter().find(|p| p.phase == "segment_done").unwrap();
+        assert_eq!(done.status, Some("error"));
+        assert!(done.message.as_deref().is_some_and(|m| m.contains("500")));
+    }
+
+    /// 日报删光以后再重新生成周报：没有材料，旧周报要留着。
+    #[tokio::test]
+    async fn missing_daily_reports_keep_old_weekly_report() {
+        let pool = crate::repo::test_util::fresh_test_pool().await;
+        let old_weekly = SegmentSummaryRow {
+            source: WEEKLY_SOURCE.to_string(),
+            ..row(OLD_WEEK, 0, "", (0, 0), "旧周报", "ok")
+        };
+        ai_summaries::upsert_segment(&pool, &old_weekly)
+            .await
+            .unwrap();
+        seed_missing_local_model(&pool).await;
+
+        make_runner(
+            &pool,
+            RecordingSink::default(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .run(old_week_start(), true, false, &ProfileChoice::Main)
+        .await
+        .unwrap();
+
+        assert_eq!(weekly_rows(&pool).await, old_report_only());
     }
 
     #[tokio::test]
