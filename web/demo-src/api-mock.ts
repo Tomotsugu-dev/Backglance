@@ -87,6 +87,7 @@ export function dtoToDaySummary(dto: DaySummaryDto): DaySummary {
 // 重新导出原 api 里的事件常量
 export const MODEL_DOWNLOAD_EVENT = "ai://model-download-progress";
 export const ENGINE_DOWNLOAD_EVENT = "ai://engine-download-progress";
+export const ENGINE_DOWNLOAD_FAILED_EVENT = "ai://engine-download-failed";
 export const SUMMARY_PROGRESS_EVENT = "ai://summary-progress";
 /** OAuth 授权 URL 就绪事件——demo 里永不触发，仅满足消费方 import。 */
 export const OAUTH_URL_EVENT = "sync://oauth-url";

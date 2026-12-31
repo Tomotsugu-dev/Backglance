@@ -23,6 +23,7 @@ import { TextInput } from "../../../../components/TextInput/TextInput";
 import {
   api,
   ENGINE_DOWNLOAD_EVENT,
+  ENGINE_DOWNLOAD_FAILED_EVENT,
   type DownloadSources,
   type EngineDownloadProgress,
   type EngineStatus,
@@ -80,12 +81,25 @@ function EngineRow({ status, refresh }: RowProps) {
   useEffect(() => {
     // 只管引擎这一段；文字识别组件的进度（stage = runtime）归下面那一行
     const p = listen<EngineDownloadProgress>(ENGINE_DOWNLOAD_EVENT, (ev) => {
-      if (ev.payload.stage !== "runtime") setProgress(ev.payload);
+      if (ev.payload.stage === "runtime") return;
+      setProgress(ev.payload);
+      // 更新可能是离开本页之前点的，那次点击已经管不到现在的页面。失败时同理
+      if (ev.payload.phase === "done") {
+        setError(null);
+        void refresh();
+        setTimeout(() => setProgress(null), 800);
+      }
+    });
+    const failed = listen<string>(ENGINE_DOWNLOAD_FAILED_EVENT, (ev) => {
+      setError(message(ev.payload));
+      setProgress(null);
+      void refresh();
     });
     return () => {
       void p.then((unlisten) => unlisten());
+      void failed.then((unlisten) => unlisten());
     };
-  }, []);
+  }, [refresh]);
 
   const installed = status.installed;
   const stale =

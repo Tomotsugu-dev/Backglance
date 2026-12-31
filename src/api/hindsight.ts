@@ -407,6 +407,9 @@ export interface EngineDownloadProgress {
 /** 后端 emit 进度事件用的事件名。前端 listen 它。 */
 export const ENGINE_DOWNLOAD_EVENT = "ai://engine-download-progress";
 
+/** 引擎下载失败时发，payload 是错误文字。 */
+export const ENGINE_DOWNLOAD_FAILED_EVENT = "ai://engine-download-failed";
+
 /** AI 总结进度事件（Phase 1B-γ）。 */
 export const SUMMARY_PROGRESS_EVENT = "ai://summary-progress";
 
