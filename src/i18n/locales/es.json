@@ -1911,6 +1911,7 @@
       "cloudUnavailable": "La API en la nube elegida está incompleta o no está disponible. Comprueba la Base URL y el modelo en Ajustes → IA → API en la nube.",
       "modelMissing": "No se encontró el archivo del modelo local seleccionado. Puede haberse eliminado o movido.",
       "engineMissing": "El motor de IA no está instalado. Descárgalo en Ajustes → IA.",
+      "engineUpdating": "El motor de IA ya se está actualizando o desinstalando. Inténtalo de nuevo cuando termine.",
       "llmEmptyReasoning": "El modelo agotó el límite de salida al razonar. Reduce o desactiva el modo de razonamiento, amplía el contexto o cambia de modelo.",
       "llmEmptyEos": "El modelo terminó sin generar salida. Prueba a cambiar de modelo en la parte superior de la página Resumen de IA.",
       "llmEmptyTruncated": "La salida del modelo se truncó antes de generar texto útil. Reduce el razonamiento, amplía el contexto o cambia de modelo.",

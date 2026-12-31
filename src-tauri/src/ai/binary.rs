@@ -14,8 +14,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Serialize;
+use tokio::sync::Mutex;
 
 use crate::ai::download_sources::DownloadSources;
+use crate::ai::engine::EngineStopGuard;
 use crate::ai::platform::{self, Platform};
 use crate::error::{Error, Result};
 
@@ -23,6 +25,9 @@ const ENGINE_SUBDIR: &str = "ai/bin";
 
 /// 引擎目录里记版本号的文件。
 const VERSION_FILE: &str = ".llama-cpp-version";
+
+/// 更新或卸载时拿着它。两个同时做的话，会互相删对方的文件。
+static CHANGING: Mutex<()> = Mutex::const_new(());
 
 /// 进度回调每次最少间隔 120ms，避免一秒钟刷上千次事件搞爆前端。
 /// 完成态（done / total 命中）会立即发，不受节流。
@@ -128,8 +133,8 @@ fn has_cudart_runtime(dir: &Path) -> bool {
 
 /// 下载并安装当前平台的引擎。失败时，已装的旧引擎不变，照样能用。
 ///
-/// `stop_engine` 停掉正在运行的引擎：引擎运行时，Windows 不让改名它所在的目录。新引擎全部
-/// 备好、要换目录时才执行它，所以下载期间旧引擎还能用。
+/// `stop_engine` 停掉正在运行的引擎，返回的守卫活着时它不会再启动：引擎运行时，Windows
+/// 不让改名它所在的目录。新引擎全部备好、要换目录时才执行它，所以下载期间旧引擎还能用。
 ///
 /// 对 CUDA 平台会按顺序下两个 zip（主 binary + NVIDIA cudart runtime），
 /// 解压到同一目录；进度按合计字节累计上报，前端只看到一条连续的进度条。
@@ -139,9 +144,13 @@ fn has_cudart_runtime(dir: &Path) -> bool {
 /// - `Verifying` / `Extracting` / `Done`: `(0, None)` 单点信号
 ///
 /// 调用方拿到 `Done` 即知安装完成。
+///
+/// # Errors
+///
+/// 已经有一个更新或卸载在进行时，返回 [`Error::EngineUpdating`]。
 pub async fn download<F>(
     sources: &DownloadSources,
-    stop_engine: impl Future<Output = ()>,
+    stop_engine: impl Future<Output = EngineStopGuard>,
     progress: F,
 ) -> Result<()>
 where
@@ -159,23 +168,26 @@ where
         assets.push((cudart.to_string(), url));
     }
 
-    install(&platform_dir(p)?, p, tag, &assets, stop_engine, progress).await
+    let dir = platform_dir(p)?;
+    install(&CHANGING, &dir, p, tag, &assets, stop_engine, progress).await
 }
 
 /// 用 `assets` 换掉 `dir` 里的引擎。`assets` 的每一项是（文件名，下载地址）。
 ///
 /// 新引擎先在 `<dir>.new` 里备好，全部成功了才动 `dir`。
-async fn install<F>(
+async fn install<F, G>(
+    changing: &Mutex<()>,
     dir: &Path,
     p: Platform,
     tag: &str,
     assets: &[(String, String)],
-    stop_engine: impl Future<Output = ()>,
+    stop_engine: impl Future<Output = G>,
     mut progress: F,
 ) -> Result<()>
 where
     F: FnMut(DownloadPhase, u64, Option<u64>) + Send,
 {
+    let _changing = changing.try_lock().map_err(|_| Error::EngineUpdating)?;
     let old_dir = sibling(dir, ".old");
     if !dir.exists() && old_dir.exists() {
         // 上次换到一半程序就退出了，先把旧引擎放回来
@@ -188,7 +200,7 @@ where
     if !ready {
         prepare(&new_dir, p, tag, assets, &mut progress).await?;
     }
-    stop_engine.await;
+    let _stopped = stop_engine.await;
     replace_dir(&new_dir, dir).await?;
     progress(DownloadPhase::Done, 0, None);
     Ok(())
@@ -413,12 +425,23 @@ async fn remove_dir_all_retry(dir: &Path) -> Result<()> {
     .await
 }
 
-/// 删除当前平台的引擎，连同没下完的和没删掉的旧引擎。
-pub async fn delete() -> Result<()> {
-    uninstall(&platform_dir(platform::detect())?).await
+/// 删除当前平台的引擎，连同没下完的和没删掉的旧引擎。`stop_engine` 见 [`download`]。
+///
+/// # Errors
+///
+/// 已经有一个更新或卸载在进行时，返回 [`Error::EngineUpdating`]，不停引擎。
+pub async fn delete(stop_engine: impl Future<Output = EngineStopGuard>) -> Result<()> {
+    let dir = platform_dir(platform::detect())?;
+    uninstall(&CHANGING, &dir, stop_engine).await
 }
 
-async fn uninstall(dir: &Path) -> Result<()> {
+async fn uninstall<G>(
+    changing: &Mutex<()>,
+    dir: &Path,
+    stop_engine: impl Future<Output = G>,
+) -> Result<()> {
+    let _changing = changing.try_lock().map_err(|_| Error::EngineUpdating)?;
+    let _stopped = stop_engine.await;
     // `dir` 最后删。先删它的话，`.old` 没删干净时，[`install`] 会把残骸当成旧引擎放回来
     for suffix in [".old", ".new", ""] {
         remove_dir_all_retry(&sibling(dir, suffix)).await?;
@@ -798,6 +821,7 @@ mod tests {
         let dir = root.0.join(DIR);
         let mut at_stop = None;
         let result = install(
+            &Mutex::new(()),
             &dir,
             Platform::WindowsX64Cuda12,
             "b2",
@@ -929,6 +953,7 @@ mod tests {
 
         for name in ["engine.zip", "missing.zip"] {
             let result = install(
+                &Mutex::new(()),
                 &dir,
                 Platform::WindowsX64Cpu,
                 "b2",
@@ -949,9 +974,90 @@ mod tests {
         root.put(".new", &new_engine());
         root.put(".old", &old_engine());
 
-        uninstall(&root.0.join(DIR)).await.unwrap();
+        uninstall(&Mutex::new(()), &root.0.join(DIR), async {})
+            .await
+            .unwrap();
 
         assert_eq!(files(&root.0), vec![]);
+    }
+
+    /// 更新做到一半时，又来一次更新和一次卸载：都拒绝，也不去停引擎。先来的那次照样装好，
+    /// 做完以后可以卸载。
+    #[tokio::test]
+    async fn refuses_a_second_change_while_one_is_running() {
+        let root = TempDir::with_old_engine();
+        root.put(".new", &new_engine());
+        let dir = root.0.join(DIR);
+        let changing = Mutex::new(());
+        let mut second = Vec::new();
+
+        install(
+            &changing,
+            &dir,
+            Platform::WindowsX64Cuda12,
+            "b2",
+            &[],
+            async {
+                let stop = async { panic!("被拒绝的不该停引擎") };
+                second.push(uninstall::<()>(&changing, &dir, stop).await);
+                let stop = async { panic!("被拒绝的不该停引擎") };
+                let p = Platform::WindowsX64Cuda12;
+                second.push(
+                    install::<_, ()>(&changing, &dir, p, "b2", &[], stop, |_, _, _| {}).await,
+                );
+            },
+            |_, _, _| {},
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            second[..],
+            [Err(Error::EngineUpdating), Err(Error::EngineUpdating)]
+        ));
+        assert_eq!(files(&dir), new_engine());
+        uninstall(&changing, &dir, async {}).await.unwrap();
+        assert_eq!(files(&root.0), vec![]);
+    }
+
+    /// 停引擎返回的守卫，要等目录换好、删好才放开：放早了，引擎可能又启动起来，占住旧目录。
+    /// 这期间别的更新和卸载也要一直被拒绝。
+    #[tokio::test]
+    async fn the_engine_stays_stopped_until_the_folders_are_done() {
+        struct OnDrop<F: FnMut()>(F);
+        impl<F: FnMut()> Drop for OnDrop<F> {
+            fn drop(&mut self) {
+                (self.0)();
+            }
+        }
+        let root = TempDir::with_old_engine();
+        root.put(".new", &new_engine());
+        let dir = root.0.join(DIR);
+        let changing = Mutex::new(());
+
+        let refusing = || changing.try_lock().is_err();
+
+        let mut at_release = None;
+        install(
+            &changing,
+            &dir,
+            Platform::WindowsX64Cuda12,
+            "b2",
+            &[],
+            async { OnDrop(|| at_release = Some((files(&dir), refusing()))) },
+            |_, _, _| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(at_release, Some((new_engine(), true)));
+
+        let mut at_release = None;
+        uninstall(&changing, &dir, async {
+            OnDrop(|| at_release = Some((files(&root.0), refusing())))
+        })
+        .await
+        .unwrap();
+        assert_eq!(at_release, Some((vec![], true)));
     }
 
     /// `.old` 删不掉、卸载失败时，引擎还要完整。先删引擎的话，剩下的 `.old` 残骸
@@ -968,7 +1074,7 @@ mod tests {
         };
 
         set_mode(0o500);
-        let result = uninstall(&root.0.join(DIR)).await;
+        let result = uninstall(&Mutex::new(()), &root.0.join(DIR), async {}).await;
         set_mode(0o700);
 
         assert!(result.is_err());
@@ -1057,6 +1163,7 @@ mod tests {
             FakeServer::start(vec![("engine.tar.gz", package)], RangeSupport::Followed).await;
 
         install(
+            &Mutex::new(()),
             &root.0.join(DIR),
             Platform::MacOSArm64Metal,
             "b2",

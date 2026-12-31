@@ -20,7 +20,7 @@ mod logs;
 mod server;
 
 pub use command::{EngineStartOverrides, DEFAULT_CTX_SIZE};
-pub use guard::EngineGuard;
+pub use guard::{EngineGuard, EngineStopGuard};
 
 use logs::EngineLogs;
 use server::LlamaServer;
@@ -56,6 +56,7 @@ pub struct EngineRuntimeStatus {
 /// Singleton supervisor for the local `llama-server` process.
 pub struct EngineSupervisor {
     // Lock order: `guards.acquire_lock` -> `state` -> `guards.holders` (never reverse).
+    // 更新、卸载引擎时，`binary` 在它们之前还拿着自己的锁。
     // `guards.holders` uses `std::sync::Mutex` so `EngineGuard::drop` can update counts synchronously.
     state: Mutex<SupervisorState>,
     logs: EngineLogs,

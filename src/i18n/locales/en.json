@@ -1911,6 +1911,7 @@
       "cloudUnavailable": "The chosen cloud API is incomplete or unavailable. Check its Base URL and model in Settings → AI → Cloud API.",
       "modelMissing": "The selected local model file could not be found. It may have been deleted or moved.",
       "engineMissing": "AI engine not installed. Download it in Settings → AI.",
+      "engineUpdating": "The AI engine is already being updated or removed. Try again when that is done.",
       "llmEmptyReasoning": "The model exhausted its output limit while thinking. Lower or disable thinking mode, increase context length, or switch models.",
       "llmEmptyEos": "The model stopped without producing output. Try switching to another model at the top of the AI Summary page.",
       "llmEmptyTruncated": "Model output was truncated before generating usable text. Lower thinking mode, increase context length, or switch models.",

@@ -192,6 +192,10 @@ pub enum Error {
     #[error("[AI_RUN_BUSY] the local engine is in use by another task")]
     EngineBusy,
 
+    /// 引擎正在更新或卸载，这时不能再更新或卸载一次。
+    #[error("[AI_ENGINE_UPDATING] the local engine is being updated or removed")]
+    EngineUpdating,
+
     /// LLM HTTP 响应解析失败 / 状态码非 2xx / 内容为空。caller 一般标 status='error'
     #[error("llm response: {0}")]
     LlmResponse(String),

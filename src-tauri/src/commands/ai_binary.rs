@@ -61,15 +61,10 @@ pub async fn download_binary(
     let cfg = crate::repo::settings::load(&pool)
         .await
         .map_err(String::from)?;
-    let stop_engine = async {
-        if let Err(e) = supervisor.stop().await {
-            log::warn!("换引擎前 stop 失败（可能本就没跑）: {e}");
-        }
-    };
     let app_for_engine = app.clone();
     binary::download(
         &cfg.download_sources,
-        stop_engine,
+        supervisor.keep_stopped(),
         move |phase, downloaded, total| {
             emit_progress(&app_for_engine, phase, downloaded, total, "engine");
         },
@@ -185,10 +180,9 @@ fn emit_progress(
 /// 要先 stop 引擎，否则 Windows 锁住 .exe 删不掉。
 #[tauri::command]
 pub async fn delete_binary(supervisor: State<'_, Arc<EngineSupervisor>>) -> Result<(), String> {
-    if let Err(e) = supervisor.stop().await {
-        log::warn!("delete_binary 前 stop 引擎失败（可能本就没跑）: {e}");
-    }
-    binary::delete().await.map_err(String::from)
+    binary::delete(supervisor.keep_stopped())
+        .await
+        .map_err(String::from)
 }
 
 /// 在系统文件管理器里打开 binary 所在目录。

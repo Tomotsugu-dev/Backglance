@@ -39,7 +39,7 @@ import legacy from "../../../AISettings/AISettings.module.css";
 import s from "./aiModels.module.css";
 
 function message(e: unknown): string {
-  return typeof e === "string" ? e : String(e);
+  return localizeAiError(typeof e === "string" ? e : String(e));
 }
 
 /** What the computer needs to run models: the engine, text recognition, and where downloads come from. */
@@ -386,7 +386,7 @@ function OcrRow({ status, refresh }: RowProps) {
       await refresh();
       setProgress(null);
     } catch (e) {
-      setDownloadError(localizeAiError(message(e)));
+      setDownloadError(message(e));
       setProgress(null);
     } finally {
       setBusy(false);
