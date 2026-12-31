@@ -1,13 +1,15 @@
 //! `llama-server` binary 的下载、校验、解压、安装。
 //!
 //! 流程：[`download`] 流式 GET → 写到 `<asset>.partial` → 可选 SHA256 →
-//! 解压（zip 或 tar.gz）→ 写版本文件 → 删 .partial。
+//! 解压（zip 或 tar.gz）→ 写版本文件 → 换掉旧引擎的目录。
 //!
-//! 安装目录：`<data_root>/ai/bin/<platform_id>/build/bin/llama-server[.exe]`
+//! 安装目录：`<data_root>/ai/bin/<platform_id>/llama-server[.exe]`。下载和解压在旁边的
+//! `<platform_id>.new` 里做。
 //! 沿用 `bootstrap::data_root` 控制的根；用户改 data_root 后下载位置自然跟着搬。
 //!
 //! 下载源由设置选择；失败后保留半成品，重试时尝试续传。
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -18,6 +20,9 @@ use crate::ai::platform::{self, Platform};
 use crate::error::{Error, Result};
 
 const ENGINE_SUBDIR: &str = "ai/bin";
+
+/// 引擎目录里记版本号的文件。
+const VERSION_FILE: &str = ".llama-cpp-version";
 
 /// 进度回调每次最少间隔 120ms，避免一秒钟刷上千次事件搞爆前端。
 /// 完成态（done / total 命中）会立即发，不受节流。
@@ -77,21 +82,22 @@ pub fn binary_path() -> Result<PathBuf> {
 }
 
 /// 当前主机的 binary 是否已落到磁盘上。
+pub fn is_installed(p: Platform) -> bool {
+    platform_dir(p).is_ok_and(|dir| has_engine(&dir, p))
+}
+
+/// `dir` 里有没有能在 `p` 上用的引擎。
 ///
 /// CUDA 平台需要的不只是 `llama-server.exe` + `ggml-cuda.dll`，还要 NVIDIA 的
 /// runtime DLL（`cudart64_*.dll` / `cublas64_*.dll`）。runtime 缺失会导致
 /// `ggml-cuda.dll` 加载静默失败，模型退回 CPU 跑。所以 CUDA 平台额外要求
 /// 目录里存在任意版本的 `cudart64_*.dll`。
-pub fn is_installed(p: Platform) -> bool {
-    let dir = match platform_dir(p) {
-        Ok(d) => d,
-        Err(_) => return false,
-    };
+fn has_engine(dir: &Path, p: Platform) -> bool {
     if !dir.join(platform::binary_relative_path(p)).exists() {
         return false;
     }
     if matches!(p, Platform::WindowsX64Cuda12 | Platform::WindowsX64Cuda13)
-        && !has_cudart_runtime(&dir)
+        && !has_cudart_runtime(dir)
     {
         return false;
     }
@@ -120,7 +126,10 @@ fn has_cudart_runtime(dir: &Path) -> bool {
     false
 }
 
-/// 下载 → 校验 → 解压 → 标版本。失败时清理临时文件。
+/// 下载并安装当前平台的引擎。失败时，已装的旧引擎不变，照样能用。
+///
+/// `stop_engine` 停掉正在运行的引擎：引擎运行时，Windows 不让改名它所在的目录。新引擎全部
+/// 备好、要换目录时才执行它，所以下载期间旧引擎还能用。
 ///
 /// 对 CUDA 平台会按顺序下两个 zip（主 binary + NVIDIA cudart runtime），
 /// 解压到同一目录；进度按合计字节累计上报，前端只看到一条连续的进度条。
@@ -130,7 +139,11 @@ fn has_cudart_runtime(dir: &Path) -> bool {
 /// - `Verifying` / `Extracting` / `Done`: `(0, None)` 单点信号
 ///
 /// 调用方拿到 `Done` 即知安装完成。
-pub async fn download<F>(sources: &DownloadSources, mut progress: F) -> Result<()>
+pub async fn download<F>(
+    sources: &DownloadSources,
+    stop_engine: impl Future<Output = ()>,
+    progress: F,
+) -> Result<()>
 where
     F: FnMut(DownloadPhase, u64, Option<u64>) + Send,
 {
@@ -146,22 +159,63 @@ where
         assets.push((cudart.to_string(), url));
     }
 
-    // 清掉旧版本目录，避免新解压跟旧文件混在一起——但**保留本次要下的
-    // `<asset>.partial` 半成品**，下载失败重试时才能断点续传（asset 名里带
-    // pinned tag，升级 tag 后旧半成品不会被误续，会在这里被一并清掉）。
-    // Windows 上 stop() 返回到 OS 真正释放 .exe / .dll 文件锁有 ~几百 ms 的窗口期
-    // （内核 unmap image + Defender 实时扫描），所以删除用带退避的重试。
-    let dir = platform_dir(p)?;
+    install(&platform_dir(p)?, p, tag, &assets, stop_engine, progress).await
+}
+
+/// 用 `assets` 换掉 `dir` 里的引擎。`assets` 的每一项是（文件名，下载地址）。
+///
+/// 新引擎先在 `<dir>.new` 里备好，全部成功了才动 `dir`。
+async fn install<F>(
+    dir: &Path,
+    p: Platform,
+    tag: &str,
+    assets: &[(String, String)],
+    stop_engine: impl Future<Output = ()>,
+    mut progress: F,
+) -> Result<()>
+where
+    F: FnMut(DownloadPhase, u64, Option<u64>) + Send,
+{
+    let old_dir = sibling(dir, ".old");
+    if !dir.exists() && old_dir.exists() {
+        // 上次换到一半程序就退出了，先把旧引擎放回来
+        retry_while_locked("restore", &old_dir, || std::fs::rename(&old_dir, dir)).await?;
+    }
+
+    let new_dir = sibling(dir, ".new");
+    // 上次备好了、只是没换成的，直接用，不再下载
+    let ready = has_engine(&new_dir, p) && read_version(&new_dir).is_ok_and(|v| v == tag);
+    if !ready {
+        prepare(&new_dir, p, tag, assets, &mut progress).await?;
+    }
+    stop_engine.await;
+    replace_dir(&new_dir, dir).await?;
+    progress(DownloadPhase::Done, 0, None);
+    Ok(())
+}
+
+/// 把 `assets` 下载、解压到 `new_dir`。返回 `Ok` 时，里面是能用的引擎和版本号。
+async fn prepare<F>(
+    new_dir: &Path,
+    p: Platform,
+    tag: &str,
+    assets: &[(String, String)],
+    progress: &mut F,
+) -> Result<()>
+where
+    F: FnMut(DownloadPhase, u64, Option<u64>) + Send,
+{
+    // 上次失败留下的，只保留这次要接着下的 `.partial`；解压出来的清掉，免得和这次的混在一起
     let keep: Vec<String> = assets
         .iter()
         .map(|(name, _)| format!("{name}.partial"))
         .collect();
-    if dir.exists() {
-        clear_dir_keep_partials(&dir, &keep).await?;
+    if new_dir.exists() {
+        clear_dir_keep_partials(new_dir, &keep).await?;
     }
-    std::fs::create_dir_all(&dir).map_err(|e| Error::EngineBinary {
+    std::fs::create_dir_all(new_dir).map_err(|e| Error::EngineBinary {
         stage: "mkdir",
-        details: format!("path={} err={e}", dir.display()),
+        details: format!("path={} err={e}", new_dir.display()),
     })?;
 
     // 提前 HEAD 拿合计大小，前端进度条总数才能正确累计。
@@ -170,7 +224,8 @@ where
         .build()?;
     let mut sizes: Vec<Option<u64>> = Vec::with_capacity(assets.len());
     let mut combined_total: Option<u64> = Some(0);
-    for (_, url) in &assets {
+    for (_, url) in assets {
+        // TODO: HEAD 的响应没有正文，`content_length()` 总是 0，界面显示不出总大小。要改成读响应头
         let len = match client.head(url).send().await {
             Ok(resp) => resp.content_length(),
             Err(_) => None,
@@ -189,7 +244,7 @@ where
     progress(DownloadPhase::Downloading, 0, combined_total);
 
     for ((asset_name, url), size_hint) in assets.iter().zip(sizes.iter()) {
-        let temp_path = dir.join(format!("{asset_name}.partial"));
+        let temp_path = new_dir.join(format!("{asset_name}.partial"));
 
         // ── 下载 ─────────────────────────────────────────
         let base = total_downloaded;
@@ -238,7 +293,7 @@ where
         // ── 解压 ─────────────────────────────────────────
         progress(DownloadPhase::Extracting, total_downloaded, combined_total);
         let temp_clone = temp_path.clone();
-        let dir_clone = dir.clone();
+        let dir_clone = new_dir.to_path_buf();
         let asset_clone = asset_name.clone();
         let res = tokio::task::spawn_blocking(move || {
             extract_archive(&temp_clone, &asset_clone, &dir_clone)
@@ -255,52 +310,81 @@ where
         let _ = std::fs::remove_file(&temp_path);
     }
 
-    write_installed_version(p, tag)?;
-    progress(DownloadPhase::Done, 0, None);
+    if !has_engine(new_dir, p) {
+        return Err(Error::EngineBinary {
+            stage: "verify",
+            details: format!(
+                "解压后缺少 llama-server 或显卡运行库，可能被杀毒软件删了: path={}",
+                new_dir.display()
+            ),
+        });
+    }
+    // 版本号最后写：有它，就说明这个目录已经备好
+    std::fs::write(new_dir.join(VERSION_FILE), tag)?;
     Ok(())
+}
+
+/// 用 `new_dir` 换掉 `dir`。换不成就把原来的 `dir` 放回去。
+///
+/// 旧目录先改名挪开，不直接删：删到一半被拒绝的话，旧引擎就坏了。
+async fn replace_dir(new_dir: &Path, dir: &Path) -> Result<()> {
+    let old_dir = sibling(dir, ".old");
+    remove_dir_all_retry(&old_dir).await?;
+    let had_old = dir.exists();
+    if had_old {
+        retry_while_locked("replace", dir, || std::fs::rename(dir, &old_dir)).await?;
+    }
+    let placed = retry_while_locked("replace", new_dir, || std::fs::rename(new_dir, dir)).await;
+    if placed.is_err() && had_old {
+        // 放回也失败时，返回的仍是前面那个错误；这次的错误在日志里
+        let _ = retry_while_locked("restore", &old_dir, || std::fs::rename(&old_dir, dir)).await;
+    }
+    placed?;
+    // 新引擎已经能用了，旧目录删不掉不算失败，下次更新时再删
+    if let Err(e) = remove_dir_all_retry(&old_dir).await {
+        log::warn!("旧引擎没删掉: {e}");
+    }
+    Ok(())
+}
+
+/// `dir` 旁边的目录，名字是 `dir` 的名字加上 `suffix`。
+///
+/// 不用 `with_extension`：它会把 `win-cuda-12.4-x64` 里点号后面的部分换掉。
+fn sibling(dir: &Path, suffix: &str) -> PathBuf {
+    let mut path = dir.as_os_str().to_owned();
+    path.push(suffix);
+    PathBuf::from(path)
 }
 
 fn release_url(tag: &str, asset: &str) -> String {
     format!("https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{asset}")
 }
 
-/// 带退避重试的 `remove_dir_all`。
+/// 执行 `op`，失败了等一会儿再试，一共 6 次、约 7 秒。全部失败时返回最后一次的错误。
 ///
-/// 触发场景：刚 `kill` llama-server 后立刻删目录，Windows 内核还没 unmap .exe / .dll
-/// 文件镜像，或者 Defender 仍在扫描，`remove_dir_all` 会回 PermissionDenied (os 5)。
-/// 实测 ~几百 ms 即可释放，所以退避序列 0.2s/0.5s/1s/2s/3s 共 ~7s。
-///
-/// 重试到底还失败就把最后一次错误带路径抛上去。
-/// 清空目录但保留 `keep` 里列出的文件名（本次要续传的 `.partial`）。
-/// 删除带退避重试，原因同 [`remove_dir_all_retry`]（Windows 释放 exe/dll 文件锁有窗口期）。
-async fn clear_dir_keep_partials(dir: &Path, keep: &[String]) -> Result<()> {
+/// llama-server 刚停时，Windows 还占着它的 exe 和 dll，Defender 也可能正在扫描，
+/// 这时删除和改名会被拒绝（PermissionDenied），等几百毫秒就好。
+async fn retry_while_locked(
+    stage: &'static str,
+    path: &Path,
+    mut op: impl FnMut() -> std::io::Result<()>,
+) -> Result<()> {
     const BACKOFFS_MS: [u64; 5] = [200, 500, 1000, 2000, 3000];
-    let mut last_err: Option<std::io::Error> = None;
-    for (attempt, delay_ms) in std::iter::once(0)
-        .chain(BACKOFFS_MS.iter().copied())
-        .enumerate()
-    {
-        if delay_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-        }
-        match try_clear_keep(dir, keep) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => {
-                log::warn!(
-                    "清理引擎目录第 {} 次失败: path={} kind={:?} err={e}",
-                    attempt + 1,
-                    dir.display(),
-                    e.kind()
-                );
-                last_err = Some(e);
-            }
+    let mut backoffs = BACKOFFS_MS.into_iter();
+    loop {
+        let Err(e) = op() else { return Ok(()) };
+        let details = format!("path={} kind={:?} err={e}", path.display(), e.kind());
+        log::warn!("引擎目录操作失败: stage={stage} {details}");
+        match backoffs.next() {
+            Some(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+            None => return Err(Error::EngineBinary { stage, details }),
         }
     }
-    Err(Error::EngineBinary {
-        stage: "cleanup",
-        details: format!("path={} err={:?}", dir.display(), last_err),
-    })
+}
+
+/// 清空目录但保留 `keep` 里列出的文件名（本次要续传的 `.partial`）。
+async fn clear_dir_keep_partials(dir: &Path, keep: &[String]) -> Result<()> {
+    retry_while_locked("cleanup", dir, || try_clear_keep(dir, keep)).await
 }
 
 fn try_clear_keep(dir: &Path, keep: &[String]) -> std::io::Result<()> {
@@ -320,59 +404,24 @@ fn try_clear_keep(dir: &Path, keep: &[String]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// 删除 `dir` 和里面的所有东西。`dir` 不存在也算成功。
 async fn remove_dir_all_retry(dir: &Path) -> Result<()> {
-    const BACKOFFS_MS: [u64; 5] = [200, 500, 1000, 2000, 3000];
-    let mut last_err: Option<std::io::Error> = None;
-    for (attempt, delay_ms) in std::iter::once(0)
-        .chain(BACKOFFS_MS.iter().copied())
-        .enumerate()
-    {
-        if delay_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-        }
-        match std::fs::remove_dir_all(dir) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => {
-                log::warn!(
-                    "remove_dir_all 第 {} 次失败: path={} kind={:?} err={e}",
-                    attempt + 1,
-                    dir.display(),
-                    e.kind()
-                );
-                last_err = Some(e);
-            }
-        }
-    }
-    // 走到这里说明所有重试都失败；理论上 last_err 必为 Some，但用 match 而非
-    // expect 避免未来逻辑修改后出现"早 return 但 last_err=None"的隐性 panic
-    match last_err {
-        Some(e) => Err(Error::EngineBinary {
-            stage: "cleanup",
-            details: format!(
-                "remove_dir_all 失败（重试 {} 次仍被拒）: path={} err={e}（kind={:?}）",
-                BACKOFFS_MS.len() + 1,
-                dir.display(),
-                e.kind()
-            ),
-        }),
-        None => Err(Error::EngineBinary {
-            stage: "cleanup",
-            details: format!(
-                "remove_dir_all 失败（重试 {} 次但无错误捕获）: path={}",
-                BACKOFFS_MS.len() + 1,
-                dir.display()
-            ),
-        }),
-    }
+    retry_while_locked("cleanup", dir, || match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    })
+    .await
 }
 
-/// 删除当前平台的安装目录（NSIS 卸载向导可调；UI 卸载按钮也走这里）。
+/// 删除当前平台的引擎，连同没下完的和没删掉的旧引擎。
 pub async fn delete() -> Result<()> {
-    let p = platform::detect();
-    let dir = platform_dir(p)?;
-    if dir.exists() {
-        remove_dir_all_retry(&dir).await?;
+    uninstall(&platform_dir(platform::detect())?).await
+}
+
+async fn uninstall(dir: &Path) -> Result<()> {
+    // `dir` 最后删。先删它的话，`.old` 没删干净时，[`install`] 会把残骸当成旧引擎放回来
+    for suffix in [".old", ".new", ""] {
+        remove_dir_all_retry(&sibling(dir, suffix)).await?;
     }
     Ok(())
 }
@@ -395,7 +444,7 @@ where
 
     // 断点续传：dest（.partial）已有字节 → 带 Range 头接着下。
     // GitHub releases 支持 Range；服务器不认（返 200 而非 206）就 truncate 重头。
-    let resume_from = tokio::fs::metadata(dest)
+    let mut resume_from = tokio::fs::metadata(dest)
         .await
         .map(|m| m.len())
         .unwrap_or(0);
@@ -403,7 +452,12 @@ where
     if resume_from > 0 {
         req = req.header(reqwest::header::RANGE, format!("bytes={resume_from}-"));
     }
-    let resp = req.send().await?;
+    let mut resp = req.send().await?;
+    if resume_from > 0 && resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        // 后面没有内容了：上次已经下完，但没解压完程序就退出了。从头下载
+        resume_from = 0;
+        resp = client.get(url).send().await?;
+    }
     let status = resp.status();
     if !status.is_success() {
         return Err(Error::EngineBinary {
@@ -483,20 +537,14 @@ fn platform_id(p: Platform) -> &'static str {
     }
 }
 
-fn version_file(p: Platform) -> Result<PathBuf> {
-    Ok(platform_dir(p)?.join(".llama-cpp-version"))
-}
-
 fn read_installed_version(p: Platform) -> Result<String> {
-    let f = version_file(p)?;
-    let s = std::fs::read_to_string(&f).map_err(Error::from)?;
-    Ok(s.trim().to_string())
+    read_version(&platform_dir(p)?)
 }
 
-fn write_installed_version(p: Platform, tag: &str) -> Result<()> {
-    let f = version_file(p)?;
-    std::fs::write(&f, tag).map_err(Error::from)?;
-    Ok(())
+/// 读出 `dir` 里的引擎是哪个版本。
+fn read_version(dir: &Path) -> Result<String> {
+    let s = std::fs::read_to_string(dir.join(VERSION_FILE))?;
+    Ok(s.trim().to_string())
 }
 
 fn verify_sha256(path: &Path, expected: &str, asset: &str) -> Result<()> {
@@ -623,4 +671,405 @@ fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<()> {
     }
     let _ = std::fs::remove_dir_all(&temp);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Write};
+
+    use zip::write::SimpleFileOptions;
+
+    use super::*;
+    use crate::download::fake::{FakeServer, RangeSupport};
+
+    /// 装引擎的目录名。带点号：拼临时目录名时不能把点号后面的部分丢掉。
+    const DIR: &str = "win-cuda-12.4-x64";
+
+    /// 一个测试一个空文件夹，测完删掉。
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "hindsight-engine-binary-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn with_old_engine() -> Self {
+            let root = Self::new();
+            root.put("", &old_engine());
+            root
+        }
+
+        /// 在引擎目录（名字后面加上 `suffix`）里放这些文件。
+        fn put(&self, suffix: &str, files: &[(String, String)]) {
+            let dir = self.0.join(format!("{DIR}{suffix}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, content) in files {
+                std::fs::write(dir.join(name), content).unwrap();
+            }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// 文件夹里的名字和内容，按名字排好序。子文件夹的内容记成空。
+    fn files(dir: &Path) -> Vec<(String, String)> {
+        let mut files: Vec<(String, String)> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    std::fs::read_to_string(e.path()).unwrap_or_default(),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn owned(files: &[(&str, &str)]) -> Vec<(String, String)> {
+        files
+            .iter()
+            .map(|(name, content)| (name.to_string(), content.to_string()))
+            .collect()
+    }
+
+    /// 装好的旧引擎：主程序、版本号，还有一个新版里没有的文件。
+    fn old_engine() -> Vec<(String, String)> {
+        owned(&[
+            (VERSION_FILE, "b1"),
+            ("llama-server.exe", "old"),
+            ("only-in-old.dll", "old"),
+        ])
+    }
+
+    fn new_engine() -> Vec<(String, String)> {
+        owned(&[
+            (VERSION_FILE, "b2"),
+            ("cudart64_12.dll", "new"),
+            ("llama-server.exe", "new"),
+        ])
+    }
+
+    fn zip_of(name: &str, content: &str) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .start_file(name, SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(content.as_bytes()).unwrap();
+        writer.finish().unwrap().into_inner()
+    }
+
+    /// 上次下载 engine.zip 时，已经下到 `bytes`。
+    fn put_partial(root: &TempDir, bytes: &[u8]) {
+        root.put(".new", &[]);
+        let partial = root.0.join(format!("{DIR}.new/engine.zip.partial"));
+        std::fs::write(partial, bytes).unwrap();
+    }
+
+    /// 服务器上放 `engine` 和一个好的 cudart.zip，把版本 b2 装进 `root`。
+    /// 返回安装的结果，和停引擎那一刻引擎目录里的文件；没停过是 `None`。
+    async fn update(
+        root: &TempDir,
+        engine: Vec<u8>,
+        runtime: &str,
+    ) -> (Result<()>, Option<Vec<(String, String)>>) {
+        let server = FakeServer::start(
+            vec![
+                ("engine.zip", engine),
+                ("cudart.zip", zip_of("cudart64_12.dll", "new")),
+            ],
+            RangeSupport::Followed,
+        )
+        .await;
+        let assets: Vec<(String, String)> = ["engine.zip", runtime]
+            .iter()
+            .map(|name| (name.to_string(), server.url(name)))
+            .collect();
+        let dir = root.0.join(DIR);
+        let mut at_stop = None;
+        let result = install(
+            &dir,
+            Platform::WindowsX64Cuda12,
+            "b2",
+            &assets,
+            async { at_stop = Some(if dir.exists() { files(&dir) } else { vec![] }) },
+            |_, _, _| {},
+        )
+        .await;
+        (result, at_stop)
+    }
+
+    /// 第二个包下载失败：旧引擎一个文件都不动，也不用停。
+    #[tokio::test]
+    async fn a_failed_download_keeps_the_installed_engine() {
+        let root = TempDir::with_old_engine();
+
+        let engine = zip_of("llama-server.exe", "new");
+        let (result, at_stop) = update(&root, engine, "missing.zip").await;
+
+        assert!(result.is_err());
+        assert_eq!(files(&root.0.join(DIR)), old_engine());
+        assert_eq!(at_stop, None);
+    }
+
+    /// 下载到的包解不开：旧引擎同样不动。
+    #[tokio::test]
+    async fn a_broken_archive_keeps_the_installed_engine() {
+        let root = TempDir::with_old_engine();
+
+        let (result, at_stop) = update(&root, vec![0xFF; 64], "cudart.zip").await;
+
+        assert!(result.is_err());
+        assert_eq!(files(&root.0.join(DIR)), old_engine());
+        assert_eq!(at_stop, None);
+    }
+
+    /// 包能解开，但里面没有主程序，或者没有显卡运行库：旧引擎同样不动。
+    #[tokio::test]
+    async fn an_incomplete_package_keeps_the_installed_engine() {
+        let root = TempDir::with_old_engine();
+
+        let no_server = zip_of("readme.txt", "new");
+        let (result, at_stop) = update(&root, no_server, "cudart.zip").await;
+        assert!(result.is_err());
+        assert_eq!(files(&root.0.join(DIR)), old_engine());
+        assert_eq!(at_stop, None);
+
+        let engine = zip_of("llama-server.exe", "new");
+        let (result, at_stop) = update(&root, engine, "engine.zip").await;
+        assert!(result.is_err());
+        assert_eq!(files(&root.0.join(DIR)), old_engine());
+        assert_eq!(at_stop, None);
+    }
+
+    /// 更新成功：整个目录换成新的，旧版独有的文件不留下，旁边也没有多余的目录，
+    /// 上次没删掉的 `.old` 也清掉。
+    /// 停引擎时旧目录还没动过：引擎运行时，Windows 不让改名它所在的目录，所以要先停再换。
+    #[tokio::test]
+    async fn an_update_replaces_the_whole_folder() {
+        let root = TempDir::with_old_engine();
+        root.put(".old", &owned(&[("only-in-old.dll", "older")]));
+
+        let engine = zip_of("llama-server.exe", "new");
+        let (result, at_stop) = update(&root, engine, "cudart.zip").await;
+
+        result.unwrap();
+        assert_eq!(files(&root.0.join(DIR)), new_engine());
+        assert_eq!(files(&root.0), owned(&[(DIR, "")]));
+        assert_eq!(at_stop, Some(old_engine()));
+    }
+
+    /// 上次新引擎已经备好、只是没换成：直接换，不再下载。服务器上没有好的包，一下载就会失败。
+    #[tokio::test]
+    async fn a_ready_engine_is_not_downloaded_again() {
+        let root = TempDir::with_old_engine();
+        root.put(".new", &new_engine());
+
+        let (result, at_stop) = update(&root, vec![], "missing.zip").await;
+
+        result.unwrap();
+        assert_eq!(files(&root.0.join(DIR)), new_engine());
+        assert_eq!(files(&root.0), owned(&[(DIR, "")]));
+        assert_eq!(at_stop, Some(old_engine()));
+    }
+
+    /// 备好的是别的版本，或者缺了文件：不能用，重新下载。
+    #[tokio::test]
+    async fn an_unusable_ready_engine_is_downloaded_again() {
+        for leftover in [
+            [
+                (VERSION_FILE, "b0"),
+                ("cudart64_12.dll", "b0"),
+                ("llama-server.exe", "b0"),
+            ]
+            .as_slice(),
+            [(VERSION_FILE, "b2"), ("cudart64_12.dll", "new")].as_slice(),
+        ] {
+            let root = TempDir::with_old_engine();
+            root.put(".new", &owned(leftover));
+
+            let engine = zip_of("llama-server.exe", "new");
+            let (result, _) = update(&root, engine, "cudart.zip").await;
+
+            result.unwrap();
+            assert_eq!(files(&root.0.join(DIR)), new_engine());
+        }
+    }
+
+    /// 包解压到一半出错，主程序已经解出来了：不能当成备好的。再更新时没有网，旧引擎还是不动。
+    #[tokio::test]
+    async fn a_half_unpacked_engine_is_not_ready() {
+        let root = TempDir::with_old_engine();
+        let dir = root.0.join(DIR);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        writer.start_file("llama-server.exe", options).unwrap();
+        writer.write_all(b"new").unwrap();
+        writer.start_file("ggml.dll", options).unwrap();
+        writer.write_all(b"GOOD-BYTES").unwrap();
+        let mut package = writer.finish().unwrap().into_inner();
+        // 第二个文件的内容跟包里记的校验值对不上
+        let at = package
+            .windows(10)
+            .position(|bytes| bytes == b"GOOD-BYTES")
+            .unwrap();
+        package[at..at + 10].copy_from_slice(b"BAD--BYTES");
+        let server = FakeServer::start(vec![("engine.zip", package)], RangeSupport::Followed).await;
+
+        for name in ["engine.zip", "missing.zip"] {
+            let result = install(
+                &dir,
+                Platform::WindowsX64Cpu,
+                "b2",
+                &[(name.to_string(), server.url(name))],
+                async {},
+                |_, _, _| {},
+            )
+            .await;
+            assert!(result.is_err());
+            assert_eq!(files(&dir), old_engine());
+        }
+    }
+
+    /// 卸载把三个目录都删掉。
+    #[tokio::test]
+    async fn an_uninstall_removes_all_folders() {
+        let root = TempDir::with_old_engine();
+        root.put(".new", &new_engine());
+        root.put(".old", &old_engine());
+
+        uninstall(&root.0.join(DIR)).await.unwrap();
+
+        assert_eq!(files(&root.0), vec![]);
+    }
+
+    /// `.old` 删不掉、卸载失败时，引擎还要完整。先删引擎的话，剩下的 `.old` 残骸
+    /// 下次安装会被当成换到一半的旧引擎放回来。
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_uninstall_keeps_the_engine() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TempDir::with_old_engine();
+        root.put(".old", &old_engine());
+        let locked = root.0.join(format!("{DIR}.old"));
+        let set_mode = |mode| {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+
+        set_mode(0o500);
+        let result = uninstall(&root.0.join(DIR)).await;
+        set_mode(0o700);
+
+        assert!(result.is_err());
+        assert_eq!(files(&root.0.join(DIR)), old_engine());
+    }
+
+    /// 上次换到一半程序就退出了，旧引擎还在 `.old` 里：先放回原处。这次又下载失败，旧引擎照样能用。
+    #[tokio::test]
+    async fn an_interrupted_replace_gets_the_old_engine_back() {
+        let root = TempDir::new();
+        root.put(".old", &old_engine());
+
+        let engine = zip_of("llama-server.exe", "new");
+        let (result, _) = update(&root, engine, "missing.zip").await;
+
+        assert!(result.is_err());
+        assert_eq!(files(&root.0.join(DIR)), old_engine());
+    }
+
+    /// 没装过引擎时，直接装好。
+    #[tokio::test]
+    async fn installs_when_there_is_no_engine() {
+        let root = TempDir::new();
+
+        let engine = zip_of("llama-server.exe", "new");
+        let (result, _) = update(&root, engine, "cudart.zip").await;
+
+        result.unwrap();
+        assert_eq!(files(&root.0.join(DIR)), new_engine());
+    }
+
+    /// 新目录放不上去：旧引擎放回原处。这里让 `new_dir` 不存在，改名就会一直失败。
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_replace_puts_the_old_engine_back() {
+        let root = TempDir::with_old_engine();
+        let dir = root.0.join(DIR);
+
+        let result = replace_dir(&root.0.join("not-there"), &dir).await;
+
+        assert!(result.is_err());
+        assert_eq!(files(&dir), old_engine());
+        assert_eq!(files(&root.0), owned(&[(DIR, "")]));
+    }
+
+    /// 上次下到一半的包接着下。服务器上的前半段是坏的，只有接着下才拼得出好的包。
+    #[tokio::test]
+    async fn a_retry_continues_the_partial_download() {
+        let root = TempDir::with_old_engine();
+        let mut engine = zip_of("llama-server.exe", "new");
+        let half = engine.len() / 2;
+        put_partial(&root, &engine[..half]);
+        engine[..half].fill(0xFF);
+
+        let (result, _) = update(&root, engine, "cudart.zip").await;
+
+        result.unwrap();
+        assert_eq!(files(&root.0.join(DIR)), new_engine());
+    }
+
+    /// 上次刚下完、还没解压完程序就退出了：没有剩下的可以接着下，服务器回 416。这次要能装好。
+    #[tokio::test]
+    async fn a_retry_works_after_a_finished_download() {
+        let root = TempDir::new();
+        let engine = zip_of("llama-server.exe", "new");
+        put_partial(&root, &engine);
+
+        let (result, _) = update(&root, engine, "cudart.zip").await;
+
+        result.unwrap();
+        assert_eq!(files(&root.0.join(DIR)), new_engine());
+    }
+
+    /// macOS 和 Linux 的包是 tar.gz，里面多一层 `llama-<版本>/`，装好以后没有这一层。
+    #[tokio::test]
+    async fn installs_a_tar_gz_package() {
+        let root = TempDir::new();
+        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut tar = tar::Builder::new(gz);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(3);
+        header.set_mode(0o755);
+        tar.append_data(&mut header, "llama-b2/llama-server", "new".as_bytes())
+            .unwrap();
+        let package = tar.into_inner().unwrap().finish().unwrap();
+        let server =
+            FakeServer::start(vec![("engine.tar.gz", package)], RangeSupport::Followed).await;
+
+        install(
+            &root.0.join(DIR),
+            Platform::MacOSArm64Metal,
+            "b2",
+            &[("engine.tar.gz".to_string(), server.url("engine.tar.gz"))],
+            async {},
+            |_, _, _| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            files(&root.0.join(DIR)),
+            owned(&[(VERSION_FILE, "b2"), ("llama-server", "new")])
+        );
+    }
 }

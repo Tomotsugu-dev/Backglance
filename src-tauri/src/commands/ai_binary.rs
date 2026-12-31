@@ -41,8 +41,7 @@ const ENGINE_DOWNLOAD_PROGRESS_EVENT: &str = "ai://engine-download-progress";
 /// 进度通过 [`ENGINE_DOWNLOAD_PROGRESS_EVENT`] 事件流式推送(stage="engine"),
 /// 命令在下载结束后才 resolve。失败时返回错误字符串(前端 toast 展示)。
 ///
-/// 下载前会主动 stop 当前引擎实例——Windows 上 .exe 在运行时无法被覆盖 / 删除,
-/// 不停先就会让 download() 内部 `remove_dir_all` 失败。
+/// 更新失败时旧引擎还在,照样能用。下载期间也能用,换成新引擎的那一刻才停掉它。
 #[tauri::command]
 pub async fn download_binary(
     app: AppHandle,
@@ -51,10 +50,6 @@ pub async fn download_binary(
     force: Option<bool>,
 ) -> Result<(), String> {
     let force = force.unwrap_or(false);
-    if let Err(e) = supervisor.stop().await {
-        log::warn!("download_binary 前 stop 引擎失败（可能本就没跑）: {e}");
-    }
-
     let binary_ok = !force
         && binary::status()
             .map(|s| s.installed && s.installed_version.as_deref() == Some(s.current_pin.as_str()))
@@ -66,10 +61,19 @@ pub async fn download_binary(
     let cfg = crate::repo::settings::load(&pool)
         .await
         .map_err(String::from)?;
+    let stop_engine = async {
+        if let Err(e) = supervisor.stop().await {
+            log::warn!("换引擎前 stop 失败（可能本就没跑）: {e}");
+        }
+    };
     let app_for_engine = app.clone();
-    binary::download(&cfg.download_sources, move |phase, downloaded, total| {
-        emit_progress(&app_for_engine, phase, downloaded, total, "engine");
-    })
+    binary::download(
+        &cfg.download_sources,
+        stop_engine,
+        move |phase, downloaded, total| {
+            emit_progress(&app_for_engine, phase, downloaded, total, "engine");
+        },
+    )
     .await
     .map_err(Into::into)
 }

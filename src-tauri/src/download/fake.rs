@@ -14,7 +14,7 @@ use tokio::net::{TcpListener, TcpStream};
 /// 服务器怎么对待请求里的 Range。
 #[derive(Clone, Copy)]
 pub(crate) enum RangeSupport {
-    /// 回 206 和要的那一段。
+    /// 回 206 和要的那一段。要的位置在文件末尾之后时回 416。
     Followed,
     /// 不理会 Range，回 200 和整个文件。
     Ignored,
@@ -97,14 +97,24 @@ async fn serve(
     let (status, body) = match (files.get(path.trim_start_matches('/')), asked, range) {
         (None, _, _) => ("404 Not Found".to_string(), &[][..]),
         (Some(file), Some(asked), RangeSupport::Followed) => {
-            let (first, last) = byte_range(asked);
-            (
-                format!(
-                    "206 Partial Content\r\nContent-Range: bytes {first}-{last}/{}",
-                    file.len()
-                ),
-                &file[first..=last],
-            )
+            let (first, last) = byte_range(asked, file.len());
+            if first >= file.len() {
+                (
+                    format!(
+                        "416 Range Not Satisfiable\r\nContent-Range: bytes */{}",
+                        file.len()
+                    ),
+                    &[][..],
+                )
+            } else {
+                (
+                    format!(
+                        "206 Partial Content\r\nContent-Range: bytes {first}-{last}/{}",
+                        file.len()
+                    ),
+                    &file[first..=last],
+                )
+            }
         }
         (Some(file), _, _) => ("200 OK".to_string(), &file[..]),
     };
@@ -119,8 +129,13 @@ async fn serve(
     let _ = socket.shutdown().await;
 }
 
-/// 把 Range 的值 `A-B` 换成第一个和最后一个字节的位置。
-fn byte_range(value: &str) -> (usize, usize) {
+/// 把 Range 的值 `A-B` 换成第一个和最后一个字节的位置。`A-` 是到文件末尾。
+fn byte_range(value: &str, file_len: usize) -> (usize, usize) {
     let (first, last) = value.trim().split_once('-').unwrap();
-    (first.parse().unwrap(), last.parse().unwrap())
+    let last = if last.is_empty() {
+        file_len - 1
+    } else {
+        last.parse().unwrap()
+    };
+    (first.parse().unwrap(), last)
 }
