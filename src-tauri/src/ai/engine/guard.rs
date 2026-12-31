@@ -13,13 +13,16 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::OwnedMutexGuard;
 
 use super::server::LoadedEngine;
 use super::{EngineSlot, EngineStartOverrides, EngineSupervisor, HolderState, DEFAULT_CTX_SIZE};
 use crate::error::{Error, Result};
+
+// [`Guards::keep_stopped`] 等锁时，隔这么久再停一次引擎。
+const STOP_AGAIN_AFTER: Duration = Duration::from_millis(200);
 
 /// RAII lease on the local engine.
 ///
@@ -78,6 +81,20 @@ impl EngineSupervisor {
     pub async fn stop_if_unused(self: &Arc<Self>) -> Result<()> {
         self.guards.stop_if_unused(self).await
     }
+
+    /// 停掉引擎，有人在用、正在启动也停。返回的守卫活着时，引擎不会再启动，新的
+    /// [`Self::acquire`] 排队等。
+    ///
+    /// 更新、删除引擎的文件前调用。
+    pub async fn keep_stopped(self: &Arc<Self>) -> EngineStopGuard {
+        self.guards.keep_stopped(self).await
+    }
+}
+
+/// [`EngineSupervisor::keep_stopped`] 返回的守卫，丢掉以后引擎才能再启动。
+#[must_use = "守卫一丢掉，引擎就可能又启动"]
+pub struct EngineStopGuard {
+    _acquire_guard: OwnedMutexGuard<()>,
 }
 
 // Engine process operations needed by lease coordination; mocked in unit tests.
@@ -111,7 +128,7 @@ impl EngineProcess for EngineSupervisor {
 #[derive(Default)]
 pub(super) struct Guards {
     pub(super) holders: Arc<Mutex<HolderState>>,
-    // Serializes `acquire` and `stop_if_unused` decisions.
+    // Serializes `acquire` and `stop_if_unused` decisions. `EngineStopGuard` holds it too.
     acquire_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -166,6 +183,27 @@ impl Guards {
         }
         Ok(())
     }
+
+    async fn keep_stopped<P: EngineProcess>(&self, process: &Arc<P>) -> EngineStopGuard {
+        let stop = || async {
+            if let Err(e) = process.stop().await {
+                log::warn!("停引擎失败: {e}");
+            }
+        };
+        // 等锁时隔一会儿停一次：排在前面的，轮到谁启动就打断谁，不等它们加载完模型
+        let mut lock = std::pin::pin!(Arc::clone(&self.acquire_lock).lock_owned());
+        let acquire_guard = loop {
+            stop().await;
+            if let Ok(guard) = tokio::time::timeout(STOP_AGAIN_AFTER, &mut lock).await {
+                break guard;
+            }
+        };
+        // 拿到锁之前，前面的可能刚好启动成功
+        stop().await;
+        EngineStopGuard {
+            _acquire_guard: acquire_guard,
+        }
+    }
 }
 
 // Ignore batch size and parallel slots so concurrent tasks with the same model and sufficient
@@ -219,6 +257,8 @@ mod tests {
         stops: AtomicUsize,
         fail_start: AtomicBool,
         start_gate: tokio::sync::Mutex<()>,
+        // 跟真的引擎一样，`stop` 会打断还没启动完的 `start`。
+        interrupt: tokio::sync::Notify,
     }
 
     impl EngineProcess for FakeProcess {
@@ -228,7 +268,12 @@ mod tests {
 
         async fn start(&self, model: PathBuf, overrides: EngineStartOverrides) -> Result<u16> {
             let seq = self.starts.fetch_add(1, SeqCst) + 1;
-            let _gate = self.start_gate.lock().await;
+            tokio::select! {
+                _gate = self.start_gate.lock() => {}
+                () = self.interrupt.notified() => {
+                    return Err(Error::EngineStart("fake engine was stopped".into()));
+                }
+            }
             if self.fail_start.load(SeqCst) {
                 return Err(Error::EngineStart("fake engine failed to start".into()));
             }
@@ -244,6 +289,7 @@ mod tests {
         async fn stop(&self) -> Result<()> {
             self.stops.fetch_add(1, SeqCst);
             *self.running.lock().unwrap() = None;
+            self.interrupt.notify_waiters();
             Ok(())
         }
     }
@@ -480,6 +526,71 @@ mod tests {
         drop(guard);
         guards.stop_if_unused(&fake).await.unwrap();
         assert_eq!(fake.stops(), 1);
+    }
+
+    // 有人在用也停掉；守卫还在时，新来的只能等，守卫丢掉后才启动。
+    #[tokio::test]
+    async fn keep_stopped_blocks_new_starts_until_released() {
+        let (guards, fake) = setup();
+        fake.set_running("a.gguf", with_ctx(None));
+        let _held = guards
+            .acquire(&fake, "a.gguf".into(), with_ctx(None))
+            .await
+            .unwrap();
+
+        let stopped = guards.keep_stopped(&fake).await;
+        assert_eq!(fake.loaded_model(), None);
+        let waiting = spawn_acquire(&guards, &fake, "a.gguf");
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(fake.starts(), 0);
+
+        drop(stopped);
+        waiting.await.unwrap().unwrap();
+        assert_eq!(fake.starts(), 1);
+    }
+
+    // 一个正在加载模型，后面还排着两个：都打断，不等它们加载完（每个可能要一分钟）。
+    #[tokio::test(start_paused = true)]
+    async fn keep_stopped_interrupts_every_start_in_front_of_it() {
+        let (guards, fake) = setup();
+        let _gate = fake.start_gate.lock().await;
+        let first = spawn_acquire(&guards, &fake, "a.gguf");
+        wait_until(|| fake.starts() == 1).await;
+        let second = spawn_acquire(&guards, &fake, "a.gguf");
+        let third = spawn_acquire(&guards, &fake, "b.gguf");
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+
+        let _stopped = tokio::time::timeout(Duration::from_secs(5), guards.keep_stopped(&fake))
+            .await
+            .expect("keep_stopped must not wait for the queue to load models");
+        for start in [first, second, third] {
+            assert!(start.await.unwrap().is_err());
+        }
+    }
+
+    // 等锁的时候，排在前面的已经把引擎启动好了：拿到锁以后还要再停一次。
+    #[tokio::test]
+    async fn keep_stopped_stops_an_engine_started_while_it_waited() {
+        let (guards, fake) = setup();
+        let lock = Arc::clone(&guards.acquire_lock).lock_owned().await;
+        let starting = spawn_acquire(&guards, &fake, "a.gguf");
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        let stopping = {
+            let (guards, fake) = (Arc::clone(&guards), Arc::clone(&fake));
+            tokio::spawn(async move { guards.keep_stopped(&fake).await })
+        };
+        wait_until(|| fake.stops() == 1).await;
+
+        drop(lock);
+        let _guard = starting.await.unwrap().unwrap();
+        let _stopped = stopping.await.unwrap();
+        assert_eq!(fake.loaded_model(), None);
     }
 
     // `stop_if_unused` queues behind an in-progress start and does not kill its new lease.

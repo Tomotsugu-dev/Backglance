@@ -225,7 +225,7 @@ export default function DailyTab() {
       }
       await action();
     } catch (e) {
-      setTopError(typeof e === "string" ? e : String(e));
+      setTopError(localizeAiError(typeof e === "string" ? e : String(e)));
     }
   };
 

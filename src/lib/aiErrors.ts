@@ -21,6 +21,7 @@ const CODE_KEYS: Record<string, string> = {
   AI_CLOUD_UNAVAILABLE: "aiSummary.errors.cloudUnavailable",
   AI_MODEL_MISSING: "aiSummary.errors.modelMissing",
   AI_ENGINE_MISSING: "aiSummary.errors.engineMissing",
+  AI_ENGINE_UPDATING: "aiSummary.errors.engineUpdating",
   RANGE_UNSUPPORTED: "aiSettings.downloadSources.errors.rangeUnsupported",
   CHECKSUM_MISMATCH: "aiSettings.downloadSources.errors.checksumMismatch",
   OCR_FILES_MISSING: "settings.aiModels.ocr.filesMissing",

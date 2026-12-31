@@ -14,6 +14,7 @@ use crate::ai::binary::{self, DownloadPhase};
 use crate::ai::engine::EngineSupervisor;
 use crate::ai::ocr::OcrEngine;
 use crate::ai::{ocr_supervisor, onnx_runtime};
+use crate::error::Error;
 use crate::memory::digest;
 
 /// 进度事件 payload。前端 listen 这条事件名拿到。
@@ -31,6 +32,9 @@ struct DownloadProgressPayload {
 }
 
 const ENGINE_DOWNLOAD_PROGRESS_EVENT: &str = "ai://engine-download-progress";
+
+/// 引擎下载失败时发，内容是错误文字。点下载的页面可能已经关掉，收不到命令的返回值。
+const ENGINE_DOWNLOAD_FAILED_EVENT: &str = "ai://engine-download-failed";
 
 /// 下载 llama.cpp 引擎(按平台 ~50-500MB)。**只管 llama.cpp**——OCR 的
 /// onnxruntime 是独立组件,走 [`download_ocr_runtime`]。
@@ -61,21 +65,25 @@ pub async fn download_binary(
     let cfg = crate::repo::settings::load(&pool)
         .await
         .map_err(String::from)?;
-    let stop_engine = async {
-        if let Err(e) = supervisor.stop().await {
-            log::warn!("换引擎前 stop 失败（可能本就没跑）: {e}");
-        }
-    };
     let app_for_engine = app.clone();
-    binary::download(
+    let result = binary::download(
         &cfg.download_sources,
-        stop_engine,
+        supervisor.keep_stopped(),
         move |phase, downloaded, total| {
             emit_progress(&app_for_engine, phase, downloaded, total, "engine");
         },
     )
-    .await
-    .map_err(Into::into)
+    .await;
+    match &result {
+        // 被拒绝的不算：先来的那次还在更新
+        Ok(()) | Err(Error::EngineUpdating) => {}
+        Err(e) => {
+            if let Err(e) = app.emit(ENGINE_DOWNLOAD_FAILED_EVENT, e.to_string()) {
+                log::warn!("emit {ENGINE_DOWNLOAD_FAILED_EVENT} 失败: {e}");
+            }
+        }
+    }
+    result.map_err(Into::into)
 }
 
 /// 下载文字识别(OCR)组件——onnxruntime 运行时,与 llama.cpp 完全独立。
@@ -185,10 +193,9 @@ fn emit_progress(
 /// 要先 stop 引擎，否则 Windows 锁住 .exe 删不掉。
 #[tauri::command]
 pub async fn delete_binary(supervisor: State<'_, Arc<EngineSupervisor>>) -> Result<(), String> {
-    if let Err(e) = supervisor.stop().await {
-        log::warn!("delete_binary 前 stop 引擎失败（可能本就没跑）: {e}");
-    }
-    binary::delete().await.map_err(String::from)
+    binary::delete(supervisor.keep_stopped())
+        .await
+        .map_err(String::from)
 }
 
 /// 在系统文件管理器里打开 binary 所在目录。

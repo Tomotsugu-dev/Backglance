@@ -1902,6 +1902,7 @@
       "cloudUnavailable": "選中的雲端 API 設定不完整或無法使用。請到 設定 → AI → 雲端 API 檢查 Base URL 與模型名稱。",
       "modelMissing": "找不到選中的本機模型檔案，可能已被刪除或移動。",
       "engineMissing": "AI 引擎尚未下載，請前往「設定 → AI」下載。",
+      "engineUpdating": "AI 引擎正在更新或解除安裝，等它完成後再試。",
       "llmEmptyReasoning": "模型思考耗盡了輸出額度，未能產生正文。請調低或關閉思考模式、調大上下文，或更換模型重試。",
       "llmEmptyEos": "模型未輸出內容即結束，可能與目前引擎不相容。請在 AI 總結頁上方更換模型。",
       "llmEmptyTruncated": "模型輸出在產生正文前被截斷。請調低思考模式、調大上下文，或更換模型重試。",
