@@ -97,7 +97,7 @@ async fn serve(
     let (status, body) = match (files.get(path.trim_start_matches('/')), asked, range) {
         (None, _, _) => ("404 Not Found".to_string(), &[][..]),
         (Some(file), Some(asked), RangeSupport::Followed) => {
-            let (first, last) = byte_range(asked);
+            let (first, last) = byte_range(asked, file.len());
             (
                 format!(
                     "206 Partial Content\r\nContent-Range: bytes {first}-{last}/{}",
@@ -119,8 +119,13 @@ async fn serve(
     let _ = socket.shutdown().await;
 }
 
-/// 把 Range 的值 `A-B` 换成第一个和最后一个字节的位置。
-fn byte_range(value: &str) -> (usize, usize) {
+/// 把 Range 的值 `A-B` 换成第一个和最后一个字节的位置。`A-` 是到文件末尾。
+fn byte_range(value: &str, file_len: usize) -> (usize, usize) {
     let (first, last) = value.trim().split_once('-').unwrap();
-    (first.parse().unwrap(), last.parse().unwrap())
+    let last = if last.is_empty() {
+        file_len - 1
+    } else {
+        last.parse().unwrap()
+    };
+    (first.parse().unwrap(), last)
 }
