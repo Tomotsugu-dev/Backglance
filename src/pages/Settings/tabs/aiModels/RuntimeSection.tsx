@@ -98,13 +98,14 @@ function EngineRow({ status, refresh }: RowProps) {
     setProgress(null);
     try {
       await api.downloadBinary(installed);
-      await refresh();
       // 让「完成」停留一下再收起
       setTimeout(() => setProgress(null), 800);
     } catch (e) {
       setError(message(e));
       setProgress(null);
     } finally {
+      // 失败时也要重读：后端可能已经把旧引擎放回来了
+      await refresh();
       setBusy(false);
     }
   };
@@ -127,10 +128,10 @@ function EngineRow({ status, refresh }: RowProps) {
     setError(null);
     try {
       await api.deleteBinary();
-      await refresh();
     } catch (e) {
       setError(message(e));
     } finally {
+      await refresh();
       setBusy(false);
     }
   };
